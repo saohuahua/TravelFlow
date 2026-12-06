@@ -1,0 +1,12 @@
+packages:
+  - apps/web
+  - packages/shared
+  - packages/ai-core
+  - packages/eval
+engineStrict: true
+allowBuilds:
+  esbuild@0.28.2: true
+  protobufjs@7.6.6: false
+minimumReleaseAgeExclude:
+  - '@vue/language-core@3.4.0'
+  - vue-tsc@3.4.0

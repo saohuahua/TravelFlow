@@ -1,0 +1,6 @@
+{
+  "name": "@travelflow/eval",
+  "private": true,
+  "type": "module",
+  "dependencies": { "promptfoo": "0.127.0" }
+}

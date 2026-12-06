@@ -1,0 +1,6 @@
+{
+  "name": "@travelflow/shared",
+  "private": true,
+  "type": "module",
+  "exports": { "./probe": "./src/probe.ts" }
+}

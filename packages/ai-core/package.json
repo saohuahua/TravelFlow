@@ -1,0 +1,10 @@
+{
+  "name": "@travelflow/ai-core",
+  "private": true,
+  "type": "module",
+  "exports": { "./probe": "./src/probe.ts" },
+  "dependencies": {
+    "@earendil-works/pi-agent-core": "1.8.0",
+    "@earendil-works/pi-ai": "1.8.0"
+  }
+}
