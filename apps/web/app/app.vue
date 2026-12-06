@@ -1,6 +1,13 @@
+<script setup lang="ts">
+useHead({
+  htmlAttrs: { lang: 'zh-CN' },
+  titleTemplate: (title) => title ? `${title} · TravelFlow` : 'TravelFlow',
+  meta: [{ name: 'viewport', content: 'width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content' }],
+});
+</script>
+
 <template>
-  <main>
-    <h1>TravelFlow</h1>
-    <p>模拟模式</p>
-  </main>
+  <NuxtLayout>
+    <NuxtPage />
+  </NuxtLayout>
 </template>

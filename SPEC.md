@@ -94,8 +94,10 @@ URL 是 MVP 对接面。除上传格式和事件流外使用 JSON。API 错误�
 
 | 接口 | 输入与结果 |
 |---|---|
+| `GET /api/auth/demo`；`POST /api/auth/demo`；`POST /api/auth/logout` | 演示开关授权的账号列表，登录接收 `accountId` 并建立服务端 Cookie 会话，退出撤销会话。默认关闭演示登录 |
 | `GET /api/me`；`PATCH /api/me/preferences` | 当前身份和授权的个人差标入口；更新本人非业务偏好 |
-| `POST /api/sessions`；`GET /api/sessions`；`GET /api/sessions/:id` | 创建 `kind` 固定的会话或按类型列出可见会话，详情返回头分支、节点摘要与近期 Run 引用 |
+| `GET /api/home` | 授权员工的当前行程与待办投影 |
+| `POST /api/sessions`；`GET /api/sessions`；`GET /api/sessions/:id` | 创建 `kind` 固定的会话或按类型列出可见会话。差旅会话可指定本人 `tripId`。详情返回头分支、节点摘要与近期 Run 引用 |
 | `POST /api/sessions/:id/branches` | `sourceBranchId, forkNodeId, expectedHeadId`，从已有检查点生成新分支。切换只改界面视角 |
 | `POST /api/runs` | `sessionId, branchId, input, expectedHeadId`，服务端确定能力和模式；返回 `{runId, snapshotUrl, eventsUrl}` |
 | `GET /api/runs/:id/snapshot`；`GET /api/runs/:id/events` | 返回授权后的消息、卡片、审批投影与 `lastSeq`，按 `Last-Event-ID` 或首次查询 `after` 恢复 SSE |

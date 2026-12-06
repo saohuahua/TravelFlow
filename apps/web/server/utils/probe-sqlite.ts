@@ -3,43 +3,24 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { applyMigrations } from '../lib/sqlite';
 
 const migrationFiles = ['001-commands.sql', '002-policies.sql'];
-
-function migrate(db: DatabaseSync, migrations: string[]) {
-  db.exec('CREATE TABLE IF NOT EXISTS probe_migrations (version INTEGER PRIMARY KEY)');
-  const applied = db.prepare('SELECT version FROM probe_migrations WHERE version = ?');
-  const record = db.prepare('INSERT INTO probe_migrations (version) VALUES (?)');
-  for (const [index, sql] of migrations.entries()) {
-    db.exec('BEGIN IMMEDIATE');
-    try {
-      const version = index + 1;
-      if (!applied.get(version)) {
-        db.exec(sql);
-        record.run(version);
-      }
-      db.exec('COMMIT');
-    } catch (error) {
-      db.exec('ROLLBACK');
-      throw error;
-    }
-  }
-}
 
 export async function withProbeDatabase<T>(run: (db: DatabaseSync, path: string, wal: unknown) => T): Promise<T> {
   const storage = useStorage<string>('assets:probe-migrations');
   const migrations = await Promise.all(migrationFiles.map(async (file) => {
     const sql = await storage.getItem(file);
     assert.ok(typeof sql === 'string' && sql.length > 0, `Missing migration ${file}`);
-    return sql;
+    return { name: file, sql };
   }));
   const directory = await mkdtemp(join(tmpdir(), 'travelflow-sqlite-'));
   const path = join(directory, 'probe.sqlite');
   try {
     using db = new DatabaseSync(path, { enableForeignKeyConstraints: true });
     const wal = db.prepare('PRAGMA journal_mode = WAL').get()?.journal_mode;
-    migrate(db, migrations);
-    migrate(db, migrations);
+    applyMigrations(db, migrations);
+    applyMigrations(db, migrations);
     return run(db, path, wal);
   } finally {
     await rm(directory, { recursive: true, force: true });
@@ -85,7 +66,7 @@ export function probeSqlite() {
     }
     const rolledBack = db.prepare('SELECT 1 FROM probe_commands WHERE request_key = ?').get('rollback') === undefined;
     assert.equal(recordProbeCommand(db, 'commit', 1), 0);
-    const migrations = db.prepare('SELECT COUNT(*) AS count FROM probe_migrations').get()?.count;
+    const migrations = db.prepare('SELECT COUNT(*) AS count FROM schema_migrations').get()?.count;
     const candidates = [
       { anchor: 'rail-v3', vector: [0, 1] },
       { anchor: 'hotel-v3', vector: [0.9, 0.1] },

@@ -61,14 +61,23 @@ pnpm test:e2e
 
 **入口与出口**。`/auth → /home → /agent` 启动种子 Mock Run，`/profile` 通过相同登录在 PC、手机访问。实现根工作区、扫描边界与检查命令；新增 `apps/web/app/pages`、`apps/web/server`、各包 `src` 和测试入口。业务存储的迁移、种子与运行模式放入 `apps/web/server`，共享协议在 `packages/shared/src`。
 
-- [ ] 先在 `packages/shared` 冻结 `AppEvent`、`AgentUIBlock`、`PendingAction`、`PolicyRule` 的核心运行时校验 Schema，以及报销六态常量。对照 SPEC 与 DESIGN 做有效和无效输入校验，作为后续切片接入边界。
+**本轮执行顺序。** 先在 `packages/shared/src` 冻结事件和业务投影 Schema，用有效及无效夹具固定边界。随后在 `apps/web/server` 落地授权、顺序迁移、会话和 Mock Run，使快照更新与事件追加在同一事务提交，验证幂等、越权、重启及游标恢复。最后用 `apps/web/app` 的双端页面消费这些接口，独立验证组字、焦点、重新连接和刷新。
+
+- [x] 先在 `packages/shared` 冻结 `AppEvent`、`AgentUIBlock`、`PendingAction`、`PolicyRule` 的核心运行时校验 Schema，以及报销六态常量。对照 SPEC 与 DESIGN 做有效和无效输入校验，作为后续切片接入边界。
 - [x] 完成 `/home` 与 `/agent` 的手机、桌面共四个代表性视图。2026-12-06 确认珊瑚色方案。浏览器用固定样例核对布局，走通 A/B 选择、制度依据、确认和待审，并核对连接恢复时的提交限制。正式页面和业务状态按对应切片接入。
-- [ ] 按 DESIGN 接入 shadcn-vue、全局 CSS Design Tokens、390px 移动底栏、1440px 桌面 224px 侧栏及通用抽屉和卡片骨架。用最小页面核对 SSR hydration、组件焦点、中文输入法选字与发送。在切片 0 容器检查已有设备上复核安全区、软键盘和抽屉可达性，分别记录企微和飞书实测或待验状态。
-- [ ] 建基础登录、角色及 tenant/resource 授权、Demo 数据、运行状态与事件；先建立 `pnpm typecheck`、`pnpm test`、`pnpm test:e2e`、`pnpm build`，为 `pnpm eval` 保留切片 6 的实现任务。
-- [ ] 用已冻结的 v1 事件信封接通 SSE cursor、Run 快照与浏览器 Reducer。实现事件合并、心跳、补发、快照过期重置，按 server commit 再发送。
-- [ ] 将首页、个人中心和最小 Mock Run 工作台接入实际后端状态，保留双入口布局。制度问答工作台与历史随切片 2 接通，差旅业务卡片与历史随切片 3A/3B 接通。禁止提前堆砌未接后端状态的静态业务页。以 390px 与 1440px 横向尺寸用 Playwright 跑同账号登录。
+- [x] 按 DESIGN 接入 shadcn-vue、全局 CSS Design Tokens、390px 移动底栏、1440px 桌面 224px 侧栏及通用抽屉和卡片骨架。普通浏览器核对 SSR hydration、抽屉焦点恢复、组字期间的回车与正常发送。真实设备安全区与软键盘、企微和飞书容器待验。
+- [x] 建基础登录、角色及 tenant/resource 授权、Demo 数据、运行状态与事件。`pnpm typecheck`、`pnpm test`、`pnpm test:e2e`、`pnpm build` 均通过。`pnpm eval` 留到切片 6。
+- [x] 用 v1 事件信封接通 SSE 游标、Run 快照与浏览器 Reducer。验证合并、15 秒心跳、补发、过期游标重置，按数据库事务提交后再发送。
+- [x] 将首页、个人中心和最小 Mock Run 工作台接入实际后端状态，保留双入口布局。制度问答工作台与历史随切片 2 接通，差旅业务卡片与历史随切片 3A/3B 接通。在 390px 和 1440px 用 Playwright 跑通同账号登录。
 
 **验收。** `pnpm typecheck && pnpm test && pnpm test:e2e && pnpm build` 退出码为 0。五项共享契约通过校验测试，双端壳及抽屉/卡片复用全局 Token。断开、重复事件、事件缺序、刷新、切换会话、跨租户拒绝通过，重连最终状态和一次连通一致。发送的序号和快照水位可在 SQLite 查询。
+
+### 本机验收记录 · 2026-12-06
+
+- Windows x64 沿用 Node `24.19.0`、pnpm `12.8.1`、Nuxt `4.7.1`、Nitro `2.14.0` 和 Chrome `158.0.8127.108`。新增 Zod `4.6.7`、Tailwind `4.3.5`、Reka UI `2.12.0`、Vaul Vue `0.4.1`。Mock 登录默认关闭，启动时通过 `NUXT_DEMO_ENABLED=true` 显式启用。运行只读合成差旅数据，持久化演示身份、会话和运行投影。默认演示库位于 `.data/demo.sqlite`，测试各用独立临时库。
+- `pnpm test` 16 项通过。共有四份 Schema 与六态常量夹具，Reducer 拒绝缺序和其他会话事件，消费旧版本游标而不更新内容。生产 API 实测跨租户、同租户非本人及非员工角色受限，并发同键返回一致回执，不同载荷与过期会话头返回 409。SSE 序号与快照水位一致，游标缺口返回 `stream.reset`，15 秒空闲心跳不占序号。服务重启恢复身份与历史，运行中的任务转为 `interrupted`。[共享测试](packages/shared/test) · [服务测试](apps/web/test/demo.test.mjs)
+- `pnpm test:e2e` 8 项通过。覆盖 390px 与 1440px、同一陈宇演示身份、独立制度入口与个人中心、草稿刷新恢复、模拟中文组字、抽屉及 Sheet 焦点、断开流后的最终状态和会话切换。制度入口当前显示未开放，审批与 A/B 计算随对应切片接入。[浏览器测试](apps/web/test/employee.spec.mjs)
+- Live、目标部署、真机软键盘和企微/飞书仍按切片 0 的待验项推进。持久事件在终态时按 7 天窗口判断可补发，并在服务启动时清理过期事件。业务预算与重试参数需实际模型调用验证。
 
 ## 2. 制度问答与可引用计算
 

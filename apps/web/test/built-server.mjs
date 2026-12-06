@@ -1,5 +1,8 @@
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 
@@ -37,6 +40,13 @@ export async function launchBuiltServer(origin, env = {}) {
   }
 }
 
-export default function globalSetup(config) {
-  return launchBuiltServer(config.projects[0].use.baseURL, { NUXT_PROBE_ENABLED: 'true' });
+export default async function globalSetup(config) {
+  const directory = await mkdtemp(join(tmpdir(), 'travelflow-browser-'));
+  const cleanup = () => rm(directory, { recursive: true, force: true });
+  try {
+    const stop = await launchBuiltServer(config.projects[0].use.baseURL, {
+      NUXT_PROBE_ENABLED: 'true', NUXT_DEMO_ENABLED: 'true', NUXT_DEMO_DATABASE: join(directory, 'demo.sqlite'),
+    });
+    return async () => { try { await stop(); } finally { await cleanup(); } };
+  } catch (cause) { await cleanup(); throw cause; }
 }

@@ -2,5 +2,6 @@
   "name": "@travelflow/shared",
   "private": true,
   "type": "module",
-  "exports": { "./probe": "./src/probe.ts" }
+  "exports": { "./probe": "./src/probe.ts", "./protocol": "./src/protocol.ts", "./run-state": "./src/run-state.ts" },
+  "dependencies": { "zod": "4.6.7" }
 }

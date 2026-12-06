@@ -1,0 +1,46 @@
+import { mkdir } from 'node:fs/promises';
+import { dirname, resolve } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { applyMigrations, transaction } from './sqlite';
+
+const demoAccounts = [
+  ['lanxu', 'employee-chen', 'chen-yu', '澜序科技', '陈宇', '企业解决方案部', 'P5', 'employee'],
+  ['lanxu', 'employee-test', 'test-colleague', '澜序科技', '同租户测试员工', '企业解决方案部', 'P5', 'employee'],
+  ['other-tenant', 'employee-chen', 'test-other-tenant', '隔离测试企业', '跨租户测试员工', '测试部', 'P5', 'employee'],
+  ['lanxu', 'finance-test', 'test-finance', '澜序科技', '财务测试账号', '财务部', 'P5', 'finance'],
+] as const;
+
+export const publicDemoAccount = { id: 'chen-yu', name: '陈宇', organization: '澜序科技' };
+
+export async function openDemoDatabase(path: string, testAccounts: boolean) {
+  const storage = useStorage<string>('assets:demo-migrations');
+  const names = (await storage.getKeys()).filter((name) => /^\d{3}-[\w-]+\.sql$/.test(name)).sort();
+  if (!names.length) throw new Error('Missing demo migrations');
+  const migrations = await Promise.all(names.map(async (name) => {
+    const sql = await storage.getItem(name);
+    if (typeof sql !== 'string' || !sql.trim()) throw new Error('Empty demo migration');
+    return { name, sql };
+  }));
+  const filename = resolve(path);
+  await mkdir(dirname(filename), { recursive: true });
+  const db = new DatabaseSync(filename, { enableForeignKeyConstraints: true, timeout: 250 });
+  try {
+    if (db.prepare('PRAGMA journal_mode = WAL').get()?.journal_mode !== 'wal') throw new Error('Demo database requires WAL');
+    applyMigrations(db, migrations);
+    transaction(db, () => {
+      const add = db.prepare(`INSERT INTO demo_people (tenant_id, actor_id, account_id, organization, name, department, level, role)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (tenant_id, actor_id) DO NOTHING`);
+      for (const args of testAccounts ? demoAccounts : demoAccounts.slice(0, 1)) add.run(...args);
+      db.prepare(`INSERT INTO demo_trips VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT (tenant_id, id) DO NOTHING`).run('lanxu', 'employee-chen', 'TRIP-001', '华南客户交付',
+        '上海', '深圳', '2026-12-01', '2026-12-03', 250000, 300000);
+      db.prepare('DELETE FROM demo_logins WHERE expires_at <= ?').run(Date.now());
+      if (!testAccounts) db.exec(`DELETE FROM demo_logins WHERE (tenant_id, actor_id) IN
+        (SELECT tenant_id, actor_id FROM demo_people WHERE account_id <> 'chen-yu')`);
+    });
+    return db;
+  } catch (error) {
+    db.close();
+    throw error;
+  }
+}

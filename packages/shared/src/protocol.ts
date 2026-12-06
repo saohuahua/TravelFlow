@@ -1,0 +1,165 @@
+import { z } from 'zod';
+
+const id = z.string().min(1).max(160);
+const version = z.int().positive();
+const timestamp = z.iso.datetime();
+const text = z.string().min(1).max(16_000);
+const currency = z.int().nonnegative();
+const hash = z.string().regex(/^[0-9a-f]{64}$/);
+const capability = z.string().regex(/^[a-z]+(?:\.[a-z]+)+$/);
+const runStatus = z.enum(['running', 'waiting_approval', 'succeeded', 'failed', 'cancelled', 'interrupted']);
+const actionStatus = z.enum(['pending', 'applied', 'rejected', 'stale', 'expired']);
+const executionStatus = z.enum(['pending', 'running', 'succeeded', 'failed', 'skipped']);
+const mode = z.enum(['mock', 'replay', 'live']);
+
+export const reimbursementStatuses = ['draft', 'submitted', 'in_review', 'returned', 'resubmitted', 'approved'] as const;
+export const ReimbursementStatusSchema = z.enum(reimbursementStatuses);
+
+const ApprovalProjectionSchema = z.strictObject({
+  actionId: id, payloadHash: hash, expiresAt: timestamp, requiredCapability: capability,
+  summary: text, status: actionStatus,
+});
+export const PendingActionSchema = z.strictObject({
+  id, tenantId: id, kind: z.enum(['trip.change', 'reimbursement.submit', 'reimbursement.claim',
+    'reimbursement.return', 'reimbursement.resubmit', 'reimbursement.approve']),
+  targetId: id, targetVersion: version, runId: id.optional(), branchId: id.optional(),
+  revision: version.optional(), draftId: id.optional(), calculationId: id.optional(),
+  payloadHash: hash, requiredCapability: capability, expiresAt: timestamp, status: actionStatus,
+  payload: z.record(z.string(), z.json()),
+}).refine(({ runId, branchId, revision, draftId, calculationId }) =>
+  runId ? Boolean(branchId && revision) : !branchId && !revision && !draftId && !calculationId,
+  { message: '运行上下文必须包含 Run、分支和版本' });
+
+const categories = ['flight', 'rail', 'hotel', 'taxi', 'meal'] as const;
+const category = z.enum(categories);
+const date = z.iso.date();
+const stringField = z.enum(['subcategory', 'level', 'departmentId', 'exceptionCode']);
+const RuleCondition = z.union([
+  z.strictObject({ field: stringField, op: z.literal('eq'), value: id }),
+  z.strictObject({ field: stringField, op: z.literal('in'), values: z.array(id).nonempty() }),
+  z.strictObject({ field: z.literal('category'), op: z.literal('eq'), value: category }),
+  z.strictObject({ field: z.literal('category'), op: z.literal('in'), values: z.array(category).nonempty() }),
+  z.strictObject({ field: z.literal('cityTier'), op: z.literal('eq'), value: version }),
+  z.strictObject({ field: z.literal('cityTier'), op: z.literal('in'), values: z.array(version).nonempty() }),
+  z.strictObject({ field: z.literal('serviceDate'), op: z.literal('eq'), value: date }),
+  z.strictObject({ field: z.literal('serviceDate'), op: z.literal('in'), values: z.array(date).nonempty() }),
+  z.strictObject({ field: z.literal('serviceDate'), op: z.literal('dateRange'), from: date, to: date.optional() })
+    .refine(({ from, to }) => !to || from < to, { message: '日期区间须为非空左闭右开区间' }),
+]);
+export const PolicyRuleSchema = z.strictObject({
+  id, versionId: id, anchorId: id, slot: id, priority: z.int(), category,
+  unit: z.enum(['night', 'day', 'trip', 'segment', 'item']), conditions: z.array(RuleCondition),
+  effect: z.discriminatedUnion('kind', [
+    z.strictObject({ kind: z.literal('capFen'), amountFen: currency }),
+    z.strictObject({ kind: z.literal('allow') }), z.strictObject({ kind: z.literal('deny') }),
+    z.strictObject({ kind: z.literal('requiresApproval'), capability }),
+  ]),
+});
+
+const blockHeader = { id, schemaVersion: z.literal(1), revision: version };
+const expenseLine = z.strictObject({ label: text, amountFen: currency, deltaFen: z.int() });
+const policyRef = z.strictObject({ versionId: id, anchorId: id, applicableOn: date });
+
+export const AgentUIBlockSchema = z.discriminatedUnion('kind', [
+  z.strictObject({ ...blockHeader, kind: z.literal('execution_progress'), data: z.strictObject({
+    steps: z.array(z.strictObject({ id, label: text, status: executionStatus,
+      elapsedMs: z.int().nonnegative().optional(), retryHint: text.optional() })).nonempty(),
+  }) }),
+  z.strictObject({ ...blockHeader, kind: z.literal('trip_change_impact'), data: z.strictObject({
+    calculationId: id, lines: z.array(expenseLine), evidenceIds: z.array(id), budgetFen: currency,
+    totalFen: currency, excessFen: currency,
+  }) }),
+  z.strictObject({ ...blockHeader, kind: z.literal('scenario_compare'), data: z.strictObject({
+    scenarios: z.array(z.strictObject({ draftId: id, calculationId: id, branchId: id, label: text,
+      totalFen: currency, lines: z.array(expenseLine), conflicts: z.array(text) })).min(2),
+  }) }),
+  z.strictObject({ ...blockHeader, kind: z.literal('receipt_timeline'), data: z.strictObject({
+    events: z.array(z.strictObject({ id, at: date, label: text, evidenceIds: z.array(id),
+      conflicts: z.array(text), missing: z.array(text) })),
+  }) }),
+  z.strictObject({ ...blockHeader, kind: z.literal('policy_evidence'), data: z.strictObject({
+    level: z.enum(['supported', 'partial', 'conflicted', 'unsupported']), refs: z.array(policyRef),
+  }) }),
+  z.strictObject({ ...blockHeader, kind: z.literal('approval_action'), data: ApprovalProjectionSchema }),
+  z.strictObject({ ...blockHeader, kind: z.literal('missing_information'), data: z.strictObject({ fields: z.array(id).nonempty(), message: text }) }),
+  z.strictObject({ ...blockHeader, kind: z.literal('error_recovery'), data: z.strictObject({
+    code: id, message: text, retainedIds: z.array(id), actions: z.array(z.enum(['retry', 'refresh', 'clarify'])),
+  }) }),
+]);
+
+const envelope = { schemaVersion: z.literal(1), runId: id, sessionId: id, branchId: id, revision: version, seq: version, at: timestamp };
+export const EventEnvelopeSchema = z.strictObject({ ...envelope, type: id, payload: z.unknown() });
+
+export const AppEventSchema = z.discriminatedUnion('type', [
+  z.strictObject({ ...envelope, type: z.literal('run.started'), payload: z.strictObject({ mode }) }),
+  z.strictObject({ ...envelope, type: z.literal('run.status'), payload: z.strictObject({ status: runStatus, errorCode: id.optional() }) }),
+  z.strictObject({ ...envelope, type: z.literal('message.delta'), payload: z.strictObject({ messageId: id, delta: text }) }),
+  z.strictObject({ ...envelope, type: z.literal('message.completed'), payload: z.strictObject({ messageId: id, text }) }),
+  z.strictObject({ ...envelope, type: z.literal('tool.status'), payload: z.strictObject({ toolCallId: id, name: id, status: executionStatus, errorCode: id.optional() }) }),
+  z.strictObject({ ...envelope, type: z.literal('retrieval.stage'), payload: z.strictObject({
+    stage: z.enum(['filter', 'lexical', 'vector', 'fusion', 'rerank', 'coverage', 'retry']),
+    count: z.int().nonnegative(),
+  }) }),
+  z.strictObject({ ...envelope, type: z.literal('ui.block.upsert'), payload: z.strictObject({ block: AgentUIBlockSchema }) }),
+  z.strictObject({ ...envelope, type: z.literal('approval.requested'), payload: ApprovalProjectionSchema }),
+  z.strictObject({ ...envelope, type: z.literal('approval.resolved'), payload: z.strictObject({
+    actionId: id, status: actionStatus.exclude(['pending']),
+  }) }),
+  z.strictObject({ ...envelope, type: z.literal('steering.accepted'), payload: z.strictObject({ steeringId: id }) }),
+  z.strictObject({ ...envelope, type: z.literal('revision.changed'), payload: z.strictObject({ previousRevision: version }) }),
+]).refine((event) => event.type !== 'ui.block.upsert' || event.payload.block.revision === event.revision,
+  { message: '卡片版本须与事件版本相同' });
+
+const message = z.strictObject({ id, role: z.enum(['user', 'assistant']), text, complete: z.boolean() });
+export const RunSnapshotSchema = z.strictObject({
+  runId: id, sessionId: id, branchId: id, revision: version, mode, status: runStatus,
+  lastSeq: z.int().nonnegative(), messages: z.array(message), blocks: z.array(AgentUIBlockSchema),
+  approvals: z.array(ApprovalProjectionSchema), errorCode: id.optional(),
+});
+
+export const LoginSchema = z.strictObject({ accountId: id });
+export const PreferenceSchema = z.strictObject({ compact: z.boolean() });
+export const SessionCreateSchema = z.strictObject({ kind: z.enum(['travel', 'policy']), tripId: id.optional() });
+export const RunStartSchema = z.strictObject({ sessionId: id, branchId: id, expectedHeadId: id.nullable(), input: z.string().trim().min(1).max(2000) });
+
+export interface Identity {
+  tenantId: string;
+  actorId: string;
+  organization: string;
+  name: string;
+  department: string;
+  level: string;
+  role: 'employee';
+  compact: boolean;
+  dataSource: 'demo';
+}
+
+export interface DemoTrip {
+  id: string;
+  title: string;
+  fromCity: string;
+  toCity: string;
+  startDate: string;
+  endDate: string;
+  status: 'in_progress';
+  estimatedFen: number;
+  budgetFen: number;
+}
+
+export interface SessionSummary {
+  id: string;
+  kind: 'travel' | 'policy';
+  title: string;
+  branchId: string;
+  tripId: string | null;
+  headId: string | null;
+  latestRunId: string | null;
+}
+
+export interface RunReference { runId: string; snapshotUrl: string; eventsUrl: string }
+
+export type AppEvent = z.infer<typeof AppEventSchema>;
+export type AgentUIBlock = z.infer<typeof AgentUIBlockSchema>;
+export type PendingAction = z.infer<typeof PendingActionSchema>;
+export type PolicyRule = z.infer<typeof PolicyRuleSchema>;
+export type RunSnapshot = z.infer<typeof RunSnapshotSchema>;
