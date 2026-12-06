@@ -7,7 +7,7 @@
   "scripts": {
     "build": "pnpm --filter @travelflow/web build",
     "typecheck": "pnpm -r --if-present typecheck",
-    "test": "node --test packages/shared/test/*.test.mjs apps/web/test/*.test.mjs",
+    "test": "node --test packages/shared/test/*.test.mjs packages/ai-core/test/*.test.mjs apps/web/test/*.test.mjs",
     "test:e2e": "playwright test"
   },
   "devDependencies": {

@@ -14,7 +14,7 @@ function returnPath() {
   const target = route.query.next;
   if (typeof target !== 'string' || !target.startsWith('/') || target.startsWith('//')) return '/home';
   const url = new URL(target, 'https://workstation.invalid');
-  if (url.origin !== 'https://workstation.invalid' || !['/home', '/agent', '/ask', '/trips', '/profile'].includes(url.pathname)) return '/home';
+  if (url.origin !== 'https://workstation.invalid' || !['/home', '/agent', '/ask', '/trips', '/profile', '/policies'].includes(url.pathname)) return '/home';
   return `${url.pathname}${url.search}`;
 }
 

@@ -8,7 +8,8 @@ const navigation = [
   { to: '/home', label: '首页', icon: House }, { to: '/trips', label: '差旅', icon: Luggage },
   { to: '/ask', label: '制度', icon: BookOpen }, { to: '/profile', label: '我的', icon: UserRound },
 ];
-const active = (to: string) => route.path === to || (to === '/trips' && route.path.startsWith('/trips/'));
+const active = (to: string) => route.path === to || (to === '/trips' && route.path.startsWith('/trips/'))
+  || (to === '/ask' && route.path === '/policies');
 </script>
 
 <template>

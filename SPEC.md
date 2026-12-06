@@ -99,7 +99,7 @@ URL 是 MVP 对接面。除上传格式和事件流外使用 JSON。API 错误�
 | `GET /api/home` | 授权员工的当前行程与待办投影 |
 | `POST /api/sessions`；`GET /api/sessions`；`GET /api/sessions/:id` | 创建 `kind` 固定的会话或按类型列出可见会话。差旅会话可指定本人 `tripId`。详情返回头分支、节点摘要与近期 Run 引用 |
 | `POST /api/sessions/:id/branches` | `sourceBranchId, forkNodeId, expectedHeadId`，从已有检查点生成新分支。切换只改界面视角 |
-| `POST /api/runs` | `sessionId, branchId, input, expectedHeadId`，服务端确定能力和模式；返回 `{runId, snapshotUrl, eventsUrl}` |
+| `POST /api/runs` | `sessionId, branchId, input, expectedHeadId`。制度问答提交 `kind: policy`，省略时使用差旅会话。服务端核对会话类型，确定能力和模式，返回 `{runId, snapshotUrl, eventsUrl}` |
 | `GET /api/runs/:id/snapshot`；`GET /api/runs/:id/events` | 返回授权后的消息、卡片、审批投影与 `lastSeq`，按 `Last-Event-ID` 或首次查询 `after` 恢复 SSE |
 | `POST /api/runs/:id/steering`；`POST /api/runs/:id/cancel` | `expectedRevision` 与意图，响应当前 revision 和状态 |
 | `POST /api/actions`；`POST /api/actions/:id/resolve` | 允许授权页面用固定 `kind`、目标和期望版本创建提案；解析请求为 `decision, payloadHash`，使用已保存载荷执行审批或拒绝。返回状态、所需权限和业务结果引用。Agent 提案也使用同一服务 |

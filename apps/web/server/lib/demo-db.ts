@@ -2,10 +2,12 @@ import { mkdir } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { applyMigrations, transaction } from './sqlite';
+import { installPolicySeed } from './policy-store';
 
 const demoAccounts = [
   ['lanxu', 'employee-chen', 'chen-yu', '澜序科技', '陈宇', '企业解决方案部', 'P5', 'employee'],
   ['lanxu', 'employee-test', 'test-colleague', '澜序科技', '同租户测试员工', '企业解决方案部', 'P5', 'employee'],
+  ['lanxu', 'policy-test', 'test-policy-other-dept', '澜序科技', '其他部门测试员工', '客户服务部', 'P5', 'employee'],
   ['other-tenant', 'employee-chen', 'test-other-tenant', '隔离测试企业', '跨租户测试员工', '测试部', 'P5', 'employee'],
   ['lanxu', 'finance-test', 'test-finance', '澜序科技', '财务测试账号', '财务部', 'P5', 'finance'],
 ] as const;
@@ -38,6 +40,7 @@ export async function openDemoDatabase(path: string, testAccounts: boolean) {
       if (!testAccounts) db.exec(`DELETE FROM demo_logins WHERE (tenant_id, actor_id) IN
         (SELECT tenant_id, actor_id FROM demo_people WHERE account_id <> 'chen-yu')`);
     });
+    installPolicySeed(db);
     return db;
   } catch (error) {
     db.close();

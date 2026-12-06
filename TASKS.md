@@ -83,11 +83,20 @@ pnpm test:e2e
 
 **入口与出口**。`/ask → 回答 → /policies 内原文锚点`。此片完成 `ai-core` 的 Rule DSL、`PolicySnapshot`、版本查询和 Adaptive RAG，以及 `apps/web` 的政策存储和 UI。将服务端只读政策决策入口与版本化快照交给切片 3A 直接复用。
 
-- [ ] 建 18 份版本化制度语料种子与人工核查规则；表格提供原文、语义条目、结构化单元格三种表示。用不可变 `PolicySnapshot` 绑定制度版本、规则集和索引版本。明确每类费用生效日期和冲突夹具。
-- [ ] 先实现现行/历史 lookup、政策引用、权限与时效测试，再接 FTS5、Embedding 余弦、RRF、Rerank 与有界补检。通过多跳案例验证日期与部门适用；真实调用和降级状态可见。
-- [ ] 接通 `/ask` 的独立会话历史和 `/policies` 的制度版本及原文深链。在 RAG 流中输出 Trace 阶段事件并检查锚点支持。开发回归补充错版本、同优先级冲突、两字词、缺条件与无制度覆盖。
+**本轮执行顺序。** 在 `packages/ai-core/test/policy.test.mjs` 固定深圳住宿、跨夜、优先级、冲突和数据范围，再实现无数据库依赖的规则求值。用 `apps/web/server/demo-migrations/002-policy.sql` 持久化政策原文、锚点、规则和快照，为检索提供已授权版本。最后将 `/ask` 接入既有会话和持久事件流，打开 `/policies` 的版本锚点，运行 Mock 稳定用例和真实构建检查。
+
+- [x] 建 18 份版本化合成制度正本和结构化规则。表格提供 Markdown 原文、语义条目和结构化单元格。`PolicySnapshot` 绑定制度版本、规则集和索引版本。测试覆盖生效边界、同优先级冲突及部门优先级。
+- [x] 本机跑通现行和历史规则查表、版本化引用及权限过滤，接通 FTS5、Mock Embedding 余弦、RRF、Mock Rerank 与一次有界补检。验证两字词、多项问答、跨夜逐日计算及降级时的证据覆盖。
+- [x] 接通 `/ask` 的独立会话历史和 `/policies` 的制度版本及原文深链。在 RAG 流中持久化阶段事件，校验锚点支持。开发回归覆盖错版本、同优先级冲突、两字词、缺条件与无覆盖。
+- [ ] 用获授权的 Model Studio 工作区实测 `text-embedding-v4` 和 `gte-rerank-v2`。现有证据为 Mock、模拟 HTTP 返回和未配置时的降级。正式制度与规则由制度负责人核对后接入。
 
 **验收。** P5 深圳 V3 回答 ¥500/晚并高亮正确单元格；设生效边界夹具验证历史和跨夜计算；无证据不给确定结论。两类会话按 `kind` 隔离；制度问答不给任何业务动作，制度原文深链请求服从权限。强制测试集合越权和错版本例为 0。用切片 3A 将消费的快照和只读规则入口验证同一判定与锚点。
+
+### 本机验收记录 · 2026-12-06
+
+- `pnpm typecheck`、`pnpm build` 通过，`pnpm test` 26/26，`pnpm test:e2e` 10/10。深圳 P5 在 2025-12-31 命中 V2 的 ¥480/晚，2026-01-01 命中 V3 的 ¥500/晚。跨年两晚依服务日分开引用。缺城市可在同一会话补充；无证据的问题不给金额或确定结论。[规则测试](packages/ai-core/test/policy.test.mjs) · [服务测试](apps/web/test/policy.test.mjs)
+- 390px 和 1440px 验证 `/ask` 回答、制度原文抽屉或 Sheet、深链与高亮单元格，再在制度库切换 V2/V3。制度与差旅会话分开，服务端复核租户及部门。后续差旅计算可复用 `createPolicyResolver` 和冻结快照。[浏览器测试](apps/web/test/policy.spec.mjs) · [只读入口](apps/web/server/lib/policy-store.ts)
+- 本机预览使用 `http://localhost:3001/ask` 与独立演示库 `.data/policy-preview.sqlite`。默认 Mock。服务端可通过 `NUXT_POLICY_MODE=live`、`NUXT_POLICY_WORKSPACE` 与 `NUXT_POLICY_API_KEY` 配置 Model Studio 北京区，未配置时的本地证据降级已验，付费 API 未实测。[Embedding 接口](https://www.alibabacloud.com/help/en/model-studio/text-embedding-synchronous-api) · [Rerank 接口](https://www.alibabacloud.com/help/en/model-studio/text-rerank-api)
 
 ## 3A. Pi Harness 基座与基础行程变更
 

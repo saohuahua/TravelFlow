@@ -58,7 +58,7 @@ export const PolicyRuleSchema = z.strictObject({
 
 const blockHeader = { id, schemaVersion: z.literal(1), revision: version };
 const expenseLine = z.strictObject({ label: text, amountFen: currency, deltaFen: z.int() });
-const policyRef = z.strictObject({ versionId: id, anchorId: id, applicableOn: date });
+const policyRef = z.strictObject({ versionId: id, anchorId: id, applicableOn: date, title: text.optional(), versionLabel: id.optional() });
 
 export const AgentUIBlockSchema = z.discriminatedUnion('kind', [
   z.strictObject({ ...blockHeader, kind: z.literal('execution_progress'), data: z.strictObject({
@@ -78,7 +78,7 @@ export const AgentUIBlockSchema = z.discriminatedUnion('kind', [
       conflicts: z.array(text), missing: z.array(text) })),
   }) }),
   z.strictObject({ ...blockHeader, kind: z.literal('policy_evidence'), data: z.strictObject({
-    level: z.enum(['supported', 'partial', 'conflicted', 'unsupported']), refs: z.array(policyRef),
+    level: z.enum(['supported', 'partial', 'conflicted', 'unsupported']), refs: z.array(policyRef), snapshotId: id.optional(),
   }) }),
   z.strictObject({ ...blockHeader, kind: z.literal('approval_action'), data: ApprovalProjectionSchema }),
   z.strictObject({ ...blockHeader, kind: z.literal('missing_information'), data: z.strictObject({ fields: z.array(id).nonempty(), message: text }) }),
@@ -98,7 +98,7 @@ export const AppEventSchema = z.discriminatedUnion('type', [
   z.strictObject({ ...envelope, type: z.literal('tool.status'), payload: z.strictObject({ toolCallId: id, name: id, status: executionStatus, errorCode: id.optional() }) }),
   z.strictObject({ ...envelope, type: z.literal('retrieval.stage'), payload: z.strictObject({
     stage: z.enum(['filter', 'lexical', 'vector', 'fusion', 'rerank', 'coverage', 'retry']),
-    count: z.int().nonnegative(),
+    count: z.int().nonnegative(), candidates: z.array(policyRef).max(20).optional(), errorCode: id.optional(),
   }) }),
   z.strictObject({ ...envelope, type: z.literal('ui.block.upsert'), payload: z.strictObject({ block: AgentUIBlockSchema }) }),
   z.strictObject({ ...envelope, type: z.literal('approval.requested'), payload: ApprovalProjectionSchema }),
@@ -114,13 +114,14 @@ const message = z.strictObject({ id, role: z.enum(['user', 'assistant']), text, 
 export const RunSnapshotSchema = z.strictObject({
   runId: id, sessionId: id, branchId: id, revision: version, mode, status: runStatus,
   lastSeq: z.int().nonnegative(), messages: z.array(message), blocks: z.array(AgentUIBlockSchema),
-  approvals: z.array(ApprovalProjectionSchema), errorCode: id.optional(),
+  approvals: z.array(ApprovalProjectionSchema), errorCode: id.optional(), policySnapshotId: id.optional(),
 });
 
 export const LoginSchema = z.strictObject({ accountId: id });
 export const PreferenceSchema = z.strictObject({ compact: z.boolean() });
 export const SessionCreateSchema = z.strictObject({ kind: z.enum(['travel', 'policy']), tripId: id.optional() });
-export const RunStartSchema = z.strictObject({ sessionId: id, branchId: id, expectedHeadId: id.nullable(), input: z.string().trim().min(1).max(2000) });
+export const RunStartSchema = z.strictObject({ sessionId: id, branchId: id, expectedHeadId: id.nullable(), input: z.string().trim().min(1).max(2000),
+  kind: z.enum(['travel', 'policy']).optional() });
 
 export interface Identity {
   tenantId: string;
@@ -163,3 +164,5 @@ export type AgentUIBlock = z.infer<typeof AgentUIBlockSchema>;
 export type PendingAction = z.infer<typeof PendingActionSchema>;
 export type PolicyRule = z.infer<typeof PolicyRuleSchema>;
 export type RunSnapshot = z.infer<typeof RunSnapshotSchema>;
+export type PolicyTurn = Pick<RunSnapshot, 'runId' | 'messages' | 'blocks'>;
+export interface SessionDetail extends SessionSummary { policyHistory?: PolicyTurn[] }

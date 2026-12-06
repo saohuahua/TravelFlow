@@ -16,5 +16,7 @@ const labels = { pending: '待处理', running: '进行中', succeeded: '已完�
       <span>{{ step.label }}</span><span class="ml-auto text-xs text-muted-foreground">{{ labels[step.status] }}</span>
     </div>
   </UiCard>
+  <PolicyEvidence v-else-if="block.kind === 'policy_evidence'" :sources="block.data.refs" :level="block.data.level" />
+  <p v-else-if="block.kind === 'missing_information'" class="text-sm text-muted-foreground">{{ block.data.message }}</p>
   <p v-else class="rounded-xl bg-muted p-3 text-sm text-muted-foreground">当前无法显示这张卡片。</p>
 </template>

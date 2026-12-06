@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { AppEventSchema, RunSnapshotSchema, type AppEvent, type DemoTrip, type RunReference,
-  type RunSnapshot, type SessionSummary } from '@travelflow/shared/protocol';
+  type RunSnapshot, type SessionDetail, type SessionSummary } from '@travelflow/shared/protocol';
 import { reduceRun } from '@travelflow/shared/run-state';
 import type { Scope } from './demo-identity';
 import { fail } from './demo-http';
@@ -39,6 +39,19 @@ export function readSession(db: DatabaseSync, scope: Scope, id: string) {
   return row as unknown as SessionSummary;
 }
 
+export function readSessionDetail(db: DatabaseSync, scope: Scope, id: string): SessionDetail {
+  const session = readSession(db, scope, id);
+  if (session.kind !== 'policy') return session;
+  const recent = db.prepare(`SELECT r.snapshot_json FROM demo_runs r JOIN demo_sessions s ON s.id = r.session_id
+    AND s.branch_id = r.branch_id WHERE s.tenant_id = ? AND s.actor_id = ? AND s.kind = 'policy' AND s.id = ?
+    AND r.status <> 'running' ORDER BY r.rowid DESC LIMIT 12`).all(...owner(scope), id);
+  const policyHistory = recent.toReversed().map((row) => {
+    const { runId, messages, blocks } = RunSnapshotSchema.parse(JSON.parse(String(row.snapshot_json)));
+    return { runId, messages, blocks };
+  });
+  return { ...session, policyHistory };
+}
+
 export function writeOnce<T>(db: DatabaseSync, scope: Scope, command: string, key: string, body: unknown, run: () => T) {
   const fingerprint = createHash('sha256').update(JSON.stringify(body)).digest('hex');
   return transaction(db, () => {
@@ -55,10 +68,11 @@ export function writeOnce<T>(db: DatabaseSync, scope: Scope, command: string, ke
   });
 }
 
-export function insertTravelSession(db: DatabaseSync, scope: Scope, kind: SessionSummary['kind'], tripId?: string): SessionSummary {
-  if (kind !== 'travel') fail(403, 'POLICY_UNAVAILABLE', '制度问答尚未开放');
+export function insertSession(db: DatabaseSync, scope: Scope, kind: SessionSummary['kind'], tripId?: string): SessionSummary {
+  if (kind === 'policy' && tripId) fail(422, 'INVALID_INPUT', '制度会话无需关联行程');
   if (tripId) tripDetail(db, scope, tripId);
-  const session = { id: randomUUID(), kind, title: '新差旅会话', branchId: randomUUID(), tripId: tripId ?? null, headId: null, latestRunId: null };
+  const session = { id: randomUUID(), kind, title: kind === 'travel' ? '新差旅会话' : '新制度会话',
+    branchId: randomUUID(), tripId: tripId ?? null, headId: null, latestRunId: null };
   db.prepare(`INSERT INTO demo_sessions (id, tenant_id, actor_id, kind, title, branch_id, trip_id, updated_at)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run(session.id, ...owner(scope), kind, session.title, session.branchId, session.tripId, now());
   return session;
@@ -72,7 +86,14 @@ export function readRun(db: DatabaseSync, scope: Scope, runId: string) {
   return { snapshot: RunSnapshotSchema.parse(JSON.parse(String(row.snapshot_json))), updatedAt: String(row.updated_at) };
 }
 
-type EventBody<T extends AppEvent = AppEvent> = T extends AppEvent ? Pick<T, 'type' | 'payload'> : never;
+export function recentPolicyRuns(db: DatabaseSync, scope: Scope, sessionId: string, currentRunId: string) {
+  return db.prepare(`SELECT r.snapshot_json FROM demo_runs r JOIN demo_sessions s
+    ON s.id = r.session_id AND s.branch_id = r.branch_id WHERE s.tenant_id = ? AND s.actor_id = ?
+    AND s.kind = 'policy' AND s.id = ? AND r.id <> ? ORDER BY r.rowid DESC LIMIT 2`)
+    .all(...owner(scope), sessionId, currentRunId).map((row) => RunSnapshotSchema.parse(JSON.parse(String(row.snapshot_json))));
+}
+
+export type EventBody<T extends AppEvent = AppEvent> = T extends AppEvent ? Pick<T, 'type' | 'payload'> : never;
 
 // Called inside a short transaction. The snapshot and the event row advance together.
 function append(db: DatabaseSync, state: RunSnapshot, bodies: EventBody[]) {
@@ -97,10 +118,10 @@ function append(db: DatabaseSync, state: RunSnapshot, bodies: EventBody[]) {
 }
 
 export function insertRun(db: DatabaseSync, scope: Scope, input: {
-  sessionId: string; branchId: string; expectedHeadId: string | null; input: string;
-}): RunReference {
+  sessionId: string; branchId: string; expectedHeadId: string | null; input: string; kind?: SessionSummary['kind'];
+}, options: { mode?: RunSnapshot['mode']; policySnapshotId?: string } = {}): RunReference {
   const session = readSession(db, scope, input.sessionId);
-  if (session.branchId !== input.branchId || session.kind !== 'travel') fail(404, 'BRANCH_NOT_FOUND', '未找到该差旅分支');
+  if (session.branchId !== input.branchId || session.kind !== (input.kind ?? 'travel')) fail(404, 'BRANCH_NOT_FOUND', '未找到该会话分支');
   if (session.headId !== input.expectedHeadId) fail(409, 'HEAD_CHANGED', '会话已经更新，请刷新后重试');
   const active = db.prepare(`SELECT 1 FROM demo_runs WHERE branch_id = ? AND status IN ('running', 'waiting_approval')`)
     .get(input.branchId);
@@ -108,7 +129,8 @@ export function insertRun(db: DatabaseSync, scope: Scope, input: {
   const runId = randomUUID();
   const messageId = randomUUID();
   const state: RunSnapshot = {
-    runId, sessionId: session.id, branchId: session.branchId, revision: 1, mode: 'mock', status: 'running', lastSeq: 0,
+    runId, sessionId: session.id, branchId: session.branchId, revision: 1, mode: options.mode ?? 'mock', status: 'running', lastSeq: 0,
+    ...(options.policySnapshotId ? { policySnapshotId: options.policySnapshotId } : {}),
     messages: [{ id: messageId, role: 'user', text: input.input, complete: true }], blocks: [], approvals: [],
   };
   const at = now();
@@ -117,7 +139,7 @@ export function insertRun(db: DatabaseSync, scope: Scope, input: {
   db.prepare(`UPDATE demo_sessions SET head_id = ?, latest_run_id = ?, title = ?, updated_at = ?
     WHERE id = ? AND tenant_id = ? AND actor_id = ?`).run(messageId, runId,
     session.headId ? session.title : Array.from(input.input).slice(0, 28).join(''), at, session.id, ...owner(scope));
-  append(db, state, [{ type: 'run.started', payload: { mode: 'mock' } }]);
+  append(db, state, [{ type: 'run.started', payload: { mode: state.mode } }]);
   return { runId, snapshotUrl: `/api/runs/${runId}/snapshot`, eventsUrl: `/api/runs/${runId}/events` };
 }
 

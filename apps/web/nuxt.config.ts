@@ -16,5 +16,6 @@ export default defineNuxtConfig({
   runtimeConfig: {
     probeEnabled: false, probeEvalToken: '', demoEnabled: false, demoTestAccounts: false,
     demoDatabase: '.data/demo.sqlite', demoOrigin: '',
+    policyMode: 'mock', policyApiKey: '', policyWorkspace: '',
   },
 });

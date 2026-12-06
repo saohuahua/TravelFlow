@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { ArrowUp } from 'lucide-vue-next';
 
-const props = defineProps<{ blocked: boolean; pending: boolean }>();
+const props = withDefaults(defineProps<{ blocked: boolean; pending: boolean; label?: string; placeholder?: string }>(),
+  { label: '差旅消息', placeholder: '告诉我行程有什么变化…' });
 const model = defineModel<string>({ default: '' });
 const emit = defineEmits<{ send: [] }>();
 const composing = ref(false);
@@ -23,8 +24,8 @@ defineExpose({ focus: () => field.value?.focus() });
 
 <template>
   <form class="flex items-end gap-2 rounded-[1.25rem] border border-border bg-background p-2 shadow-sm focus-within:ring-1 focus-within:ring-ring" @submit.prevent="send">
-    <label for="travel-prompt" class="sr-only">差旅消息</label>
-    <textarea id="travel-prompt" ref="field" v-model="model" rows="1" maxlength="2000" placeholder="告诉我行程有什么变化…"
+    <label for="travel-prompt" class="sr-only">{{ label }}</label>
+    <textarea id="travel-prompt" ref="field" v-model="model" rows="1" maxlength="2000" :placeholder="placeholder"
       class="max-h-28 min-h-11 min-w-0 flex-1 resize-y px-2 py-2.5 text-base outline-none placeholder:text-muted-foreground focus-visible:outline-none"
       @compositionstart="composing = true" @compositionend="composing = false" @keydown.enter="onEnter" />
     <UiButton type="submit" size="icon" class="rounded-full" :disabled="!canSend" aria-label="发送消息"><ArrowUp aria-hidden="true" /></UiButton>
