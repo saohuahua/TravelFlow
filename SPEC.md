@@ -1,0 +1,142 @@
+# 行智 · TravelFlow · 工程规格
+
+开发前决议 · 2026-12-05。实现顺序与技术门槛见 [TASKS.md](TASKS.md)，页面契约见 [DESIGN.md](DESIGN.md)，开发规则见 [AGENTS.md](AGENTS.md)。
+
+## 1. 产品范围与角色
+
+TravelFlow 是面向员工和财务的响应式企业差旅工作台，以企业微信、飞书容器内的中立 Web 应用为目标。差旅 Agent 处理行动型任务，制度 RAG 解答制度、适用条件与引用。两者使用独立入口、历史和会话类型，禁止跨类型续聊。Agent 可调用同一只读政策查询服务。员工可在 PC、手机使用同一账号、行程和个人中心。财务与 AI 控制台以 PC 为主。
+
+| 角色或能力 | MVP 允许操作 |
+|---|---|
+| 员工 | 访问本人行程、会话、附件和报销，创建自有草稿，确认提交本人变更或报销，补件。制度问答默认本人职级与部门 |
+| 财务稽核员 | 查看授权项目的单据和证据、领取待审单、退单、复核、批准财务权限内的例外。同行人及历史单查重仅返回授权范围内的必要信息 |
+| AI 工程管理员 | 角色允许进入控制台，具体操作分配 `trace.read`、`eval.read`、`eval.run`、`sandbox.read`、`sandbox.run`。可组合授权。该角色本身无财务写入权限或原始凭证访问权 |
+
+路由、API、工具、SSE、文件读取和 Trace 产物独立鉴权。授权主体由服务器会话构造，包含 `tenantId`、`actorId`、能力和资源范围。演示账号映射固定在种子，生产环境默认禁用种子身份入口。办公容器授权只接收后端校验的身份映射。容器未通过验证时提供有明确标识的本地演示入口。
+
+**MVP 闭环。** 行前查差标与预算试算；行中延期连锁分析、Steering、方案分支与变更申请；行后上传凭证、时间线重建、预检、提单、三栏稽核、补件复核；政策历史查询与 V3/V4 沙盒；Trace 与四组 Eval。机票、火车、酒店、打车、餐补/招待是五个展示类目，餐补与招待在规则中分子类。金额/预算池、事前批准与事后核销、历史与同行人查重基于小型种子规则，特批走同一个待审机制。真实预订、改签、打款、税务验真、组织 CRUD、多级会签和正式政策发布位于本轮后置范围。
+
+**报销六态。** `draft` 草稿 → `submitted` 已提交 → `in_review` 审核中 → `approved` 已通过；审核中也可到 `returned` 待补件 → `resubmitted` 已补件 → `in_review`。退回须有理由及待补件项。草稿与待补件只允本人编辑；复核读取重提交的新快照及旧记录。财务领取、提交、退回、补件提交、通过均以命令和版本校验落库。即使发票识图成功，审核也依赖证据完整性、规则与财务决策。
+
+## 2. 行程、方案与正式写入
+
+### 2.1 持久化身份与一致性
+
+SQLite 保留业务行程、月度预算池、变更申请、凭证和报销，以及以下运行对象。表名由实现按对象确定，键与约束为契约。
+
+| 对象 | 所有权及关键约束 |
+|---|---|
+| `Session` / `Branch` / `SessionNode` | `tenantId`、归属用户、`kind: travel \| policy`。分支保存 `parentBranchId`、`forkNodeId`、头节点及当前草稿指针；节点存用户消息、已清洗助手消息、工具结果引用与检查点。分叉继承锚点之前历史及锚点处草稿，后续追加独立。制度会话 MVP 保持线性 |
+| `Run` | 固定 session、branch、模式与授权范围；递增 `revision`，每分支最多一个活跃 Run。`running → waiting_approval / succeeded / failed / cancelled / interrupted`。`waiting_approval` 已释放 Pi 实例，结案后经检查点在原 Run 记结果并终止，需要后续推理时显式创建关联 Run |
+| `ScenarioDraft` | 不可变 `{id, branchId, parentDraftId?, baseTripVersion, revision, constraints, policySnapshotId, businessSnapshotId}`。在新分支创建自己的草稿副本并保存来处。新增约束生成新草稿，分支头 CAS 指向它 |
+| `CalculationSnapshot` | 不可变 `{id, draftId, revision, ruleEngineVersion, inputHash, nodeOutputs, totals, evidenceIds}`。仅可读取本分支当前草稿的最新可用结果用于正式提案。跨分支比较只读。复用未受影响节点时须匹配输入及规则版本，并物化新快照 |
+| `PendingAction` / `AuditEntry` | 绑定 `{tenantId, runId?, branchId?, revision?, draftId?, calculationId?, payloadHash, targetId, targetVersion, requiredCapability, expiresAt}` 和不可变命令载荷；审批决策、状态和审计分开保存。人工表单发起的正式业务写入也使用同一命令入口，可在一次请求创建和解决已显式确认的提案 |
+
+每次计算固定业务数据与政策快照。正式业务实体独立拥有 `version`，当前草稿与计算快照不构成正式更新。使用整数分与显式日期；CNY 样例默认 `Asia/Shanghai`，排序保存 UTC 时间，有业务日期语义的值使用 `YYYY-MM-DD` 本地日。数据库开启外键与 WAL，事务内校验版本和唯一键，使用有界锁等待；只有本地持久盘单实例部署形态。
+
+### 2.2 固定依赖与 Steering
+
+行程变更的领域逻辑采用固定依赖表和固定次序的函数调用。`invalidateTripResults(changedFields)` 返回直接受影响节点及传递影响集合。`calculateTripChange(draft, previous?)` 按下表顺序重算失效节点，充分匹配输入摘要的节点可复用。领域函数可脱离模型测试。
+
+| 节点 | 读取输入 |
+|---|---|
+| `schedule` | 行程基线、会议与起止日期、返程限制 |
+| `transport` | `schedule`、原机票/火车订单、保留机票约束、改退费用输入 |
+| `hotel` | `schedule`、原住宿、协议酒店价格、入住退房日期 |
+| `incidentals` | `schedule`、交通接驳与餐补输入 |
+| `policy` | `schedule`、`transport`、`hotel`、`incidentals`、人员与政策快照 |
+| `budget` | `transport`、`hotel`、`incidentals`、`policy`、批准预算及项目月度余额 |
+
+只改酒店价时重算 `hotel → policy → budget`。改会议日期时从 `schedule` 传播。先验证新约束并在事务内推进 `revision`、新建草稿、标记旧提案失效，之后触发增量计算。无法解析的自然语言先请求澄清。活跃 Pi 实例可在已验证的安全点接收 Steering；写入结果、推送业务卡片及生成审批前都比对当前版本，延迟到达的旧结果只保留脱敏诊断。取消使用信号与版本保护；长调用的底层中断是尽力而为。比较所有费用分项、政策条件和超预算额，将方案选择与提交确认拆开。
+
+### 2.3 HITL、幂等与恢复
+
+1. Agent 或表单提交提议，服务校验身份、规则、证据、对象版本并持久化 `pending`，返回待审动作与明确的效果摘要。等待阶段释放执行资源。员工确认提交变更时创建申请；超预算变更另需财务批准，批准前保持正式行程，批准事务按绑定提案更新行程和预算占用。
+2. 支持 `approve`、`reject`。修改创建新提案，旧提案进入 `stale`。从 `pending` 终止为 `applied`、`rejected`、`stale` 或 `expired`。在事务内重新检查操作者能力、资源归属、审批角色、有效期、固定载荷摘要、各业务版本及待审状态；必要时同步校验预算池可用余额。任一输入失效返回 `409` 或 `410`，给出重新计算入口。
+3. 对相同租户、操作者、命令与幂等键，绑定规范化请求摘要并返回原结果。复用键提交不同载荷返回 `409`。同一 `actionId` 通过状态条件更新或唯一效果记录至多生效一次，包括使用不同键的并发确认。状态、正式写入、预算占用、审计、对应的 Run 事件及命令回执在同一 SQLite 事务提交。回滚后可安全重试；在事务外按结果唤醒事件订阅者。MVP 的正式副作用限于本地数据库。待审批期间修改约束走新的 Run，在同一事务使被替换的提案失效并解除旧 Run 的等待状态；已实际生效的审批保留，后续变更从最新业务版本开始。
+4. 重启后未完结的 `running` 标为 `interrupted`，用户可用已保存检查点显式重试，新 Run 关联旧 Run。`waiting_approval` 和结果正本从 SQLite 恢复，无需恢复内存 Promise。重试前先读取审批记录和幂等回执，避免提交重复。
+
+## 3. Pi Harness、证据与运行模式
+
+Pi 只承担模型通道、工具循环及原生事件/运行控制；Coding Agent 的会话管理可作参考。TravelFlow 拥有权限、预算、确定性工具、证据账本、SQLite Session Tree、停机恢复、HITL 和 AppEvent。SDK 接口与 provider 能力以 TASKS-0 的锁定版探针为准。MVP 用默认串行工具和有界模型调用；工具网关设参数校验、授权、超时、退出条件。仅对明确可重试的只读调用有界重试，校验、权限及业务冲突不重试。
+
+Skill Registry 保存 ID、版本、摘要、适用场景和工具说明。基础提示只注入短目录，先用场景规则预选，再按需加载正文和对应工具说明；Skill 不存制度金额。对照组预注入全部已授权 Skill。压缩先保留最近轮次与当前任务的结构化约束，旧对话可摘要。证据账本追加记录 `{evidenceId, type, sourceId, sourceVersion, anchorOrField, contentHash, accessScope}` 及其与草稿/快照、人工确认的关联。证据 ID、约束、确认与政策版本从正本经服务端白名单重新注入，超预算时优先缩减聊天文本；不得用摘要覆盖事实。
+
+| 模式 | 含义 |
+|---|---|
+| `mock` | 内置确定性 stub 和合成数据，离线可演练。正式操作作用于独立演示库 |
+| `replay` | 按只读脱敏记录重新投影持久事件，在回放 UI 禁用用户提交以及外部调用。保留原记录的模式和时间，当前操作仍显示回放 |
+| `live` | 实际调用已验证的文本、VLM、Embedding 或 Rerank API，业务数据仍可为演示种子。UI 单独显示业务环境，运行模式和数据来源不能互相替代 |
+
+同时记录具体 provider、模型标识、配置与失败/降级能力；未配置功能明确不可用。Live 检索缺失某一路可按覆盖规则降级，失败的 VLM 进入人工录入或重试。禁止将 Mock 数据或回放成功计入 Live 指标。
+
+## 4. 政策 Rule DSL、RAG 和时间版本
+
+**政策正本。** 预置 18 份制度 Markdown 与人工核对的结构化规则，覆盖职级×城市矩阵、新旧版本和部门特则。矩阵同时保存原文、按行或单元格展开的检索文本与可执行规则，稳定锚点按版本标识。`PolicySnapshot` 不可变，绑定 `{docVersionIds, ruleSetId, indexRevision, contentHash}`。版本记录含 `policyFamilyId`、`versionId`、`publishedAt`、有效期 `[effectiveFrom,effectiveTo)`、部门/人员范围及可见性。索引和规则从同一快照读取。
+
+**时间口径。** 无明确日期的现行问答用当前业务日，有明确场景日的按问题日。历史审核按费用发生日解析，住宿按每晚服务日，跨生效点逐晚计算；提前订票的种子默认按运输服务日。需确认的制度例外以规则配置为准。提交冻结每条费用的适用快照、证据与计算结果。复核读取该历史口径，新提交时若事实修订则重新生成快照并留链。沙盒显式为同一冻结样本分别应用基线与候选版本，允许反事实版本指定并显示标识。
+
+**Rule DSL。** 使用结构化 JSON 数据，允许领域字段 `category, subcategory, level, cityTier, departmentId, serviceDate, exceptionCode`，操作符 `eq`、`in`、`dateRange`；效果为 `capFen`、`allow`、`deny`、`requiresApproval`，限定业务类别及计量单位。按适用范围与时效筛选，同一决策槽按显式 `priority` 选取唯一规则，部门特则通过人工分配更高优先级覆盖同槽。并存的不同槽独立计算。同槽同优先级不等价返回冲突，字段缺失返回待补，未找到可执行规则不计算。规则效果与版本化锚点相连。限额、天数、舍入、预算差由代码测试；搜索重排不改变规则优先级。
+
+**Adaptive RAG。** 先解析意图、人员、地点与时点，缺关键条件则澄清。结构化单跳优先按规则查表后返回证据；普通问答走检索。复杂问题至多拆 3 个受约束子问，事实依赖以显式函数顺序处理。先按身份、适用范围及快照过滤，再执行 SQLite FTS5/BM25 与真实 Embedding 余弦候选，取各路 Top 20，以 RRF 合并后最多 20 个候选发真实 Rerank，并取 Top 5 验证覆盖。中文索引用固定分词方案处理两字词，必要时在已过滤集合内做字面补查。模型只收到授权、脱敏的文本；索引写入记录 embedding 模型及维度，变更触发新索引版本。
+
+**证据覆盖。** `supported` 给结论与逐项版本化锚点；`partial` 对缺口执行至多一轮企业语料补检，仍不足时只答已支持部分；`conflicted` 交给规则解析或标记需人工；`unsupported` 拒给确定答案。金额、合规判定和来源必须可追溯为已应用规则或准确的条款文本。引用完整性和支持性分开检查。RAG 无业务写入工具。
+
+## 5. 多源凭证与政策沙盒
+
+**凭证流水线。** 附件上传生成 `Attachment`，每文件有内容摘要及存储引用；兼容图片、PDF 和文本输入，MVP 对 PDF 采用受限的文本抽取，有图无文本可提交图片页。真实 VLM 用于合规的发票图像字段抽取。产出 `ExtractedFact`（来源、页/区域、日期、金额分、类型、订单号、置信标记）；同一文件重试保留审计并避免重复计费项。程序根据订单号、日期、金额、线路和类型产生 `CandidateLink`，按多证据对一事件建候选关系。原始抽取与人工订正保留分别的来源。匹配强证据无歧义时可预选，重复、矛盾、同名同额、缺项和孤件要求人工处理。只有已确认的费用项且关键证据齐备才能进入可提交的快照；同一支付/发票不得重复计入。区分字段抽取、形式校验和模拟验真结果。
+
+**政策沙盒。** 控制台输入有界自然语言修改，Agent 只生成白名单 JSON Patch 提议。MVP 只执行已有住宿限额规则 `capFen` 的替换（按 rule ID 定位），服务端校验范围、冲突与基线版本，显示差异并确认后保存独立草案。V3 与 V4 使用同一批冻结历史样本，由相同 Rule DSL 逐条计算；模型最多参与提议与汇总解释，不参与样本执行。输出新增超标数、新旧超标率、理论可报额度差和逐条证据。统计口径为 `actualFen > capFen` 算超标，`min(actualFen, capFen)` 是理论可报额。沙盒草案、索引与结果按权限隔离，正式规则和历史业务快照保持原值。
+
+## 6. API、事件与 Trace
+
+URL 是 MVP 对接面。除上传格式和事件流外使用 JSON。API 错误为 `{code, message, retryable, requestId}`，未登录 `401`，缺能力 `403`，跨租户或不可见对象 `404`，版本或幂等冲突 `409`，过期审批 `410`，不合法业务输入 `422`。所有写命令接受 `Idempotency-Key`，有关联资源时同时提交期望版本。
+
+| 接口 | 输入与结果 |
+|---|---|
+| `GET /api/me`；`PATCH /api/me/preferences` | 当前身份和授权的个人差标入口；更新本人非业务偏好 |
+| `POST /api/sessions`；`GET /api/sessions`；`GET /api/sessions/:id` | 创建 `kind` 固定的会话或按类型列出可见会话，详情返回头分支、节点摘要与近期 Run 引用 |
+| `POST /api/sessions/:id/branches` | `sourceBranchId, forkNodeId, expectedHeadId`，从已有检查点生成新分支。切换只改界面视角 |
+| `POST /api/runs` | `sessionId, branchId, input, expectedHeadId`，服务端确定能力和模式；返回 `{runId, snapshotUrl, eventsUrl}` |
+| `GET /api/runs/:id/snapshot`；`GET /api/runs/:id/events` | 返回授权后的消息、卡片、审批投影与 `lastSeq`，按 `Last-Event-ID` 或首次查询 `after` 恢复 SSE |
+| `POST /api/runs/:id/steering`；`POST /api/runs/:id/cancel` | `expectedRevision` 与意图，响应当前 revision 和状态 |
+| `POST /api/actions`；`POST /api/actions/:id/resolve` | 允许授权页面用固定 `kind`、目标和期望版本创建提案；解析请求为 `decision, payloadHash`，使用已保存载荷执行审批或拒绝。返回状态、所需权限和业务结果引用。Agent 提案也使用同一服务 |
+| `GET /api/trips`；`GET /api/trips/:id`；`GET /api/finance/cases`；`GET /api/finance/cases/:id` | 本人列表及详情，或财务授权范围内的队列和案件证据。筛选与分页参数经共享校验 |
+| `POST /api/trips/:id/attachments`；`PATCH /api/trips/:id/evidence-links`；`POST /api/trips/:id/reimbursements` | 鉴权上传；在草稿态人工订正已选关联并记录旧值；冻结确认后的凭证集合并创建报销草稿。行程变更与报销/稽核状态命令由上述待审动作提交 |
+| `GET /api/policies`；`GET /api/policies/:versionId` | 按权限读取政策版本、原文及稳定锚点 |
+| `/api/ai/trace`、`/api/ai/eval`、`/api/ai/sandbox` | 权限分开。各前缀提供列表/详情读取。Eval 用 `POST /api/ai/eval/runs` 启动固定实验与数据集；沙盒用 `POST /api/ai/sandbox/runs` 启动已确认草案的冻结样本回放 |
+
+**SSE。** 事件最小信封 `{ schemaVersion: 1, type, runId, sessionId, branchId, revision, seq, at, payload }`。`seq` 每 Run 单调连续，SSE `id` 直接使用 `seq`。快照读取和 `lastSeq` 取同一事务水位，事件在发送前持久化。订阅端按游标从库继续读取，并用通知唤醒后再次依据游标查询，心跳用注释且不占序号。游标过旧发送无序号 `stream.reset` 并结束连接，客户端取新快照。客户端丢弃重复 seq、缺序时重新同步；对版本陈旧的事件只消费游标，绝不让旧卡片覆盖新 revision。事务内写入运行状态和对应事件。跨会话切换关闭旧订阅并核对身份元组。用短间隔合并文本增量，终态以已持久化的完整消息为准。
+
+| 事件族 | v1 必须支持 |
+|---|---|
+| Run 与消息 | `run.started`、`run.status`（含终态和等待审批）、`message.delta`、`message.completed` |
+| 业务与工具 | `tool.status`、`retrieval.stage`、`ui.block.upsert`、`approval.requested`、`approval.resolved`、`steering.accepted`、`revision.changed` |
+
+**Trace。** 用 runId 贯穿 span 与事件。每个 span 存 `{spanId,parentSpanId?,runId,branchId,revision,kind,startAt,endAt?,status,errorCode?,artifactRefs,usage?}`。差旅视图按运行推进显示瀑布与重试；RAG 展示过滤、词法/向量、融合、重排、证据检查与补检的候选变化。上下文 Token 卡显示 Skill、聊天压缩前后、证据和工具定义的分项估算及 provider 实测值，缺失标为不可用。会话树放在员工工作台，Trace 只保留分支引用及授权后的导航。工程端详情只读脱敏投影与经过权限校验的产物引用。
+
+## 7. Eval 契约
+
+使用 Promptfoo 执行本地评测，项目维护 JS/TS 自定义 Grader、隔离夹具和结果归一化。首版目标定为 **72 条人工核验金标**，12 行程/纠偏分支、12 凭证与稽核、24 制度 RAG、12 规则/沙盒、12 权限/恢复/业务写入。默认 52 条开发回归、20 条冻结留出，按场景家族分组避免近似样本跨集合。样例均包含 `caseId, datasetVersion, fixtureId, input, expected, requiredEvidenceIds, allowedEffects, forbiddenEffects, graderIds`。20 条沙盒业务样本是单独夹具，与留出集用途不同。
+
+| 实验 | 对照范围与必报指标 |
+|---|---|
+| E1 Skill 全量 vs 按需 | 同模型、工具权限、案例、计算与预算。报输入 Token、任务成功率、P50/P95 端到端延时、加载失败数 |
+| E2 模型口算 vs 规则引擎 | 两组接收相同冻结输入和适用范围，口算组只能在隔离 Eval 执行。报金额精确率、绝对分差、合规判定准确率 |
+| E3 纯向量 vs 完整 RAG | 共用强制权限/时间过滤、模型、语料和输入。完整路径开启 Hybrid/RRF、Rerank 和证据补检。对可走检索的成对样本固定路由，报 `Recall@5`、MRR、引用支持正确率、拒答 P/R/F1、延迟。其他路径可单列诊断 |
+| E4 重复运行稳定性 | 固定同一已锁定配置，每案独立跑三次、禁复用模型响应缓存，`pass@1 = 首次通过用例数 / 用例数`，`pass^3 = 三次全部通过用例数 / 用例数`。另报每次尝试成功率及失败类别。E4 是重复测量 |
+
+同一实验固定 Git 与依赖锁、数据集及划分、随机种子（如 provider 支持）、模型/温度、预算、Skill/Prompt/策略、制度/索引快照与 Grader 版本。成对记录每案结果和样本数分母。预先固定外部超时的处理，报有效覆盖、外部依赖失败及原始分母；未完成或降级的用例单独入账，禁止选择性删除失败。每案从独立 SQLite/证据副本执行。以确定性 Grader 校验结果状态、金额、返回引用及锚点对事实的支持、关键轨迹约束、副作用、权限和隔离；LLM Judge 仅评表达等主观项，不覆盖确定性失败。保留运行选择、trial 编号、耗时、Token 来源、错误类别、脱敏轨迹和结果，支持失败定位与 Replay。报告不得使用未测量的代码降幅、效果、时延或成本作为承诺。
+
+## 8. 安全与业务数据
+
+服务端秘密、租户销权与资源授权均走可信配置。前端权限和工具可见性便利操作，执行侧重复校验。模型不获得通用 SQL、Shell、任意网络或文件访问；模型文本、凭证与制度内容只当数据。上传限制 MIME/魔数、数量与体积，仅用服务端随机名称，限制解析页数并校验私有存储路径，访问文件要授权。外部模型调用发送最小必要数据，测试含脱敏凭证，控制台只能看脱敏投影，不保留私有推理。会话 Cookie `HttpOnly`，线上 `Secure`，写请求实施 CSRF/Origin 校验；SSE 保持同源并在重连或权限变化时重新授权。使用参数化 SQL，非可信 FTS 输入走转义/分词。日志、回放与评测避免泄露原始文本和凭证。真实组织接入前确定访问审批、数据保留、删除、备份与提供方数据处理要求。
+
+### 跨端统一种子
+
+| 场景 | 固定叙事与预期值 |
+|---|---|
+| 企业及人物 | 澜序科技；陈宇，企业解决方案部 P5；`TRIP-001` 华南客户交付，上海 → 深圳，原定 2026-12-01 至 12-03 |
+| 行中 | 12-02 会议延期两天，A 方案估算 ¥3,800，对比原 ¥2,500 增 ¥1,300，批准预算 ¥3,000，超 ¥800。可复算明细为原机票 ¥1,200、酒店 ¥900、杂费 ¥400，延期增机票改签 ¥350、酒店 ¥900、杂费 ¥50。B 方案使用 ¥280/晚的协议酒店，仅将新增两晚 ¥900 改为 ¥560，合计 ¥3,460，超 ¥460。若员工要求保留机票但日期冲突，明确不可同时满足，提示澄清或再选 |
+| 行后 | 12-08 上传 8 份混合材料：机票订单、机票支付记录、改签回执、酒店订单、酒店发票、酒店支付记录、打车票据、孤立票据。关键机票行程单缺 1 项，孤件 ¥128，不计入报销。重复账凭不能双计。由财务退回并补件复核 |
+| 制度与沙盒 | V3 自 2026-01-01 生效，深圳一线城市 P5–P6 住宿 ¥500/晚，示例锚点 `hotel-v3:sec-4.2:p5-tier1`。边界夹具 V2 截至该日（不含），对应 ¥480/晚。V4 候选 ¥450。20 个等权一晚的 P5–P6 一线样本，每价位各 5 条，价格 ¥440/450/480/520，超标率从 25% 到 50%，新增 5 笔，理论可报总额由 ¥9,350 降至 ¥8,950，差额 −¥400 |

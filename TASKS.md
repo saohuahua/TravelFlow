@@ -1,0 +1,138 @@
+# 行智 · TravelFlow · 开发切片与验收
+
+从切片 0 开始。每片交付一条走得通的用户路径及相应失败分支，并记录执行命令、版本、证据和结果。默认先以 Mock 跑通闭环，切片 0 同步验证 Live 和部署依赖。Mock 通过可以推进独立开发，Live 相关门槛单独维护。业务与接口以 [SPEC.md](SPEC.md) 为准，路由/交互以 [DESIGN.md](DESIGN.md) 为准，项目约束见 [AGENTS.md](AGENTS.md)。
+
+## 0. 开工探针与锁版本
+
+### 本轮执行顺序
+
+1. 建立根工作区及四个包清单。先写生产产物的 HTTP 和 SSE 断言，锁版本后构建、启动并执行断言。
+2. 用固定工具批次和独立临时库驱动 Pi 与 SQLite 断言，从 Nitro 服务端执行探针，检查浏览器与运行时产物边界。
+3. 由服务端启动固定评测脚本，以独立夹具运行两案三次，再验证浏览器重连与本机代理。分别记录目标环境和 Live 实测条件。
+
+在现有项目或临时目录验证，每项使用最小输入。2026-12-06 已锁定并验证本机 Mock 组合。下表保留完整门槛，实际结果和仍缺的条件见本节验收记录。
+
+| 检查 | 第一候选与验证方式 | 通过条件及处理 |
+|---|---|---|
+| 工具链 | Node 24 LTS、pnpm 工作区、Nuxt 4 / Nitro Node preset。选择能够干净安装的精确版本与锁文件，在本机及目标 Linux（若采用 Linux 部署）执行 `pnpm install --frozen-lockfile`、`pnpm build`，再启动 `.output/server/index.mjs` 验证打包产物 | 调用真实构建产物 API 和最小 SSE。仅锁一个工作组合，记录 Node、pnpm、包版本和系统。构建时检查客户端包里无 Node 或模型凭据。[Nuxt 安装要求](https://nuxt.com/docs/4.x/getting-started/installation) |
+| Pi API 边界 | 候选 `@earendil-works/pi-agent-core@1.8.0` 与 `@earendil-works/pi-ai@1.8.0`，上游提交 `867444aa64f64a5dd69efe74a620530fa5fd37ea`。用 `pnpm view <package>@1.8.0 version engines dist.integrity gitHead` 检查发布元数据，精确安装一对包。以锁定版本的导出和类型实现一回合 `Agent` 加只读工具 | 编译和执行订阅、结构化工具输入/拒绝、工具出错、`abort`、温度与 usage、`transformContext`/`convertToLlm`。以慢工具验证 `steer` 在工具批次后的语义，并确认 `finishTurn` 的退出行为。验证 Nitro 能加载 ESM。目标版若失败，先确认投递包、ESM 配置与同版本接口，再尝试同系列已发布的兼容组合；更新锁与本表，禁止混用不同代包名或 CLI 接口。[Pi v1.8.0 发布页](https://github.com/earendil-works/pi/releases/tag/v1.8.0) · [对应 Agent Core README](https://github.com/earendil-works/pi/blob/867444aa64f64a5dd69efe74a620530fa5fd37ea/packages/agent/README.md) |
+| SQLite | 首选 `node:sqlite`（`DatabaseSync`）。在目标部署产物和文件系统上建文件库，检查 `PRAGMA journal_mode=WAL` 返回 `wal`、外键启用、重开读回、顺序 `.sql` 迁移可重跑、防并发重复提交与短事务锁行为。中文 FTS5 验证「餐补」「打车」及版本过滤，并用同一批样本跑 TS 余弦 | 通过后全仓只用薄封装的参数化 SQL Repository 与顺序 `.sql` 迁移脚本，禁止引入 Drizzle、Prisma 等重型 ORM 或双范式混写。仅当切片 0 实测 `node:sqlite` 无法满足 WAL、FTS5 或目标部署要求时，才可经人工确认整体切换至 `better-sqlite3`，届时重新确定访问层并复跑打包、部署及迁移探针。`sqlite-vec` 保留后置，MVP 小语料用 TS 计算。[Node SQLite API](https://nodejs.org/api/sqlite.html) · [SQLite FTS5](https://sqlite.org/fts5.html) |
+| Live 文本 | 先试 DeepSeek 公开文档中的 `deepseek-flash`，明确试非思考模式。测试真实流式文本、一次合法工具调用及工具结果回传、超时/断流和 usage | 锁定实际模型标识、协议、工具 schema 支持、Token 是否可测、限时与错误映射。模型 ID 可配置，缺凭据只阻塞 Live。[DeepSeek 工具调用](https://api-docs.deepseek.com/guides/tool_calls/) |
+| Live VLM 与检索服务 | VLM 先探 DeepSeek Vision（有图像能力的 Flash 端点）。若端点或账号不可用，直接统一收敛到 Model Studio 视觉模型（如 Qwen-VL 系列），形成 DeepSeek 文本 + Model Studio（VLM/Embedding/Rerank）的组合。Embedding/Rerank 使用 Model Studio 真实 API，以 `text-embedding-v4` 与 `gte-rerank-v2` 对应端点作第一候选 | 外部模型供应商限 DeepSeek 与 Model Studio 两套。按实际区域和账号锁定可用模型 ID；至少使用一张获授权或脱敏的真实票面结构图，核对 VLM 结构化输出的日期、金额、号段/票据类型及未知字段。验证 Embedding 维度和批量顺序、Rerank 索引映射，以及两字词、时间版本、排名的可追查性。429/超时显式失败或降级。[DeepSeek Vision](https://api-docs.deepseek.com/guides/vision/) · [Embedding 接口](https://www.alibabacloud.com/help/en/model-studio/text-embedding-synchronous-api) · [Rerank 接口](https://www.alibabacloud.com/help/en/model-studio/text-rerank-api) |
+| 评测工具 | 安装并锁定一个 Promptfoo 发布版，在独立进程中通过 Node API 或 CLI 跑 2 案 × 3 次。使用自定义 provider 调用最小垂直路径，JS/TS Grader 验证金额和写入次数，导入脱敏结果 | 每次尝试均有唯一 ID、原始分母、模式、断言结果与失败分类。禁用工具响应缓存后确认为三次真实调用。验证隔离数据库、关闭外部分享及遥测、进程结束回收和可解析报告。探针确认控制台只能通过受控子进程启动白名单脚本，Nitro 构建产物及其运行时依赖中无 `promptfoo` 或 `packages/eval` 内部实现。禁止用户传评测脚本、命令或配置路径。[Promptfoo Node API](https://www.promptfoo.dev/docs/usage/node-package/) · [JS 断言](https://www.promptfoo.dev/docs/configuration/expected-outputs/javascript/) |
+| 容器和 SSE | 本地 `EventSource` 同源 Cookie 授权，生产代理测试缓存/缓冲、连接重开、`Last-Event-ID`、SSE 心跳。若可用，企微/飞书真实测试租户分别验证授权回跳、Cookie、安全区和软键盘 | 普通移动浏览器和 PC 首先通过，容器按各自验证状态标记。授权缺少租户配置时仅保留演示入口并记录待验。网络恢复显示一致快照。[SSE 标准](https://html.spec.whatwg.org/multipage/server-sent-events.html) |
+
+- [x] 记录证据，区分资料确认、本机最小验证、目标环境实测、Live 验证。脚本记录使用的模式与版本，不记录密钥或原始证据。
+- [ ] 用以下初始开发参数跑样本，再按探针结果调整并记录理由。最多 8 轮模型、60 秒 Run 执行预算（等待人工除外），外部只读调用设独立超时，可重试错误至多重试 1 次。SSE 心跳 15 秒；在运行与待审批期间保留事件，终态热事件默认 7 天，超期用授权快照恢复。生产清理策略在真实接入前再确定。
+
+### 本机验收记录 · 2026-12-06
+
+Windows x64 `10.0.22631`。开始时目录已有四份契约和 `TravelFlow-Dev-Contract.zip`，没有 Git 元数据、工程清单或锁文件。锁定 Node `24.19.0`、pnpm `12.8.1`、Nuxt `4.7.1`、Nitro `2.14.0`（`node-server`）、Vue `3.5.47`、Vue Router `5.6.1`、TypeScript `5.9.3`、vue-tsc `3.4.0`、Playwright `1.65.2`。模型与业务夹具全部以 Mock 运行。
+
+在项目根目录复跑。`pnpm test` 和 `pnpm test:e2e` 都启动真实 `.output/server/index.mjs`，需要先构建。集成测试使用回环端口 `4180`、`4181`，浏览器测试使用 `4179`。本机的 pnpm 默认注册表已在安装命令中临时改为 npm 官方注册表。受限 Windows 进程需要允许 pnpm 写其用户级操作锁。
+
+```powershell
+$env:npm_config_registry = 'https://registry.npmjs.org/'
+pnpm install --frozen-lockfile --store-dir .pnpm-store
+pnpm typecheck
+pnpm build
+pnpm test
+$env:PLAYWRIGHT_CHROMIUM_EXECUTABLE = 'C:/Program Files/Google/Chrome/Application/chrome.exe'
+pnpm test:e2e
+```
+
+也可通过 `pnpm exec playwright install chromium` 安装 Playwright 浏览器，再清除 `PLAYWRIGHT_CHROMIUM_EXECUTABLE` 运行浏览器测试。本轮实测使用系统 Chrome `158.0.8127.108`。可从项目根目录直接执行 `node apps/web/.output/server/index.mjs`，`GET /api/health` 返回 `{"status":"ok","mode":"mock"}`。探针路由默认关闭，由测试显式开启。
+
+- [x] **锁定安装与生产构建。** 在原工作区和无 `node_modules` 的独立临时工作区执行冻结安装，退出码均为 0。`pnpm typecheck`、`pnpm build` 均为 0。`pnpm test` 七项通过，客户端产物未检出 Node 内置模块导入、Pi、Promptfoo 或凭据配置标记。Nuxt 构建报告上游 CSS sourcemap 配置弃用提示。安装报告 Promptfoo 侧 `nunjucks` / `mongodb` 的 peer 提示，本次两案运行通过。Promptfoo 的依赖树及 Nitro 工具链可见 Drizzle 相关传递依赖，应用使用 `node:sqlite`，实际 Nitro 运行产物中无 Drizzle 或 Prisma。[检查文件](apps/web/test/build-boundaries.test.mjs)
+- [x] **Pi 本机产物。** npm 注册表返回两个 `1.8.0` 包及精确完整性摘要，两者要求 Node `>=22.19.0`，`gitHead` 未返回。锁定包经 Nitro ESM 加载，真实 `Agent` 通过订阅、工具输入校验、拒绝无效结构、执行异常和中止。慢工具批次验证 `steer` 在三项工具结果都进入上下文后传给下一轮，`finishTurn` 在工具结果提交后退出。验证 `transformContext` 在 `convertToLlm` 前执行。Mock 验证温度 `0.2` 和 fixture usage `7` token 的传递。[Pi 探针](packages/ai-core/src/probe.ts)
+- [x] **SQLite 本机文件库。** 生产产物使用 `node:sqlite` / SQLite `3.53.3` 在 Windows 临时盘实测。两步迁移重跑仍为两条记录，WAL 与外键启用，第二连接读不到未提交行，竞争写连接即时返回锁冲突，回滚后可写。同幂等键重试只留一笔 `380000` 分，关闭重开读回一致。FTS5 对预分词的「餐补」「打车」按版本只命中 `hotel-v3`，同批 V3 夹具的 TS 余弦首位也是 `hotel-v3`。[SQLite 探针](apps/web/server/utils/probe-sqlite.ts)
+- [x] **Promptfoo 本机进程隔离。** `0.127.0` 由 Nitro 的固定子进程入口冷启动，关闭缓存、分享和遥测。两案各三次，`6/6` 通过，六次实际命中构建产物的夹具 API，各用独立 SQLite 文件和唯一尝试 ID。JS Grader 核对金额、初始写入数、最终写入数。进程退出后导入带原始分母、模式、断言结果和失败分类的 JSON，并清理临时目录。测试拒绝无授权及外来脚本参数，扫描 Nitro 产物及运行时依赖确认无 Promptfoo 或 Eval 内部实现。[评测脚本](packages/eval/probe.mjs) · [集成断言](apps/web/test/probes.test.mjs)
+- [x] **本机浏览器和代理 SSE。** `pnpm test:e2e` 四项通过。1440px 桌面和 390px 移动仿真均加载页面并确认同源 HttpOnly Cookie；无 Cookie 返回 401，流断开后 EventSource 携带 `Last-Event-ID: 1` 收到事件 `2`。本机 Node HTTP 反代在数据帧前收到无序号的注释心跳，并验证禁缓存头、禁缓冲提示头和游标补发。持久化 Run 快照和缺序恢复随切片 1 接入。[浏览器断言](apps/web/test/production.spec.mjs) · [代理断言](apps/web/test/probes.test.mjs)
+
+### 仍待验证
+
+- [ ] **目标部署与生产代理。** 尚无已指定的目标主机与持久卷。本机 Docker daemon 未监听，沙箱内 WSL 返回 `E_ACCESSDENIED`。如采用 Linux，在目标环境复跑冻结安装、构建、Pi、SQLite 重启持久化及代理检查。生产代理另验 HTTPS、安全 Cookie、缓存和缓冲，以及真实移动浏览器。
+- [ ] **Live 文本与视觉。** 尚无 DeepSeek 凭据或授权票面样本。官方资料列出 `deepseek-flash` 的非思考工具调用及同模型图像输入。待实测流式文本、参数校验、工具结果回传、超时/断流、usage 和真实票面字段。[工具调用](https://api-docs.deepseek.com/guides/tool_calls/) · [视觉输入](https://api-docs.deepseek.com/guides/vision/)
+- [ ] **Live 检索。** 尚无 Model Studio 账号区域、工作区及凭据。资料列出 `text-embedding-v4`，并将 `gte-rerank-v2` 列为北京区候选。待核对账号模型、向量维度、批量顺序、重排索引映射，以及 429/超时分类和降级。[Embedding](https://www.alibabacloud.com/help/en/model-studio/text-embedding-synchronous-api) · [Rerank](https://www.alibabacloud.com/help/en/model-studio/text-rerank-api)
+- [ ] **企微和飞书。** 两边均缺测试租户及应用配置。分别补验授权回跳、Cookie、安全区、软键盘和抽屉。普通浏览器 Mock 可以独立推进。
+- [ ] **业务运行预算与留存。** SSE fixture 以 200 ms 间隔放出下一帧来验证代理透传。切片 1 结合持久化 Run 复核 15 秒心跳、恢复和留存，待接入调用后实测 8 轮、60 秒、独立超时及一次重试。正式 `pnpm eval` 按切片 6 接入，本轮通过 `pnpm test` 执行进程探针。
+
+## 1. 员工壳、数据与可恢复流
+
+**入口与出口**。`/auth → /home → /agent` 启动种子 Mock Run，`/profile` 通过相同登录在 PC、手机访问。实现根工作区、扫描边界与检查命令；新增 `apps/web/app/pages`、`apps/web/server`、各包 `src` 和测试入口。业务存储的迁移、种子与运行模式放入 `apps/web/server`，共享协议在 `packages/shared/src`。
+
+- [ ] 先在 `packages/shared` 冻结 `AppEvent`、`AgentUIBlock`、`PendingAction`、`PolicyRule` 的核心运行时校验 Schema，以及报销六态常量。对照 SPEC 与 DESIGN 做有效和无效输入校验，作为后续切片接入边界。
+- [x] 完成 `/home` 与 `/agent` 的手机、桌面共四个代表性视图。2026-12-06 确认珊瑚色方案。浏览器用固定样例核对布局，走通 A/B 选择、制度依据、确认和待审，并核对连接恢复时的提交限制。正式页面和业务状态按对应切片接入。
+- [ ] 按 DESIGN 接入 shadcn-vue、全局 CSS Design Tokens、390px 移动底栏、1440px 桌面 224px 侧栏及通用抽屉和卡片骨架。用最小页面核对 SSR hydration、组件焦点、中文输入法选字与发送。在切片 0 容器检查已有设备上复核安全区、软键盘和抽屉可达性，分别记录企微和飞书实测或待验状态。
+- [ ] 建基础登录、角色及 tenant/resource 授权、Demo 数据、运行状态与事件；先建立 `pnpm typecheck`、`pnpm test`、`pnpm test:e2e`、`pnpm build`，为 `pnpm eval` 保留切片 6 的实现任务。
+- [ ] 用已冻结的 v1 事件信封接通 SSE cursor、Run 快照与浏览器 Reducer。实现事件合并、心跳、补发、快照过期重置，按 server commit 再发送。
+- [ ] 将首页、个人中心和最小 Mock Run 工作台接入实际后端状态，保留双入口布局。制度问答工作台与历史随切片 2 接通，差旅业务卡片与历史随切片 3A/3B 接通。禁止提前堆砌未接后端状态的静态业务页。以 390px 与 1440px 横向尺寸用 Playwright 跑同账号登录。
+
+**验收。** `pnpm typecheck && pnpm test && pnpm test:e2e && pnpm build` 退出码为 0。五项共享契约通过校验测试，双端壳及抽屉/卡片复用全局 Token。断开、重复事件、事件缺序、刷新、切换会话、跨租户拒绝通过，重连最终状态和一次连通一致。发送的序号和快照水位可在 SQLite 查询。
+
+## 2. 制度问答与可引用计算
+
+**入口与出口**。`/ask → 回答 → /policies 内原文锚点`。此片完成 `ai-core` 的 Rule DSL、`PolicySnapshot`、版本查询和 Adaptive RAG，以及 `apps/web` 的政策存储和 UI。将服务端只读政策决策入口与版本化快照交给切片 3A 直接复用。
+
+- [ ] 建 18 份版本化制度语料种子与人工核查规则；表格提供原文、语义条目、结构化单元格三种表示。用不可变 `PolicySnapshot` 绑定制度版本、规则集和索引版本。明确每类费用生效日期和冲突夹具。
+- [ ] 先实现现行/历史 lookup、政策引用、权限与时效测试，再接 FTS5、Embedding 余弦、RRF、Rerank 与有界补检。通过多跳案例验证日期与部门适用；真实调用和降级状态可见。
+- [ ] 接通 `/ask` 的独立会话历史和 `/policies` 的制度版本及原文深链。在 RAG 流中输出 Trace 阶段事件并检查锚点支持。开发回归补充错版本、同优先级冲突、两字词、缺条件与无制度覆盖。
+
+**验收。** P5 深圳 V3 回答 ¥500/晚并高亮正确单元格；设生效边界夹具验证历史和跨夜计算；无证据不给确定结论。两类会话按 `kind` 隔离；制度问答不给任何业务动作，制度原文深链请求服从权限。强制测试集合越权和错版本例为 0。用切片 3A 将消费的快照和只读规则入口验证同一判定与锚点。
+
+## 3A. Pi Harness 基座与基础行程变更
+
+**入口与出口**。`/agent → 变更影响 → 方案对比`。依赖切片 1 的可恢复运行流与切片 2 的规则计算和版本化政策快照。
+
+- [ ] 在 `packages/ai-core/src` 实现 Pi 适配器、工具网关、Skill 按需加载与证据账本基础，把工具结果及规则引用写为可追溯证据。
+- [ ] 固定依赖表的六个节点 `schedule`、`transport`、`hotel`、`incidentals`、`policy`、`budget`，接预算试算、不可变 `ScenarioDraft` 与 `CalculationSnapshot`。先用纯函数测不同输入，再接实际工具入口。`policy` 节点直接消费切片 2 的真实规则引擎和 `PolicySnapshot`，Mock Run 也使用同一规则路径。
+- [ ] 在 `/agent` 接通差旅会话的最小历史、变更影响与 A/B 方案对比卡片，显示分项、适用规则证据与超额。分支操作、运行中纠偏和正式提交由 3B 接通。
+
+**验收。** A=¥3,800、增 ¥1,300、超 ¥800；B=¥3,460、超 ¥460。种子变更的政策判定及卡片锚点可追溯至切片 2 的正式规则和相同版本快照。基础方案计算和对比保持正式行程不变。
+
+## 3B. Steering 增量重算、Session Tree 与持久化 HITL
+
+**入口与出口**。`/agent → 纠偏与分支对比 → 提交待审 → 财务批准 → /trips/:tripId`。复用切片 3A 的运行流、证据账本与六节点计算。
+
+- [ ] 接 Steering 与 `revision`，通过固定失效关系增量重算。用慢工具验证旧 revision 的迟到结果不能写入业务快照、覆盖当前业务卡片或生成新审批。比较增量与全量结果并记录重算节点数。
+- [ ] 在 SQLite 实现 Session Tree 与检查点分叉，核对分支间的会话、草稿与计算快照隔离。用长会话验证证据保护型压缩，压缩后从账本重新注入证据 ID、当前约束、确认记录和政策版本。
+- [ ] 接通持久化 HITL、正式实体更新和事务内命令回执。不可抗力特批复用变更理由、证据与同一审批链。提供最小财务待审队列和审批操作，完整财务三栏放在切片 4。
+- [ ] 覆盖并行重复确认、不同幂等键确认同一动作、过期审批、事务故障回滚和重启后确认。
+
+**验收。** 只改酒店价仅使 `hotel`、`policy`、`budget` 失效，增量结果与全量一致，迟到旧结果写入次数为 0。两个分支互不污染，压缩后仍可追溯原证据。种子中的超预算变更在授权财务批准前保持正式行程原值，并发确认下事务只生效一次；刷新或重启可继续处理审批，重复命令返回一致回执。
+
+## 4. 凭证、时间线与财务稽核
+
+**入口与出口**。`/trips/:tripId → 稽核预检 → /finance/cases/:caseId → 待补件 → 复核`，贯穿 8 份材料与本人/财务两个角色。
+
+- [ ] 接附件存储、限定的图片/文本/PDF 解析、真实 VLM 适配、源定位、幂等重试，合成测试覆盖日期、金额、重复、低置信和缺字段。
+- [ ] 从候选关联生成确定性费用项和事件时间线，人工纠正可审计。五类目覆盖试算，预检检查同笔重复、授权内同行人历史、预算池和事前批准记录。
+- [ ] 用三栏工作台接报销六态、退回理由、补件差异与复核，收敛到同一种正式写命令。附件入口和原文链接检验跨账号不可访问。
+
+**验收。** 8 份材料可处理，一项缺行程单和孤立 ¥128 均被标出，后者入账为 ¥0；同事件支持多证据，重复入账为 0，修改产生新快照。完成提交、审核、退回、补件、复核及通过，尝试跳过状态或跨人/跨项目操作被拒绝。Live 识图出示脱敏样本、provider 和可查看的原字段证据。
+
+## 5. AI 控制台与政策回放
+
+**入口与出口**。`/ai?tab=trace` 可诊断切片 2、3A、3B、4 的运行；`/ai?tab=sandbox` 可对相同 20 条样本模拟 V3→V4。Eval 执行及报告在切片 6 接通。
+
+- [ ] 对 Trace 时序与 RAG 阶段做脱敏投影；实现瀑布、过程比较、上下文 Token 卡、授权后的工作台分支跳转。确认 Token 估算与模型回传有区别。
+- [ ] 建 `trace.*`、`eval.*`、`sandbox.*` 的按能力入口，后端同时检查执行与读取。实现覆盖核心路由/Tab 的权限交叉测试，包括直接 API 请求。
+- [ ] 导入冻结样本与白名单 patch，确认草案后事务持久化，调用同一规则引擎批量回放。提供逐条 diff 与锚点，重跑时相同输入结果一致。
+
+**验收。** 20 条样本重放后新增 5 笔超标，旧/新超标率 25%/50%，理论可报差 −¥400；该批执行的逐样本模型调用数为 0，正式数据哈希一致。测试 Trace 权限无法启动 Eval 或沙盒，三类 API 分别校验读取与运行能力。常规 Trace 不包含完整模型提示和原票据。
+
+## 6. Eval 接入与发布门槛
+
+**入口与出口**。`pnpm eval` 和 `/ai?tab=eval` 都能跑固定实验，报告包含来源、版本、失败样本与只读回放。`packages/eval/src` 拥有 runner、provider、grader、汇总，夹具在该 workspace 的测试数据目录。控制台只通过受控子进程启动白名单脚本，`apps/web` 禁止静态 `import` `promptfoo` 或 Eval 内部实现。MVP 同时运行一个实验，服务重启把未完成评测标为中断并可重跑。
+
+- [ ] 录入并核对 72 条金标，开发集与留出集按场景家族分开。开发期间逐片增加，冻结留出并记录版本，避免用留出结果调提示词或筛案例。
+- [ ] 集成 E1–E4 与 Grader。确定性测试覆盖 Oracle 的分差、错引用、越权、副作用及三次全过逻辑。执行全部开发回归与冻结留出，真实 API 运行报告区分 `live` 与失败、降级。对照表注明固定项、样本数、成本与时延口径。有效凭据缺失时保留可核验的 Mock 结果并记录未过的 Live 门槛。[Agent 评测与稳定性指标](https://www.anthropic.com/research/demystifying-evals-for-ai-agents)
+- [ ] 运行全链路 E2E，核对 11 个路由、PC/手机个人中心、两种独立会话、全部授权分支、SSE 与业务写入一致性。记录角色/数据/模式，检查权限和脱敏输出，并重做切片 0 的 Promptfoo 与 Nitro 构建隔离检查。
+
+**验收。** 72 条金标和 4 个独立报告可审核。所有确定性关键验收通过，未授权写入、重复写入、跨租户/分支污染、错版本计费为 0。每个 Live 必需能力有真实调用证据。实验效果阈值在首轮实测后由用户或项目负责人定，报告保留负结果和失败样本。移动端安全区、输入、错误恢复与 PC 导航/三栏布局已验；企微和飞书分别记录实测或尚待验证状态。
+
+## 开发边界与后置项
+
+MVP 发布以切片 0 的探针和切片 1、2、3A、3B、4、5、6 的实际验证记录为准。后置项包含账号体系扩展、多租户部署运维、真实支付与订改签、税务验真、正式政策发布流程、SQLite 向量原生扩展、独立观测服务、评测集扩充与更广泛实验。把模型配置、公司制度发生日口径和线上备份/数据留存作为真实租户接入前的核验项。
+
+切片 0 的本机 Mock 验证允许进入切片 1。目标部署、Live 和企业容器门槛按第 0 节待验项逐个补齐。正式评测与端到端发布证据按切片 6 记录。
