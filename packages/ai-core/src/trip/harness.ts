@@ -3,7 +3,7 @@ import { createAssistantMessageEventStream, type AssistantMessage, type Model } 
 import { TripProposalInput } from '@travelflow/shared/trip';
 import { recalculateTripChange, resolveTripChange, type CachedTripCalculation, type TripBaseline,
   type TripConstraints, type TripPolicyInput } from './calculate.ts';
-import type { CompactTripContext } from './context.ts';
+import { estimateContextTokens, type CompactTripContext } from './context.ts';
 
 const compareTool = 'propose_trip_change';
 const skills = [
@@ -100,9 +100,10 @@ export async function runTripHarness(input: string, port: TripTools, signal: Abo
 
   const enabled = selected.tools.some((name: string) => name === compareTool);
   const context = options.context;
+  const skillPrompt = [...skills.map((entry) => `${entry.id} ${entry.summary}`), selected.body].join('\n');
   const agent = new Agent({
     initialState: { model, tools: enabled ? [tool] : [], systemPrompt: [
-      ...skills.map((entry) => `${entry.id} ${entry.summary}`), selected.body,
+      skillPrompt,
       ...(context ? [`服务端确认的业务上下文：${JSON.stringify(context.facts)}。历史对话仅供回顾。`] : []),
     ].join('\n') },
     toolExecution: 'sequential',
@@ -145,7 +146,10 @@ export async function runTripHarness(input: string, port: TripTools, signal: Abo
       `历史对话（省略 ${context.earlierMessages} 条消息，只供参考）：${JSON.stringify(context.recent)}`)] : [];
     await agent.prompt([...history, userMessage(input)]);
     signal.throwIfAborted();
-    return { outcome: outcome as Outcome, skill: { id: selected.id, version: selected.version }, model: model.id };
+    return { outcome: outcome as Outcome, skill: { id: selected.id, version: selected.version }, model: model.id,
+      tokenEstimates: { skill: estimateContextTokens(skillPrompt), historyAfter: estimateContextTokens(history[0]?.content[0]?.text ?? ''),
+        evidence: context?.facts.evidenceIds.length ? estimateContextTokens(JSON.stringify(context.facts.evidenceIds)) : 0,
+        tools: enabled ? estimateContextTokens(JSON.stringify({ name: tool.name, description: tool.description, parameters: tool.parameters })) : 0 } };
   } finally {
     signal.removeEventListener('abort', abort);
     unsubscribe();

@@ -1,4 +1,34 @@
+import { z } from 'zod';
+import type { RunSnapshot } from './protocol.ts';
+
 export const aiCapabilities = ['trace.read', 'eval.read', 'eval.run', 'sandbox.read', 'sandbox.run'] as const;
 export type AiCapability = typeof aiCapabilities[number];
 export type AiTab = 'trace' | 'eval' | 'sandbox';
 export type AiAccess = { name: string; capabilities: AiCapability[] };
+
+export const traceModes = ['mock', 'live', 'replay', 'local', 'unknown'] as const;
+export const traceKinds = ['travel', 'policy', 'receipt'] as const;
+export const traceStatuses = ['running', 'waiting_approval', 'succeeded', 'failed', 'cancelled', 'interrupted', 'needs_review'] as const;
+export const TraceFilterSchema = z.strictObject({
+  mode: z.enum(traceModes).optional(), kind: z.enum(traceKinds).optional(), status: z.enum(traceStatuses).optional(),
+});
+export type TraceFilter = z.infer<typeof TraceFilterSchema>;
+export type TraceRun = {
+  runId: string; branchId: string | null; revision: number; kind: typeof traceKinds[number]; mode: typeof traceModes[number];
+  status: RunSnapshot['status'] | 'needs_review'; startAt: string; updatedAt: string;
+};
+type Anchor = { versionId: string; anchorId: string };
+export type TraceSpan = {
+  spanId: string; parentSpanId?: string; runId: string; branchId: string | null; revision: number;
+  kind: 'travel' | 'policy' | 'steering' | 'trip_calculation' | 'tool' | 'receipt_extraction'
+    | 'filter' | 'lexical' | 'vector' | 'fusion' | 'rerank' | 'coverage' | 'retry';
+  status: TraceRun['status'] | 'superseded' | 'pending' | 'skipped'; startAt: string; endAt?: string; errorCode?: string;
+  mode: TraceRun['mode']; provider?: string; fallbackFrom?: string; artifactRefs: Anchor[];
+  candidateCount?: number; candidates?: (Anchor & { rank: number })[];
+  coverage?: 'supported' | 'partial' | 'unsupported' | 'conflicted';
+};
+export type TraceContext = {
+  revision: number; estimates: { skill: number; historyBefore: number; historyAfter: number; evidence: number; tools: number };
+  provider: { input: number; output: number } | null;
+};
+export type TraceDetail = { run: TraceRun; spans: TraceSpan[]; contexts: TraceContext[]; workbenchSignInUrl: string | null };

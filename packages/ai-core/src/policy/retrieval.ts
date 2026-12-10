@@ -100,7 +100,7 @@ export function cosine(left: number[], right: number[]) {
 
 export interface Chunk { source: PolicySource; title: string; text: string; topics: string[]; keywords: string[] }
 type Stage = 'filter' | 'lexical' | 'vector' | 'fusion' | 'rerank' | 'coverage' | 'retry';
-export interface RetrievalStage { stage: Stage; count: number; candidates?: PolicySource[]; errorCode?: string }
+export interface RetrievalStage { stage: Stage; count: number; candidates?: PolicySource[]; errorCode?: string; startedAt?: string }
 export interface RetrievalPort {
   lexical(query: string, allowed: readonly Chunk[]): Chunk[];
   vectors(query: string, chunks: readonly Chunk[]): Promise<{ query: number[]; documents: number[][] }>;
@@ -126,7 +126,13 @@ export function fuse(lists: readonly Chunk[][]) {
 export async function retrievePolicy(query: string, topics: readonly string[], allowed: readonly Chunk[], port: RetrievalPort,
   onStage?: (stage: RetrievalStage) => void) {
   const stages: RetrievalStage[] = [];
-  const report = (stage: RetrievalStage) => { stages.push(stage); onStage?.(stage); };
+  let startedAt = new Date().toISOString();
+  const report = (stage: RetrievalStage) => {
+    const timed = { ...stage, startedAt };
+    stages.push(timed);
+    onStage?.(timed);
+    startedAt = new Date().toISOString();
+  };
   const authoritative = new Map(allowed.map((chunk) => [chunk.source.anchorId, chunk]));
   const record = (stage: Stage, chunks: readonly Chunk[]) => report({ stage, count: chunks.length, candidates: chunks.slice(0, 20).map(({ source }) => source) });
   record('filter', allowed);

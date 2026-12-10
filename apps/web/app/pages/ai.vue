@@ -66,6 +66,7 @@ async function logout() {
           </template>
         </nav>
         <UiCard v-if="!allowed(active)" class="p-5"><h2 class="font-semibold">当前账号没有此功能的读取权限</h2></UiCard>
+        <AiTrace v-else-if="active === 'trace'" />
         <UiCard v-else class="p-5">
           <h2 class="font-semibold">{{ tabs.find(({ id }) => id === active)?.label }}</h2>
           <p class="mt-2 text-sm text-muted-foreground">{{ active === 'eval' ? '评测执行与报告将在切片 6 接入。' : '暂无记录。' }}</p>

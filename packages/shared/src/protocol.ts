@@ -102,7 +102,7 @@ export const AppEventSchema = z.discriminatedUnion('type', [
   z.strictObject({ ...envelope, type: z.literal('tool.status'), payload: z.strictObject({ toolCallId: id, name: id, status: executionStatus, errorCode: id.optional() }) }),
   z.strictObject({ ...envelope, type: z.literal('retrieval.stage'), payload: z.strictObject({
     stage: z.enum(['filter', 'lexical', 'vector', 'fusion', 'rerank', 'coverage', 'retry']),
-    count: z.int().nonnegative(), candidates: z.array(policyRef).max(20).optional(), errorCode: id.optional(),
+    count: z.int().nonnegative(), candidates: z.array(policyRef).max(20).optional(), errorCode: id.optional(), startedAt: timestamp.optional(),
   }) }),
   z.strictObject({ ...envelope, type: z.literal('ui.block.upsert'), payload: z.strictObject({ block: AgentUIBlockSchema }) }),
   z.strictObject({ ...envelope, type: z.literal('approval.requested'), payload: ApprovalProjectionSchema }),

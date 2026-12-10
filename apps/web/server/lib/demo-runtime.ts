@@ -4,7 +4,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import type { Identity } from '@travelflow/shared/protocol';
 import { planQuestion } from '@travelflow/ai-core/policy/retrieval';
 import { runTripHarness, type TripTrial } from '@travelflow/ai-core/trip/harness';
-import { compactTripContext } from '@travelflow/ai-core/trip/context';
+import { compactTripContext, estimateContextTokens } from '@travelflow/ai-core/trip/context';
 import { policyHash } from '@travelflow/ai-core/policy/rules';
 import { getRouterParam, type H3Event } from 'h3';
 import { openDemoDatabase } from './demo-db';
@@ -15,6 +15,7 @@ import { answerPolicy } from './policy-answer';
 import { lastBranchTrial, prepareComparison, readHotelPolicy, readTripCheckpoint, readTripFixture, saveTripComparison, type TripFixture } from './trip-store';
 import { loadSteering } from './trip-steering';
 import { restoreReceiptProcessing } from './receipt-files';
+import { saveTraceContext } from './ai-trace';
 
 let database: Promise<DatabaseSync> | undefined;
 const activeRuns = new Map<string, AbortController>();
@@ -108,7 +109,8 @@ export function queueTripRun(db: DatabaseSync, identity: Identity, runId: string
     const session = readSessionBranch(db, identity, snapshot.sessionId, snapshot.branchId);
     const recent = branchHistory(db, identity, session.rowId, 32).reverse();
     const facts = lastBranchTrial(db, snapshot);
-    const context = compactTripContext(recent.flatMap(({ messages }) => messages), {
+    const history = recent.flatMap(({ messages }) => messages);
+    const context = compactTripContext(history, {
       evidenceIds: facts?.evidenceIds ?? [],
       constraints: constraints ?? facts?.prior?.constraints,
       policySnapshotId: snapshot.policySnapshotId,
@@ -151,7 +153,9 @@ export function queueTripRun(db: DatabaseSync, identity: Identity, runId: string
 
     // Keep the Mock progress visible long enough to exercise the same SSE path as a delayed provider.
     if (revision === 1) await delay(500, undefined, { signal });
-    const { outcome, skill, model } = result;
+    const { outcome, skill, model, tokenEstimates } = result;
+    saveTraceContext(db, identity, runId, revision, { ...tokenEstimates,
+      historyBefore: history.length ? estimateContextTokens(JSON.stringify(history.map(({ role, text }) => ({ role, text })))) : 0 });
     const blocks: EventBody[] = [progress('succeeded')];
     let text: string;
     let save: (() => void) | undefined;

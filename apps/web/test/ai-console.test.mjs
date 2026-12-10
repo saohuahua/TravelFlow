@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { after, before, test } from 'node:test';
+import { demoTraceRuns } from './ai-trace-fixtures.mjs';
 import { launchBuiltServer } from './built-server.mjs';
 
 const origin = 'http://127.0.0.1:4191';
@@ -79,4 +80,47 @@ test('Trace, Eval, and sandbox check separate read and run grants on direct requ
     db.prepare('INSERT OR IGNORE INTO demo_ai_grants VALUES (?, ?, ?)').run('lanxu', 'ai-admin', 'eval.read');
     db.close();
   }
+});
+
+test('Trace shows scoped timeline, ranked anchors and estimates without private contents', async () => {
+  const employee = await login('chen-yu');
+  const trace = await login('test-ai-trace');
+  const { trip, policy } = await demoTraceRuns(origin, employee);
+  const listPath = '/api/ai/trace';
+  const get = async (path) => {
+    const response = await request(path, { cookie: trace });
+    assert.equal(response.status, 200, path);
+    const data = await response.text();
+    assert.doesNotMatch(data, /XC-1792|内部原件|snapshot_json|original_name|messages/);
+    return JSON.parse(data);
+  };
+  const { runs } = await get(listPath);
+  const receipt = runs.find(({ kind }) => kind === 'receipt');
+  assert.ok(receipt);
+  assert.equal((await get(listPath + '?mode=local')).runs.every(({ kind }) => kind === 'receipt'), true);
+  const travel = await get(listPath + '/' + trip);
+  assert.ok(travel.spans.some(({ kind, startAt, endAt }) => kind === 'trip_calculation' && endAt >= startAt));
+  assert.ok(travel.contexts[0].estimates.skill > 0);
+  assert.equal(travel.contexts[0].provider, null);
+  assert.match(travel.workbenchSignInUrl, /^\/auth\?next=/);
+  const workbench = new URL(new URL(travel.workbenchSignInUrl, origin).searchParams.get('next'), origin);
+  const branch = '/api/sessions/' + workbench.searchParams.get('session') + '?branch=' + workbench.searchParams.get('branch');
+  assert.equal((await request(branch, { cookie: trace })).status, 403);
+  assert.equal((await request(branch, { cookie: employee })).status, 200);
+  assert.equal((await request('/api/runs/' + trip + '/snapshot', { cookie: trace })).status, 403);
+  const rag = await get(listPath + '/' + policy);
+  assert.ok(rag.spans.some(({ kind, candidates }) => kind === 'rerank' && candidates[0]?.rank === 1));
+  assert.ok(rag.spans.some(({ kind, coverage }) => kind === 'coverage' && coverage));
+  const extraction = await get(listPath + '/' + receipt.runId);
+  assert.ok(extraction.spans.some(({ kind, provider }) => kind === 'receipt_extraction' && provider === 'text'));
+
+  const db = new DatabaseSync(database);
+  try {
+    db.prepare('INSERT INTO demo_ai_engineers VALUES (?, ?)').run('other-tenant', 'employee-chen');
+    db.prepare('INSERT INTO demo_ai_grants VALUES (?, ?, ?)').run('other-tenant', 'employee-chen', 'trace.read');
+  } finally { db.close(); }
+  const foreign = await login('test-other-tenant');
+  assert.equal((await request(listPath + '/' + trip, { cookie: foreign })).status, 404);
+  assert.equal((await request(listPath + '/' + receipt.runId, { cookie: foreign })).status, 404);
+  assert.deepEqual(await (await request(listPath, { cookie: foreign })).json(), { runs: [] });
 });
