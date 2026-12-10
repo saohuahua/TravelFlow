@@ -3,6 +3,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import type { DatabaseSync } from 'node:sqlite';
 import type { Identity } from '@travelflow/shared/protocol';
 import { planQuestion } from '@travelflow/ai-core/policy/retrieval';
+import { defaultAllowedCapabilities } from '@travelflow/ai-core/tools/registry';
 import { runTripHarness, validateTripModelConfig, type TripModelConfig, type TripTrial } from '@travelflow/ai-core/trip/harness';
 import { compactTripContext, estimateContextTokens } from '@travelflow/ai-core/trip/context';
 import { policyHash } from '@travelflow/ai-core/policy/rules';
@@ -110,6 +111,13 @@ function scheduleRun(db: DatabaseSync, identity: Identity, runId: string, failur
     'MODEL_STREAM_ABORTED',
     'MODEL_UNAVAILABLE',
     'MODEL_OUTPUT_INVALID',
+    'TOOL_UNKNOWN',
+    'TOOL_FORBIDDEN',
+    'TOOL_VALIDATION_FAILED',
+    'TOOL_TIMEOUT',
+    'TOOL_OUTPUT_INVALID',
+    'TOOL_STALE_REVISION',
+    'TOOL_EXECUTION_FAILED',
   ]);
   setImmediate(() => void work(signal, controller.signal).catch((cause) => {
     if (controller.signal.aborted) return;
@@ -172,12 +180,56 @@ export function queueTripRun(db: DatabaseSync, identity: Identity, runId: string
         if (!baseline || !snapshot.policySnapshotId) throw new Error('Missing scoped policy snapshot');
         return readHotelPolicy(db, identity, snapshot.policySnapshotId, baseline.cityTier, dates);
       },
+      searchPolicy: async (policyInput, toolSignal) => {
+        const parts = [policyInput.query];
+        if (policyInput.serviceDate) parts.push(policyInput.serviceDate);
+        if (policyInput.checkOut) parts.push(`入住 ${policyInput.serviceDate ?? ''} 退房 ${policyInput.checkOut}`);
+        if (policyInput.cityTier) parts.push(`${policyInput.cityTier === 1 ? '一线' : policyInput.cityTier === 2 ? '二线' : ''}城市`);
+        const answer = await answerPolicy(
+          db,
+          identity,
+          parts.join(' '),
+          snapshot.policySnapshotId,
+          { live: false, apiKey: '', workspace: '' },
+          toolSignal,
+          () => {},
+        );
+        return {
+          ...(answer.snapshotId ? { snapshotId: answer.snapshotId } : {}),
+          coverage: answer.level,
+          summary: answer.text,
+          refs: answer.refs.slice(0, 20),
+        };
+      },
     }, signal, (event) => {
-      if (!signal.aborted && advanceRun(db, identity, runId, [{ type: 'tool.status', payload: event }], { expectedRevision: revision })) {
+      const payload = {
+        toolCallId: event.toolCallId,
+        name: event.name,
+        status: event.status,
+        ...(event.errorCode ? { errorCode: event.errorCode } : {}),
+        ...(event.toolVersion ? { toolVersion: event.toolVersion } : {}),
+        ...(event.registryVersion ? { registryVersion: event.registryVersion } : {}),
+        ...(event.durationMs !== undefined ? { durationMs: event.durationMs } : {}),
+      };
+      if (!signal.aborted && advanceRun(db, identity, runId, [{ type: 'tool.status', payload }], { expectedRevision: revision })) {
         notifications.emit(runId);
       }
     }, {
-      constraints, prior: previousTrial ?? checkpoint?.prior, context, modelConfig: resolvedModelConfig,
+      constraints,
+      prior: previousTrial ?? checkpoint?.prior,
+      context,
+      modelConfig: resolvedModelConfig,
+      toolContext: {
+        tenantId: identity.tenantId,
+        actorId: identity.actorId,
+        capabilities: [...defaultAllowedCapabilities],
+        runId,
+        sessionId: snapshot.sessionId,
+        branchId: snapshot.branchId,
+        revision,
+        ...(trip?.id ? { tripId: trip.id } : {}),
+        getCurrentRevision: () => readRun(db, identity, runId).snapshot.revision,
+      },
       async trialReady(trial) {
         if (readRun(db, identity, runId).snapshot.revision !== revision || signal.aborted) return;
         readyTrials.set(runId, { trial, revision });
@@ -237,6 +289,12 @@ export function queueTripRun(db: DatabaseSync, identity: Identity, runId: string
     } else {
       const first = trip ? `已核对当前演示行程「${trip.title}」。` : '当前没有可核对的演示行程。';
       text = outcome.assistantText?.trim() || `${first}请告诉我差旅地点、日期或具体变更，我可以帮你梳理要核对的信息。`;
+      if (outcome.policyRefs?.length) {
+        blocks.push({ type: 'ui.block.upsert', payload: { block: {
+          id: 'trip-policy-evidence', kind: 'policy_evidence', schemaVersion: 1, revision,
+          data: { level: 'supported', refs: outcome.policyRefs, snapshotId: snapshot.policySnapshotId },
+        } } });
+      }
     }
     advanceRun(db, identity, runId, [
       { type: 'message.completed', payload: { messageId: revision === 1 ? `${runId}:reply` : `${runId}:reply:${revision}`, text } },

@@ -105,7 +105,10 @@ export const AppEventSchema = z.discriminatedUnion('type', [
   z.strictObject({ ...envelope, type: z.literal('run.status'), payload: z.strictObject({ status: runStatus, errorCode: id.optional() }) }),
   z.strictObject({ ...envelope, type: z.literal('message.delta'), payload: z.strictObject({ messageId: id, delta: text }) }),
   z.strictObject({ ...envelope, type: z.literal('message.completed'), payload: z.strictObject({ messageId: id, text }) }),
-  z.strictObject({ ...envelope, type: z.literal('tool.status'), payload: z.strictObject({ toolCallId: id, name: id, status: executionStatus, errorCode: id.optional() }) }),
+  z.strictObject({ ...envelope, type: z.literal('tool.status'), payload: z.strictObject({
+    toolCallId: id, name: id, status: executionStatus, errorCode: id.optional(),
+    toolVersion: id.optional(), registryVersion: id.optional(), durationMs: z.int().nonnegative().optional(),
+  }) }),
   z.strictObject({ ...envelope, type: z.literal('retrieval.stage'), payload: z.strictObject({
     stage: z.enum(['filter', 'lexical', 'vector', 'fusion', 'rerank', 'coverage', 'retry']),
     count: z.int().nonnegative(), candidates: z.array(policyRef).max(20).optional(), errorCode: id.optional(), startedAt: timestamp.optional(), usage: RetrievalUsageSchema.optional(),
@@ -124,6 +127,7 @@ const message = z.strictObject({ id, role: z.enum(['user', 'assistant']), text, 
 const toolCallRecord = z.strictObject({
   toolCallId: id, name: id, status: executionStatus, revision: version,
   startedAt: timestamp.optional(), endedAt: timestamp.optional(), errorCode: id.optional(),
+  toolVersion: id.optional(), registryVersion: id.optional(), durationMs: z.int().nonnegative().optional(),
 });
 const retrievalStageRecord = z.strictObject({
   stage: z.enum(['filter', 'lexical', 'vector', 'fusion', 'rerank', 'coverage', 'retry']),

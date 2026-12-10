@@ -3,9 +3,77 @@ import type { EmployeeAllowanceItem, PolicySource } from './policy.ts';
 import type { ApprovalProjection, DemoTrip, SessionSummary } from './protocol.ts';
 
 export const TripProposalInput = z.strictObject({
-  extendDays: z.int().min(1).max(366).optional(), meetingDate: z.iso.date().optional(), keepOriginalTicket: z.boolean(),
+  extendDays: z.int().min(1).max(366).optional(),
+  meetingDate: z.iso.date().optional(),
+  keepOriginalTicket: z.boolean(),
+  hotelQuotes: z.strictObject({
+    A: z.int().min(1).max(1_000_000).optional(),
+    B: z.int().min(1).max(1_000_000).optional(),
+  }).optional(),
 }).refine(({ extendDays, meetingDate }) => extendDays === undefined || meetingDate === undefined,
   { message: 'Specify a new date or number of days' });
+
+export const TripReadInputSchema = z.strictObject({
+  tripId: z.string().min(1).max(160).optional(),
+});
+
+export const TripReadOutputSchema = z.strictObject({
+  found: z.boolean(),
+  tripId: z.string().optional(),
+  version: z.int().positive().optional(),
+  startDate: z.iso.date().optional(),
+  endDate: z.iso.date().optional(),
+  meetingDate: z.iso.date().optional(),
+  returnDate: z.iso.date().optional(),
+  cityTier: z.int().min(1).max(4).optional(),
+  budgetFen: z.int().nonnegative().optional(),
+  projectAvailableFen: z.int().nonnegative().optional(),
+});
+
+export const PolicySearchInputSchema = z.strictObject({
+  query: z.string().trim().min(1).max(300),
+  serviceDate: z.iso.date().optional(),
+  checkOut: z.iso.date().optional(),
+  cityTier: z.int().min(1).max(4).optional(),
+});
+
+const policyToolRefSchema = z.strictObject({
+  versionId: z.string().min(1).max(160),
+  anchorId: z.string().min(1).max(160),
+  applicableOn: z.iso.date(),
+  title: z.string().optional(),
+  versionLabel: z.string().optional(),
+});
+
+export const PolicySearchOutputSchema = z.strictObject({
+  snapshotId: z.string().optional(),
+  indexRevision: z.string().optional(),
+  coverage: z.enum(['supported', 'partial', 'conflicted', 'unsupported']),
+  summary: z.string(),
+  refs: z.array(policyToolRefSchema).max(20),
+});
+
+export const TripProposeOutputSchema = z.strictObject({
+  status: z.enum(['trial', 'missing', 'conflict', 'no_trip']),
+  returnDate: z.iso.date().optional(),
+  meetingDate: z.iso.date().optional(),
+  extraNights: z.int().nonnegative().optional(),
+  policySnapshotId: z.string().optional(),
+  scenarios: z.array(z.strictObject({
+    label: z.string(),
+    totalFen: z.int().nonnegative(),
+    excessFen: z.int().nonnegative(),
+  })).optional(),
+  evidenceRefs: z.array(policyToolRefSchema).max(20).optional(),
+  message: z.string().optional(),
+});
+
+export type TripProposal = z.infer<typeof TripProposalInput>;
+export type TripReadInput = z.infer<typeof TripReadInputSchema>;
+export type TripReadOutput = z.infer<typeof TripReadOutputSchema>;
+export type PolicySearchToolInput = z.infer<typeof PolicySearchInputSchema>;
+export type PolicySearchToolOutput = z.infer<typeof PolicySearchOutputSchema>;
+export type TripProposeOutput = z.infer<typeof TripProposeOutputSchema>;
 
 export const TripNodeSchema = z.enum(['schedule', 'transport', 'hotel', 'incidentals', 'policy', 'budget']);
 export const TripSteeringSchema = z.strictObject({

@@ -1,17 +1,27 @@
-import { Agent, type AgentTool, type StreamFn } from '@earendil-works/pi-agent-core';
+import { Agent, type StreamFn } from '@earendil-works/pi-agent-core';
 import { createAssistantMessageEventStream, type AssistantMessage, type Model } from '@earendil-works/pi-ai';
 import { streamSimple } from '@earendil-works/pi-ai/api/openai-completions';
 import { deepseekProvider } from '@earendil-works/pi-ai/providers/deepseek';
 import type { TraceContextUsage } from '@travelflow/shared/ai';
+import type { PolicySource } from '@travelflow/shared/policy';
 import { TripProposalInput } from '@travelflow/shared/trip';
+import { createToolGateway, type ToolAuditEvent, type ToolErrorCode } from '../tools/gateway.ts';
+import { defaultAllowedCapabilities, type ToolContext } from '../tools/registry.ts';
+import {
+  createTripToolRegistry,
+  type PolicySearchToolOutput,
+  type TripProposeOutcome,
+  type TripToolPort,
+} from '../tools/trip-tools.ts';
 import { recalculateTripChange, resolveTripChange, type CachedTripCalculation, type TripBaseline,
   type TripConstraints, type TripPolicyInput } from './calculate.ts';
 import { estimateContextTokens, type CompactTripContext } from './context.ts';
 
 const compareTool = 'propose_trip_change';
 const skills = [
-  { id: 'trip-change', version: '1', summary: '梳理延期、返程限制与方案差额', tools: [compareTool],
-    body: '提取会议新日期或延期天数及保留机票要求。用只读工具试算。工具负责日期、费用和制度判断。条件不足时请澄清。' },
+  { id: 'trip-change', version: '1', summary: '梳理延期、返程限制与方案差额',
+    tools: ['trip.read', 'policy.search', 'trip.propose_change'],
+    body: '先用只读工具核对行程或差旅制度，再提取会议新日期或延期天数及保留机票要求进行试算。工具负责日期、费用和制度判断，条件不足时请澄清。' },
   { id: 'trip-overview', version: '1', summary: '引导员工说明希望核对的行程事项', tools: [],
     body: '请用户说明时间、地点或具体变更。' },
 ] as const;
@@ -36,7 +46,8 @@ export type TripErrorCode =
   | 'MODEL_RATE_LIMIT'
   | 'MODEL_STREAM_ABORTED'
   | 'MODEL_UNAVAILABLE'
-  | 'MODEL_OUTPUT_INVALID';
+  | 'MODEL_OUTPUT_INVALID'
+  | ToolErrorCode;
 
 export type TripModelDiagnostics = {
   modelId: string;
@@ -77,19 +88,27 @@ export function validateTripModelConfig(config: TripModelConfig): TripConfigVali
   return { ok: true, modelId: modelId || 'deepseek-flash', provider, baseUrl: rawBaseUrl.replace(/\/+$/, '') };
 }
 
-export interface TripTools {
-  readTrip(signal: AbortSignal): TripBaseline | null | Promise<TripBaseline | null>;
-  hotelPolicy(dates: readonly string[], signal: AbortSignal): TripPolicyInput | Promise<TripPolicyInput>;
-}
+export type TripTools = TripToolPort;
 
 type Recalculated = ReturnType<typeof recalculateTripChange>;
 export type TripTrial = { kind: 'trial'; baseline: TripBaseline; constraints: TripConstraints; policy: TripPolicyInput;
   scenarios: [Recalculated, Recalculated]; assistantText?: string };
-type Outcome = ({ kind: 'overview' | 'no_trip' | 'missing' | 'conflict'; assistantText?: string }
+type Outcome = ({ kind: 'overview' | 'no_trip' | 'missing' | 'conflict'; assistantText?: string; policyRefs?: PolicySource[] }
   | { kind: 'unavailable'; errorCode?: TripErrorCode; assistantText?: string } | TripTrial);
-type ToolObserver = (event: { toolCallId: string; name: string; status: 'running' | 'succeeded' | 'failed' }) => void;
+type ToolObserver = (event: {
+  toolCallId: string;
+  name: string;
+  status: 'running' | 'succeeded' | 'failed';
+  errorCode?: ToolErrorCode;
+  toolName?: string;
+  toolVersion?: string;
+  registryVersion?: string;
+  durationMs?: number;
+  resultSummary?: string;
+}) => void;
 
 const changeRequest = /延期|推迟|延后|改期|改到|改签|调整返程/;
+const liveIntentRequest = /延期|推迟|延后|改期|改到|改签|调整返程|行程|预算|酒店|机票|高铁|政策|制度|差标|限额|标准|报销|方案/;
 
 function resolveLiveModel(config: TripModelConfig): Model<'openai-completions'> {
   const provider = config.provider?.trim() || 'deepseek';
@@ -173,76 +192,84 @@ export async function runTripHarness(input: string, port: TripTools, signal: Abo
   prior?: { baseline: TripBaseline; constraints: TripConstraints; scenarios: readonly (CachedTripCalculation | undefined)[] };
   trialReady?: (trial: TripTrial) => void | Promise<void>;
   modelConfig?: TripModelConfig;
+  toolContext?: Partial<Omit<ToolContext, 'signal'>>;
 } = {}) {
-  const selected = options.constraints || changeRequest.test(input) ? skills[0] : skills[1];
-  const parameters = { type: 'object', required: ['keepOriginalTicket'], additionalProperties: false, properties: {
-    extendDays: { type: 'integer', minimum: 1, maximum: 366 }, meetingDate: { type: 'string' }, keepOriginalTicket: { type: 'boolean' },
-  } } as const;
+  const liveConfig = options.modelConfig?.mode === 'live' ? options.modelConfig : undefined;
+  const selected = options.constraints || changeRequest.test(input) || (liveConfig && liveIntentRequest.test(input)) ? skills[0] : skills[1];
   let outcome: Outcome = { kind: selected.id === 'trip-change' ? 'unavailable' : 'overview' };
+  let readOrPolicySucceeded = false;
+  const collectedPolicyRefs = new Map<string, PolicySource>();
   let turns = 0;
-  const tool: AgentTool<typeof parameters> = {
-    name: compareTool, label: '试算行程变更', description: 'Read the authorized trip and prepare projections without changing it.', parameters,
-    prepareArguments(raw) {
-      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return raw as { extendDays?: number; meetingDate?: string; keepOriginalTicket: boolean };
-      const cleaned = { ...(raw as Record<string, unknown>) };
-      if (cleaned.extendDays === null) delete cleaned.extendDays;
-      if (cleaned.meetingDate === null) delete cleaned.meetingDate;
-      return cleaned as { extendDays?: number; meetingDate?: string; keepOriginalTicket: boolean };
-    },
-    async execute(_toolCallId, raw, toolSignal) {
-      const parsed = TripProposalInput.safeParse(raw);
-      if (!parsed.success && !options.constraints) {
-        outcome = { kind: 'missing' };
-        return { content: [{ type: 'text', text: '请确认延期天数或会议的新日期。' }], details: { kind: 'missing' } };
+
+  const registry = createTripToolRegistry(port, {
+    constraints: options.constraints,
+    prior: options.prior,
+    async onOutcome(nextOutcome: TripProposeOutcome) {
+      if (nextOutcome.kind === 'trial') {
+        outcome = nextOutcome;
+        await options.trialReady?.(nextOutcome);
+      } else {
+        outcome = { kind: nextOutcome.kind };
       }
-      const deadline = AbortSignal.any([signal, ...(toolSignal ? [toolSignal] : []), AbortSignal.timeout(2_000)]);
-      const baseline = await readBounded(deadline, () => port.readTrip(deadline));
-      if (!baseline) { outcome = { kind: 'no_trip' }; return { content: [{ type: 'text', text: '无可试算行程。' }], details: { kind: 'no_trip' } }; }
-      const baseParsed = parsed.success ? parsed.data : { keepOriginalTicket: false };
-      const constraints: TripConstraints = {
-        ...baseParsed,
-        ...(options.constraints?.extendDays !== undefined ? { extendDays: options.constraints.extendDays, meetingDate: undefined } : {}),
-        ...(options.constraints?.meetingDate !== undefined ? { meetingDate: options.constraints.meetingDate, extendDays: undefined } : {}),
-        ...(options.constraints?.keepOriginalTicket !== undefined ? { keepOriginalTicket: options.constraints.keepOriginalTicket } : {}),
-        ...(options.constraints?.hotelQuotes ? { hotelQuotes: options.constraints.hotelQuotes } : {}),
-      };
-      const prior = options.prior;
-      const previousSchedule = prior?.scenarios[0]?.result.nodes.schedule;
-      const stableSchedule = previousSchedule && prior
-        && baseline.tripId === prior.baseline.tripId && baseline.version === prior.baseline.version
-        && baseline.startDate === prior.baseline.startDate && baseline.endDate === prior.baseline.endDate
-        && baseline.meetingDate === prior.baseline.meetingDate && baseline.returnDate === prior.baseline.returnDate
-        && constraints.extendDays === prior.constraints.extendDays && constraints.meetingDate === prior.constraints.meetingDate
-        && constraints.keepOriginalTicket === prior.constraints.keepOriginalTicket;
-      const change = stableSchedule ? { kind: 'ready' as const, schedule: previousSchedule } : resolveTripChange(baseline, constraints);
-      if (change.kind !== 'ready') {
-        outcome = { kind: change.kind };
-        return { content: [{ type: 'text', text: change.kind === 'conflict' ? '返程日期与保留原机票的要求冲突。' : '变更日期尚待确认。' }], details: { kind: change.kind } };
-      }
-      const policy = await readBounded(deadline, () => port.hotelPolicy(change.schedule.extraNights, deadline));
-      const first = recalculateTripChange(baseline, change.schedule, 'standard', policy, constraints.hotelQuotes?.A, prior?.scenarios[0]);
-      const second = recalculateTripChange(baseline, change.schedule, 'agreement', policy, constraints.hotelQuotes?.B, prior?.scenarios[1]);
-      outcome = { kind: 'trial', baseline, constraints, policy, scenarios: [first, second] };
-      await options.trialReady?.(outcome);
-      return {
-        content: [{ type: 'text', text: JSON.stringify({
-          status: 'trial',
-          returnDate: change.schedule.returnDate,
-          meetingDate: change.schedule.meetingDate,
-          extraNights: change.schedule.extraNights.length,
-          scenarios: [
-            { label: '方案 A（标准酒店）', totalFen: first.result.nodes.budget.totalFen, excessFen: first.result.nodes.budget.excessFen },
-            { label: '方案 B（协议酒店）', totalFen: second.result.nodes.budget.totalFen, excessFen: second.result.nodes.budget.excessFen },
-          ],
-        }) }],
-        details: { kind: 'trial' },
-      };
     },
+  });
+
+  const auditedToolCalls = new Set<string>();
+  const toolContext: ToolContext = {
+    tenantId: options.toolContext?.tenantId ?? 'standalone',
+    actorId: options.toolContext?.actorId ?? 'standalone',
+    capabilities: options.toolContext?.capabilities ?? [...defaultAllowedCapabilities],
+    runId: options.toolContext?.runId ?? 'standalone-run',
+    sessionId: options.toolContext?.sessionId ?? 'standalone-session',
+    branchId: options.toolContext?.branchId ?? 'standalone-branch',
+    revision: options.toolContext?.revision ?? 1,
+    ...(options.toolContext?.tripId ? { tripId: options.toolContext.tripId } : {}),
+    ...(options.toolContext?.getCurrentRevision ? { getCurrentRevision: options.toolContext.getCurrentRevision } : {}),
+    signal,
   };
 
-  const enabled = selected.tools.some((name: string) => name === compareTool);
+  const gateway = createToolGateway(registry, toolContext, (audit: ToolAuditEvent) => {
+    auditedToolCalls.add(audit.toolCallId);
+    observe({
+      toolCallId: audit.toolCallId,
+      name: audit.modelToolName,
+      status: audit.status,
+      ...(audit.errorCode ? { errorCode: audit.errorCode } : {}),
+      toolName: audit.toolName,
+      toolVersion: audit.toolVersion,
+      registryVersion: audit.registryVersion,
+      ...(audit.durationMs !== undefined ? { durationMs: audit.durationMs } : {}),
+      ...(audit.resultSummary ? { resultSummary: audit.resultSummary } : {}),
+    });
+  });
+
+  const skillTools = selected.tools.filter((name) => name !== 'policy.search' || Boolean(port.searchPolicy));
+  const agentTools = skillTools.length
+    ? gateway.toAgentTools(skillTools, (def, result) => {
+      if (!result.ok) {
+        if (def.name === 'trip.propose_change' || result.errorCode === 'TOOL_TIMEOUT' || result.errorCode === 'TOOL_FORBIDDEN'
+          || result.errorCode === 'TOOL_STALE_REVISION' || result.errorCode === 'TOOL_CANCELLED' || result.errorCode === 'TOOL_OUTPUT_INVALID') {
+          outcome = { kind: 'unavailable', errorCode: result.errorCode };
+        }
+        return { text: result.message, details: { errorCode: result.errorCode, retryable: result.retryable }, isError: true };
+      }
+      if (def.name === 'trip.read') {
+        readOrPolicySucceeded = true;
+      } else if (def.name === 'policy.search') {
+        readOrPolicySucceeded = true;
+        const policyResult = result.data as PolicySearchToolOutput;
+        for (const ref of policyResult.refs) {
+          if (!collectedPolicyRefs.has(ref.anchorId)) collectedPolicyRefs.set(ref.anchorId, ref);
+        }
+      }
+      return {
+        text: JSON.stringify(result.data),
+        details: { tool: def.name, toolVersion: def.version, registryVersion: registry.version, deduplicated: result.deduplicated },
+      };
+    })
+    : [];
+
   const context = options.context;
-  const liveConfig = options.modelConfig?.mode === 'live' ? options.modelConfig : undefined;
   const activeModel: Model<any> = liveConfig ? resolveLiveModel(liveConfig) : mockModel;
   const skillPrompt = [
     ...skills.map((entry) => `${entry.id} ${entry.summary}`),
@@ -256,7 +283,9 @@ export async function runTripHarness(input: string, port: TripTools, signal: Abo
     skill: estimateContextTokens(skillPrompt),
     historyAfter: estimateContextTokens(history[0]?.content[0]?.text ?? ''),
     evidence: context?.facts.evidenceIds.length ? estimateContextTokens(JSON.stringify(context.facts.evidenceIds)) : 0,
-    tools: enabled ? estimateContextTokens(JSON.stringify({ name: tool.name, description: tool.description, parameters: tool.parameters })) : 0,
+    tools: agentTools.length
+      ? estimateContextTokens(JSON.stringify(agentTools.map(({ name, description, parameters }) => ({ name, description, parameters }))))
+      : 0,
   };
   const providerUsage: TraceContextUsage = { provider: activeModel.provider, totalTokens: 0, measuredRequests: 0, unmeasuredRequests: 0 };
   const statusCodes: number[] = [];
@@ -326,7 +355,7 @@ export async function runTripHarness(input: string, port: TripTools, signal: Abo
   const mockStreamFn: StreamFn = (current, _context, streamOptions) => {
     const turn = ++turns;
     const cancelled = signal.aborted || streamOptions?.signal?.aborted;
-    const call = !cancelled && enabled && turn === 1;
+    const call = !cancelled && agentTools.some((item) => item.name === compareTool) && turn === 1;
     const { hotelQuotes: _quotes, ...extracted } = options.constraints ?? (call ? mockTripConstraints(input) : null)
       ?? { keepOriginalTicket: false };
     const parsedParams = TripProposalInput.safeParse(extracted);
@@ -348,7 +377,7 @@ export async function runTripHarness(input: string, port: TripTools, signal: Abo
     initialState: {
       model: activeModel,
       thinkingLevel: 'off',
-      tools: enabled ? [tool] : [],
+      tools: agentTools,
       systemPrompt: [
         skillPrompt,
         ...(context ? [`服务端确认的业务上下文：${JSON.stringify(context.facts)}。历史对话仅供回顾。`] : []),
@@ -364,9 +393,26 @@ export async function runTripHarness(input: string, port: TripTools, signal: Abo
   let lastAssistant: AssistantMessage | undefined;
   let assistantText = '';
   const unsubscribe = agent.subscribe((event) => {
-    if (event.type === 'tool_execution_start' || event.type === 'tool_execution_end') {
-      observe({ toolCallId: event.toolCallId, name: event.toolName,
-        status: event.type === 'tool_execution_start' ? 'running' : event.isError ? 'failed' : 'succeeded' });
+    if (event.type === 'tool_execution_start') {
+      if (!agentTools.some((item) => item.name === event.toolName)) {
+        observe({
+          toolCallId: event.toolCallId,
+          name: event.toolName,
+          status: 'running',
+          registryVersion: registry.version,
+        });
+      }
+    } else if (event.type === 'tool_execution_end') {
+      if (!auditedToolCalls.has(event.toolCallId)) {
+        const known = agentTools.some((item) => item.name === event.toolName);
+        observe({
+          toolCallId: event.toolCallId,
+          name: event.toolName,
+          status: event.isError ? 'failed' : 'succeeded',
+          ...(event.isError ? { errorCode: known ? 'TOOL_VALIDATION_FAILED' : 'TOOL_UNKNOWN' } : {}),
+          registryVersion: registry.version,
+        });
+      }
     } else if (event.type === 'message_end' && event.message.role === 'assistant') {
       lastAssistant = event.message;
       if (liveConfig && requestStartedAt > 0) {
@@ -402,9 +448,11 @@ export async function runTripHarness(input: string, port: TripTools, signal: Abo
       } else if (lastAssistant?.stopReason === 'error') {
         outcome = { kind: 'unavailable', errorCode: classifyModelError(lastAssistant.errorMessage, lastStatus, false) };
       } else if (lastAssistant?.stopReason === 'stop' && outcome.kind === 'unavailable' && assistantText) {
-        outcome = { kind: 'missing', assistantText };
+        outcome = readOrPolicySucceeded
+          ? { kind: 'overview', assistantText, ...(collectedPolicyRefs.size ? { policyRefs: [...collectedPolicyRefs.values()] } : {}) }
+          : { kind: 'missing', assistantText };
       } else if (assistantText && outcome.kind !== 'unavailable') {
-        outcome = { ...outcome, assistantText };
+        outcome = { ...outcome, assistantText, ...(collectedPolicyRefs.size ? { policyRefs: [...collectedPolicyRefs.values()] } : {}) };
       }
     }
     const retryCount = Math.max(0, statusCodes.length - durationsMs.length);
@@ -428,6 +476,7 @@ export async function runTripHarness(input: string, port: TripTools, signal: Abo
     return {
       outcome: outcome as Outcome,
       skill: { id: selected.id, version: selected.version },
+      registryVersion: registry.version,
       model: activeModel.id,
       mode: liveConfig ? ('live' as const) : ('mock' as const),
       providerUsage: liveConfig ? providerUsage : undefined,

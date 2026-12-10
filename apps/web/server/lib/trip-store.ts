@@ -286,6 +286,8 @@ const stageTitles: Record<string, string> = {
 };
 const toolTitles: Record<string, string> = {
   propose_trip_change: '差旅变更试算工具',
+  read_trip: '读取差旅行程',
+  search_policy: '查询差旅制度',
 };
 
 export function readRunTrajectory(db: DatabaseSync, identity: Identity, runId: string): RunTrajectoryView {

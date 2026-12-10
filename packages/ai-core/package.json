@@ -11,6 +11,9 @@
     "./trip/calculate": "./src/trip/calculate.ts",
     "./trip/harness": "./src/trip/harness.ts",
     "./trip/context": "./src/trip/context.ts",
+    "./tools/registry": "./src/tools/registry.ts",
+    "./tools/gateway": "./src/tools/gateway.ts",
+    "./tools/trip-tools": "./src/tools/trip-tools.ts",
     "./receipt/extract": "./src/receipt/extract.ts",
     "./receipt/ledger": "./src/receipt/ledger.ts"
   },

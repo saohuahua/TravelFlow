@@ -41,7 +41,11 @@ const stageNames: Record<string, string> = {
   filter: '适用范围过滤', lexical: '词法检索', vector: '向量检索',
   fusion: '候选融合', rerank: '精排重排序', retry: '缺口补检', coverage: '证据覆盖判定',
 };
-const toolNames: Record<string, string> = { propose_trip_change: '差旅变更试算工具' };
+const toolNames: Record<string, string> = {
+  propose_trip_change: '差旅变更试算工具',
+  read_trip: '读取差旅行程',
+  search_policy: '查询差旅制度',
+};
 const modeText = computed(() => props.mode === 'live' ? 'Live' : props.mode === 'replay' ? 'Replay' : 'Mock');
 
 const steps = computed<TrajectoryStep[]>(() => {

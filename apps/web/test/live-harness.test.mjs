@@ -73,7 +73,12 @@ test('live default rejects missing credentials before creating a Run and classif
     const userText = typeof lastUser?.content === 'string' ? lastUser.content : (lastUser?.content?.[0]?.text ?? '');
     const lastRole = payload.messages.at(-1)?.role;
     const hasToolResult = lastRole === 'tool';
-    const key = userText.includes('401') ? '401' : userText.includes('429') ? '429' : userText.includes('断流') ? 'drop' : 'ok';
+    const toolCount = payload.messages.filter((m) => m.role === 'tool').length;
+    const key = userText.includes('401') ? '401'
+      : userText.includes('429') ? '429'
+      : userText.includes('断流') ? 'drop'
+      : userText.includes('多工具') ? 'multitool'
+      : 'ok';
     const count = (attemptCounts.get(key) ?? 0) + 1;
     attemptCounts.set(key, count);
 
@@ -94,6 +99,33 @@ test('live default rejects missing credentials before creating a Run and classif
       return;
     }
     res.writeHead(200, { 'content-type': 'text/event-stream' });
+    if (key === 'multitool') {
+      if (toolCount === 0) {
+        res.write(`data: ${JSON.stringify({ id: 'mt-1', model: 'deepseek-flash', choices: [{ index: 0, delta: { role: 'assistant', tool_calls: [{ index: 0, id: 'tc_mt_read', type: 'function', function: { name: 'read_trip', arguments: '{}' } }] }, finish_reason: null }] })}\n\n`);
+        res.write(`data: ${JSON.stringify({ id: 'mt-1', model: 'deepseek-flash', choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }], usage: { prompt_tokens: 50, completion_tokens: 10, total_tokens: 60 } })}\n\n`);
+        res.end('data: [DONE]\n\n');
+        return;
+      }
+      if (toolCount === 1) {
+        res.write(`data: ${JSON.stringify({ id: 'mt-2', model: 'deepseek-flash', choices: [{ index: 0, delta: { role: 'assistant', tool_calls: [{ index: 0, id: 'tc_mt_policy', type: 'function', function: { name: 'search_policy', arguments: '{"query":"深圳 P5 住宿限额","cityTier":1}' } }] }, finish_reason: null }] })}\n\n`);
+        res.write(`data: ${JSON.stringify({ id: 'mt-2', model: 'deepseek-flash', choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }], usage: { prompt_tokens: 60, completion_tokens: 10, total_tokens: 70 } })}\n\n`);
+        res.end('data: [DONE]\n\n');
+        return;
+      }
+      if (toolCount === 2) {
+        res.write(`data: ${JSON.stringify({ id: 'mt-3', model: 'deepseek-flash', choices: [{ index: 0, delta: { role: 'assistant', tool_calls: [
+          { index: 0, id: 'tc_mt_prop_1', type: 'function', function: { name: 'propose_trip_change', arguments: '{"extendDays":2,"keepOriginalTicket":false}' } },
+          { index: 1, id: 'tc_mt_prop_2', type: 'function', function: { name: 'propose_trip_change', arguments: '{"extendDays":2,"keepOriginalTicket":false}' } },
+        ] }, finish_reason: null }] })}\n\n`);
+        res.write(`data: ${JSON.stringify({ id: 'mt-3', model: 'deepseek-flash', choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }], usage: { prompt_tokens: 80, completion_tokens: 20, total_tokens: 100 } })}\n\n`);
+        res.end('data: [DONE]\n\n');
+        return;
+      }
+      res.write(`data: ${JSON.stringify({ id: 'mt-4', model: 'deepseek-flash', choices: [{ index: 0, delta: { role: 'assistant', content: '多工具核对完成：方案 B 合计 ¥3,460。' }, finish_reason: null }] })}\n\n`);
+      res.write(`data: ${JSON.stringify({ id: 'mt-4', model: 'deepseek-flash', choices: [{ index: 0, delta: {}, finish_reason: 'stop' }], usage: { prompt_tokens: 100, completion_tokens: 20, total_tokens: 120 } })}\n\n`);
+      res.end('data: [DONE]\n\n');
+      return;
+    }
     if (!hasToolResult) {
       res.write(`data: ${JSON.stringify({ id: 'ok-1', model: 'deepseek-flash', choices: [{ index: 0, delta: { role: 'assistant', tool_calls: [{ index: 0, id: 'tc_live_1', type: 'function', function: { name: 'propose_trip_change', arguments: '{"extendDays":2,"keepOriginalTicket":false}' } }] }, finish_reason: null }] })}\n\n`);
       res.write(`data: ${JSON.stringify({ id: 'ok-1', model: 'deepseek-flash', choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }], usage: { prompt_tokens: 100, completion_tokens: 20, total_tokens: 120 } })}\n\n`);
@@ -191,6 +223,20 @@ test('live default rejects missing credentials before creating a Run and classif
     assert.equal(traceJson.contexts[0]?.provider?.provider, 'deepseek');
     assert.equal(traceJson.contexts[0]?.provider?.totalTokens, 300);
     assert.equal(traceJson.contexts[0]?.provider?.measuredRequests, 2);
+
+    // Multi-tool sequence + repeated identical tool call produces exactly 2 drafts and 0 formal writes
+    const multiRun = await runPrompt('多工具 核对行程与政策并试算延期两天', 'multi');
+    assert.equal(multiRun.snapshot.status, 'succeeded');
+    assert.equal(multiRun.snapshot.toolCalls?.length, 4);
+    assert.ok(multiRun.snapshot.toolCalls.every((t) => t.registryVersion === 'trip-tools-v1' && t.toolVersion === '1.0.0' && t.status === 'succeeded'));
+    const db = new DatabaseSync(liveDb, { readOnly: true });
+    try {
+      assert.equal(db.prepare('SELECT COUNT(*) AS n FROM demo_trip_drafts WHERE run_id = ?').get(multiRun.snapshot.runId).n, 2);
+      assert.equal(db.prepare('SELECT version FROM demo_trips WHERE id = ?').get('TRIP-001').version, 1);
+      assert.equal(db.prepare('SELECT COUNT(*) AS n FROM demo_trip_change_requests').get().n, 0);
+    } finally {
+      db.close();
+    }
   } finally {
     await stopLive?.();
     provider.closeAllConnections();
