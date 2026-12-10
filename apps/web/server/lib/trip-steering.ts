@@ -6,7 +6,7 @@ import type { Identity, RunSnapshot } from '@travelflow/shared/protocol';
 import type { TripSteering } from '@travelflow/shared/trip';
 import { fail } from './demo-http';
 import { appendRunEvents, readRun, readSession } from './demo-repository';
-import { readTripCheckpoint, readTripFixture } from './trip-store';
+import { lastBranchTrial, readTripCheckpoint, readTripFixture } from './trip-store';
 
 export function loadSteering(db: DatabaseSync, run: RunSnapshot) {
   if (run.revision === 1) return undefined;
@@ -25,7 +25,12 @@ export function steerTrip(db: DatabaseSync, identity: Identity, runId: string, r
   if ((snapshot.status !== 'running' && snapshot.status !== 'succeeded')
     || snapshot.approvals.some(({ status }) => status === 'applied')) fail(409, 'RUN_NOT_EDITABLE', '请发起新的试算');
   const checkpoint = readTripCheckpoint(db, snapshot);
-  const prior = loadSteering(db, snapshot) ?? checkpoint?.prior?.constraints ?? mockTripConstraints(snapshot.messages[0]?.text ?? '');
+  const branchTrial = lastBranchTrial(db, snapshot);
+  const prior = loadSteering(db, snapshot)
+    ?? checkpoint?.prior?.constraints
+    ?? branchTrial?.prior?.constraints
+    ?? mockTripConstraints(snapshot.messages[0]?.text ?? '')
+    ?? (request.intent.kind === 'meeting_date' ? { keepOriginalTicket: false } : undefined);
   if (!prior) fail(422, 'STEERING_NEEDS_TRIAL', '请先说明会议延期日期，再调整试算条件');
   const fixture = readTripFixture(db, identity, session.tripId);
   if (!fixture || (checkpoint && checkpoint.baseline.version !== fixture.version)) {

@@ -198,6 +198,13 @@ pnpm test:e2e
 - 版本回归对比使用相同实验、划分、模式、数据集版本和留出指纹的报告。缺凭据的 Live 样本可以查看失败明细，不能作为回归基线。[控制台浏览器测试](apps/web/test/ai-console.spec.mjs)
 - 发布仍需指定目标主机、持久卷与生产反向代理，补齐真实文本、视觉和检索凭据及获授权票面，并提供企微与飞书测试租户。当前 Windows 会话的 Docker 引擎未监听，WSL 列表请求返回 `E_ACCESSDENIED`。发布保留和清理参数在目标环境确认。
 
+### 真实模型与 Agent Harness 验收（01-agent-harness）· 2026-12-10
+
+- **A1 真实配置与模型连通**（提交 `43d5258`）：`apps/web/nuxt.config.ts` 默认 `tripMode: 'live'`，移除 `runs/index.post.ts` 与 `demo-runtime.ts` 的自动 Mock 回退；Run 创建与 Steering 前执行 `validateTripModelConfig`，缺密钥返回 `503 MODEL_UNCONFIGURED` 且不创建伪成功 Run。区分 `MODEL_AUTH_FAILED`（401/403 不重试）、`MODEL_RATE_LIMIT`（429 至多退避重试 1 次）、`MODEL_TIMEOUT`（15 秒单次超时）、`MODEL_STREAM_ABORTED`（断流）与 `MODEL_OUTPUT_INVALID`。
+- **A2 工具注册与鉴权网关**（提交 `bd66583`）：新增 `packages/ai-core/src/tools/registry.ts`、`gateway.ts` 与 `trip-tools.ts`，注册 `trip.read`（`read_trip`）、`policy.search`（`search_policy`）与 `trip.propose_change`（`propose_trip_change`），拒绝重名、缺 schema、未知 capability 与非法副作用。网关执行前后均有唯一 `tool.status` 事件（含 `toolVersion`、`registryVersion`、`durationMs`），并验证越权、非法参数、过期 revision、输出校验、超时与重复调用去重。
+- **A3 多轮、恢复和预算**：在 `packages/ai-core/src/trip/context.ts` 固化对话与工具上下文压缩映射并保留结构化事实；`trip-tools.ts`、`demo-runtime.ts`、`trip-steering.ts` 与 `session-tree.ts` 支持跨轮约束继承与 3/6 节点增量重算、中断/失败后 `retryOfRunId` 重新发送及分支工具轨迹继承。Node `24.19.0` / pnpm `12.8.1` 下通过 `pnpm typecheck`、`pnpm build`、`pnpm test`（66/66，含 `tools-gateway.test.mjs` 与 `live-harness.test.mjs`）、`run-budget.probe.mjs`、`pnpm eval`（72/72）与 `pnpm test:e2e --workers=4`（26/26）。
+- **真实模型待验说明**：当前工作区未配置 `NUXT_TRIP_API_KEY` 等外部供应商密钥，真实 DeepSeek 外部 API 连通、真实流式响应稳定性、实际模型工具调用遵循率与账单 usage 尚无法在无密钥环境下实测，保留于第 0 节「Live 文本与视觉」待验项；本次均通过生产构建产物与独立本地回环 SSE 服务桩完成协议、错误处理、重试、预算与单次写入链路验证。
+
 ## 开发边界与后置项
 
 MVP 发布以切片 0 的探针和切片 1、2、3A、3B、4、5、6 的实际验证记录为准。后置项包含账号体系扩展、多租户部署运维、真实支付与订改签、税务验真、正式政策发布流程、SQLite 向量原生扩展、独立观测服务、评测集扩充与更广泛实验。把模型配置、公司制度发生日口径和线上备份/数据留存作为真实租户接入前的核验项。

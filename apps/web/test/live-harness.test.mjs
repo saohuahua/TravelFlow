@@ -78,6 +78,9 @@ test('live default rejects missing credentials before creating a Run and classif
       : userText.includes('429') ? '429'
       : userText.includes('断流') ? 'drop'
       : userText.includes('多工具') ? 'multitool'
+      : userText.includes('查看深圳') ? 'policy_only'
+      : userText.includes('修改酒店') ? 'hotel_edit'
+      : userText.includes('慢工具纠偏') ? 'slow_steer'
       : 'ok';
     const count = (attemptCounts.get(key) ?? 0) + 1;
     attemptCounts.set(key, count);
@@ -93,9 +96,97 @@ test('live default rejects missing credentials before creating a Run and classif
       return;
     }
     if (key === 'drop') {
+      if (key === 'policy_only') {
       res.writeHead(200, { 'content-type': 'text/event-stream' });
+      if (!hasToolResult) {
+        res.write(`data: ${JSON.stringify({ id: 'po-1', model: 'deepseek-flash', choices: [{ index: 0, delta: { role: 'assistant', tool_calls: [{ index: 0, id: 'tc_po_1', type: 'function', function: { name: 'search_policy', arguments: '{"query":"深圳 P5 住宿限额","serviceDate":"2026-12-03","cityTier":1}' } }] }, finish_reason: null }] })}\n\n`);
+        res.write(`data: ${JSON.stringify({ id: 'po-1', model: 'deepseek-flash', choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }], usage: { prompt_tokens: 55, completion_tokens: 12, total_tokens: 67 } })}\n\n`);
+        res.end('data: [DONE]\n\n');
+        return;
+      }
+      res.write(`data: ${JSON.stringify({ id: 'po-2', model: 'deepseek-flash', choices: [{ index: 0, delta: { role: 'assistant', content: '2026-12-03 深圳 P5 住宿限额为 ¥500/晚（V3）。' }, finish_reason: null }] })}\n\n`);
+      res.write(`data: ${JSON.stringify({ id: 'po-2', model: 'deepseek-flash', choices: [{ index: 0, delta: {}, finish_reason: 'stop' }], usage: { prompt_tokens: 85, completion_tokens: 18, total_tokens: 103 } })}\n\n`);
+      res.end('data: [DONE]\n\n');
+      return;
+    }
+    if (key === 'hotel_edit') {
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      if (!hasToolResult) {
+        res.write(`data: ${JSON.stringify({ id: 'he-1', model: 'deepseek-flash', choices: [{ index: 0, delta: { role: 'assistant', tool_calls: [{ index: 0, id: 'tc_he_1', type: 'function', function: { name: 'propose_trip_change', arguments: '{"keepOriginalTicket":false,"hotelQuoteBFen":30000}' } }] }, finish_reason: null }] })}\n\n`);
+        res.write(`data: ${JSON.stringify({ id: 'he-1', model: 'deepseek-flash', choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }], usage: { prompt_tokens: 65, completion_tokens: 14, total_tokens: 79 } })}\n\n`);
+        res.end('data: [DONE]\n\n');
+        return;
+      }
+      res.write(`data: ${JSON.stringify({ id: 'he-2', model: 'deepseek-flash', choices: [{ index: 0, delta: { role: 'assistant', content: '已将 B 方案酒店调整为 ¥300/晚，总额 ¥3,500，超预算 ¥500。' }, finish_reason: null }] })}\n\n`);
+      res.write(`data: ${JSON.stringify({ id: 'he-2', model: 'deepseek-flash', choices: [{ index: 0, delta: {}, finish_reason: 'stop' }], usage: { prompt_tokens: 95, completion_tokens: 20, total_tokens: 115 } })}\n\n`);
+      res.end('data: [DONE]\n\n');
+      return;
+    }
+    if (key === 'slow_steer') {
+      const steerApplied = userText.includes('已确认结构化约束');
+      if (!steerApplied) {
+        await delay(500);
+      }
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      if (!hasToolResult) {
+        const args = steerApplied ? '{"extendDays":2,"keepOriginalTicket":false,"hotelQuoteBFen":31000}' : '{"extendDays":2,"keepOriginalTicket":false}';
+        res.write(`data: ${JSON.stringify({ id: 'ss-1', model: 'deepseek-flash', choices: [{ index: 0, delta: { role: 'assistant', tool_calls: [{ index: 0, id: 'tc_ss_' + count, type: 'function', function: { name: 'propose_trip_change', arguments: args } }] }, finish_reason: null }] })}\n\n`);
+        res.write(`data: ${JSON.stringify({ id: 'ss-1', model: 'deepseek-flash', choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }], usage: { prompt_tokens: 50, completion_tokens: 12, total_tokens: 62 } })}\n\n`);
+        res.end('data: [DONE]\n\n');
+        return;
+      }
+      res.write(`data: ${JSON.stringify({ id: 'ss-2', model: 'deepseek-flash', choices: [{ index: 0, delta: { role: 'assistant', content: '纠偏完成，已按最新报价试算。' }, finish_reason: null }] })}\n\n`);
+      res.write(`data: ${JSON.stringify({ id: 'ss-2', model: 'deepseek-flash', choices: [{ index: 0, delta: {}, finish_reason: 'stop' }], usage: { prompt_tokens: 75, completion_tokens: 15, total_tokens: 90 } })}\n\n`);
+      res.end('data: [DONE]\n\n');
+      return;
+    }
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
       res.write(`data: ${JSON.stringify({ id: 'drop-1', model: 'deepseek-flash', choices: [{ index: 0, delta: { role: 'assistant', content: '正在' }, finish_reason: null }] })}\n\n`);
       res.end();
+      return;
+    }
+    if (key === 'policy_only') {
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      if (!hasToolResult) {
+        res.write(`data: ${JSON.stringify({ id: 'po-1', model: 'deepseek-flash', choices: [{ index: 0, delta: { role: 'assistant', tool_calls: [{ index: 0, id: 'tc_po_1', type: 'function', function: { name: 'search_policy', arguments: '{"query":"深圳 P5 住宿限额","serviceDate":"2026-12-03","cityTier":1}' } }] }, finish_reason: null }] })}\n\n`);
+        res.write(`data: ${JSON.stringify({ id: 'po-1', model: 'deepseek-flash', choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }], usage: { prompt_tokens: 55, completion_tokens: 12, total_tokens: 67 } })}\n\n`);
+        res.end('data: [DONE]\n\n');
+        return;
+      }
+      res.write(`data: ${JSON.stringify({ id: 'po-2', model: 'deepseek-flash', choices: [{ index: 0, delta: { role: 'assistant', content: '2026-12-03 深圳 P5 住宿限额为 ¥500/晚（V3）。' }, finish_reason: null }] })}\n\n`);
+      res.write(`data: ${JSON.stringify({ id: 'po-2', model: 'deepseek-flash', choices: [{ index: 0, delta: {}, finish_reason: 'stop' }], usage: { prompt_tokens: 85, completion_tokens: 18, total_tokens: 103 } })}\n\n`);
+      res.end('data: [DONE]\n\n');
+      return;
+    }
+    if (key === 'hotel_edit') {
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      if (!hasToolResult) {
+        res.write(`data: ${JSON.stringify({ id: 'he-1', model: 'deepseek-flash', choices: [{ index: 0, delta: { role: 'assistant', tool_calls: [{ index: 0, id: 'tc_he_1', type: 'function', function: { name: 'propose_trip_change', arguments: '{"keepOriginalTicket":false,"hotelQuoteBFen":30000}' } }] }, finish_reason: null }] })}\n\n`);
+        res.write(`data: ${JSON.stringify({ id: 'he-1', model: 'deepseek-flash', choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }], usage: { prompt_tokens: 65, completion_tokens: 14, total_tokens: 79 } })}\n\n`);
+        res.end('data: [DONE]\n\n');
+        return;
+      }
+      res.write(`data: ${JSON.stringify({ id: 'he-2', model: 'deepseek-flash', choices: [{ index: 0, delta: { role: 'assistant', content: '已将 B 方案酒店调整为 ¥300/晚，总额 ¥3,500，超预算 ¥500。' }, finish_reason: null }] })}\n\n`);
+      res.write(`data: ${JSON.stringify({ id: 'he-2', model: 'deepseek-flash', choices: [{ index: 0, delta: {}, finish_reason: 'stop' }], usage: { prompt_tokens: 95, completion_tokens: 20, total_tokens: 115 } })}\n\n`);
+      res.end('data: [DONE]\n\n');
+      return;
+    }
+    if (key === 'slow_steer') {
+      const steerApplied = userText.includes('已确认结构化约束');
+      if (!steerApplied) {
+        await delay(500);
+      }
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      if (!hasToolResult) {
+        const args = steerApplied ? '{"extendDays":2,"keepOriginalTicket":false,"hotelQuoteBFen":31000}' : '{"extendDays":2,"keepOriginalTicket":false}';
+        res.write(`data: ${JSON.stringify({ id: 'ss-1', model: 'deepseek-flash', choices: [{ index: 0, delta: { role: 'assistant', tool_calls: [{ index: 0, id: 'tc_ss_' + count, type: 'function', function: { name: 'propose_trip_change', arguments: args } }] }, finish_reason: null }] })}\n\n`);
+        res.write(`data: ${JSON.stringify({ id: 'ss-1', model: 'deepseek-flash', choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }], usage: { prompt_tokens: 50, completion_tokens: 12, total_tokens: 62 } })}\n\n`);
+        res.end('data: [DONE]\n\n');
+        return;
+      }
+      res.write(`data: ${JSON.stringify({ id: 'ss-2', model: 'deepseek-flash', choices: [{ index: 0, delta: { role: 'assistant', content: '纠偏完成，已按最新报价试算。' }, finish_reason: null }] })}\n\n`);
+      res.write(`data: ${JSON.stringify({ id: 'ss-2', model: 'deepseek-flash', choices: [{ index: 0, delta: {}, finish_reason: 'stop' }], usage: { prompt_tokens: 75, completion_tokens: 15, total_tokens: 90 } })}\n\n`);
+      res.end('data: [DONE]\n\n');
       return;
     }
     res.writeHead(200, { 'content-type': 'text/event-stream' });
@@ -236,6 +327,138 @@ test('live default rejects missing credentials before creating a Run and classif
       assert.equal(db.prepare('SELECT COUNT(*) AS n FROM demo_trip_change_requests').get().n, 0);
     } finally {
       db.close();
+    }
+
+    // A3 multi-turn journey: extend 2 days -> search policy -> compare A/B -> modify hotel to 300 -> HITL submit & finance single write
+    const journey1 = await runPrompt('会议延期两天，帮我试算', 'j1');
+    assert.equal(journey1.snapshot.status, 'succeeded');
+    const journey2 = await runPrompt('查看深圳 P5 住宿政策', 'j2', journey1.session);
+    assert.equal(journey2.snapshot.status, 'succeeded');
+    assert.ok(journey2.snapshot.blocks.some((b) => b.kind === 'policy_evidence'));
+    const journey3 = await runPrompt('要求修改酒店为每晚300元并比较 A/B', 'j3', journey2.session);
+    assert.equal(journey3.snapshot.status, 'succeeded');
+    const compareBlock = journey3.snapshot.blocks.find((b) => b.kind === 'scenario_compare');
+    assert.deepEqual(compareBlock.data.scenarios.map((s) => s.totalFen), [380_000, 350_000]);
+    const calcB = await (await fetch(`${liveOrigin}/api/runs/${journey3.snapshot.runId}/calculations/${compareBlock.data.scenarios[1].calculationId}`, { headers: { cookie } })).json();
+    assert.deepEqual(calcB.recomputedNodes, ['hotel', 'policy', 'budget']);
+
+    // Refresh recovery check: session detail returns all 3 turns
+    const refreshed = await (await fetch(`${liveOrigin}/api/sessions/${journey1.session.id}`, { headers: { cookie } })).json();
+    assert.equal(refreshed.travelHistory.length, 3);
+
+    // Mid-flight steering on a slow live call discards revision 1 and publishes revision 2
+    const steerSession = await (await fetch(`${liveOrigin}/api/sessions`, {
+      method: 'POST',
+      headers: { origin: liveOrigin, cookie, 'content-type': 'application/json', 'idempotency-key': 'sess-steer-live' },
+      body: JSON.stringify({ kind: 'travel', tripId: 'TRIP-001' }),
+    })).json();
+    const steerRef = await (await fetch(`${liveOrigin}/api/runs`, {
+      method: 'POST',
+      headers: { origin: liveOrigin, cookie, 'content-type': 'application/json', 'idempotency-key': 'run-steer-live' },
+      body: JSON.stringify({ sessionId: steerSession.id, branchId: steerSession.branchId, expectedHeadId: steerSession.headId, input: '慢工具纠偏：会议延期两天' }),
+    })).json();
+    await delay(80);
+    const steerRes = await fetch(`${liveOrigin}/api/runs/${steerRef.runId}/steering`, {
+      method: 'POST',
+      headers: { origin: liveOrigin, cookie, 'content-type': 'application/json', 'idempotency-key': 'steer-live-2' },
+      body: JSON.stringify({ expectedRevision: 1, intent: { kind: 'hotel_quote', scenario: 'B', nightFen: 31_000 } }),
+    });
+    assert.equal(steerRes.status, 200);
+    let steeredSnap;
+    for (let i = 0; i < 60; i++) {
+      const snap = await (await fetch(`${liveOrigin}${steerRef.snapshotUrl}`, { headers: { cookie } })).json();
+      if (terminalStatuses.has(snap.status)) { steeredSnap = snap; break; }
+      await delay(100);
+    }
+    assert.equal(steeredSnap.status, 'succeeded');
+    assert.equal(steeredSnap.revision, 2);
+    assert.equal(steeredSnap.blocks.find((b) => b.kind === 'scenario_compare').data.scenarios[1].totalFen, 352_000);
+
+    // HITL submit + employee confirm + finance approve -> exactly once write
+    const actionRes = await fetch(`${liveOrigin}/api/actions`, {
+      method: 'POST',
+      headers: { origin: liveOrigin, cookie, 'content-type': 'application/json', 'idempotency-key': 'act-create-1' },
+      body: JSON.stringify({
+        kind: 'trip.change',
+        runId: journey3.snapshot.runId,
+        expectedRevision: journey3.snapshot.revision,
+        calculationId: compareBlock.data.scenarios[1].calculationId,
+        reason: '客户会议延期两天且已选协议酒店',
+        forceMajeure: false,
+      }),
+    });
+    assert.equal(actionRes.status, 201);
+    const createdAction = await actionRes.json();
+    assert.equal(createdAction.status, 'pending');
+
+    // Before employee + finance approval, formal trip and budget pool remain unchanged
+    const tripBefore = await (await fetch(`${liveOrigin}/api/trips/TRIP-001`, { headers: { cookie } })).json();
+    assert.equal(tripBefore.estimatedFen, 250_000);
+    assert.equal(tripBefore.endDate, '2026-12-03');
+
+    const empConfirm = await fetch(`${liveOrigin}/api/actions/${createdAction.actionId}/resolve`, {
+      method: 'POST',
+      headers: { origin: liveOrigin, cookie, 'content-type': 'application/json', 'idempotency-key': 'act-emp-1' },
+      body: JSON.stringify({ decision: 'approve', payloadHash: createdAction.payloadHash }),
+    });
+    assert.equal(empConfirm.status, 200);
+    const empBody = await empConfirm.json();
+    assert.ok(empBody.nextActionId);
+
+    const finLogin = await fetch(`${liveOrigin}/api/auth/demo`, {
+      method: 'POST',
+      headers: { origin: liveOrigin, 'content-type': 'application/json' },
+      body: JSON.stringify({ accountId: 'test-finance' }),
+    });
+    const finCookie = finLogin.headers.get('set-cookie').split(';', 1)[0];
+    const finCases = await (await fetch(`${liveOrigin}/api/finance/cases`, { headers: { cookie: finCookie } })).json();
+    const finCase = finCases.find((c) => c.action.actionId === empBody.nextActionId);
+    assert.ok(finCase);
+
+    const [finApprove1, finApprove2] = await Promise.all([
+      fetch(`${liveOrigin}/api/actions/${finCase.action.actionId}/resolve`, {
+        method: 'POST',
+        headers: { origin: liveOrigin, cookie: finCookie, 'content-type': 'application/json', 'idempotency-key': 'fin-key-1' },
+        body: JSON.stringify({ decision: 'approve', payloadHash: finCase.action.payloadHash }),
+      }),
+      fetch(`${liveOrigin}/api/actions/${finCase.action.actionId}/resolve`, {
+        method: 'POST',
+        headers: { origin: liveOrigin, cookie: finCookie, 'content-type': 'application/json', 'idempotency-key': 'fin-key-1' },
+        body: JSON.stringify({ decision: 'approve', payloadHash: finCase.action.payloadHash }),
+      }),
+    ]);
+    assert.equal(finApprove1.status, 200);
+    assert.equal(finApprove2.status, 200);
+    const finReceipt = await finApprove1.json();
+    assert.deepEqual(await finApprove2.json(), finReceipt);
+
+    // Different idempotency key with same decision returns the same receipt (exactly-once write)
+    const finDupKey = await fetch(`${liveOrigin}/api/actions/${finCase.action.actionId}/resolve`, {
+      method: 'POST',
+      headers: { origin: liveOrigin, cookie: finCookie, 'content-type': 'application/json', 'idempotency-key': 'fin-key-2' },
+      body: JSON.stringify({ decision: 'approve', payloadHash: finCase.action.payloadHash }),
+    });
+    assert.equal(finDupKey.status, 200);
+    assert.deepEqual(await finDupKey.json(), finReceipt);
+
+    // Conflicting decision returns 409
+    const finConflict = await fetch(`${liveOrigin}/api/actions/${finCase.action.actionId}/resolve`, {
+      method: 'POST',
+      headers: { origin: liveOrigin, cookie: finCookie, 'content-type': 'application/json', 'idempotency-key': 'fin-key-3' },
+      body: JSON.stringify({ decision: 'reject', payloadHash: finCase.action.payloadHash }),
+    });
+    assert.equal(finConflict.status, 409);
+
+    const dbAfter = new DatabaseSync(liveDb, { readOnly: true });
+    try {
+      const tripRow = dbAfter.prepare('SELECT version, estimated_fen, end_date FROM demo_trips WHERE id = ? AND tenant_id = ?').get('TRIP-001', 'lanxu');
+      assert.equal(tripRow.version, 2);
+      assert.equal(tripRow.estimated_fen, 350_000);
+      assert.equal(tripRow.end_date, '2026-12-05');
+      const poolRow = dbAfter.prepare('SELECT remaining_fen FROM demo_budget_pools WHERE tenant_id = ?').get('lanxu');
+      assert.equal(poolRow.remaining_fen, 400_000);
+    } finally {
+      dbAfter.close();
     }
   } finally {
     await stopLive?.();

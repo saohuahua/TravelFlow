@@ -6,6 +6,8 @@ export const TripProposalInput = z.strictObject({
   extendDays: z.int().min(1).max(366).optional(),
   meetingDate: z.iso.date().optional(),
   keepOriginalTicket: z.boolean(),
+  hotelQuoteAFen: z.int().min(1).max(1_000_000).optional(),
+  hotelQuoteBFen: z.int().min(1).max(1_000_000).optional(),
   hotelQuotes: z.strictObject({
     A: z.int().min(1).max(1_000_000).optional(),
     B: z.int().min(1).max(1_000_000).optional(),

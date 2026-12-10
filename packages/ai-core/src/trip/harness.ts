@@ -15,7 +15,7 @@ import {
 } from '../tools/trip-tools.ts';
 import { recalculateTripChange, resolveTripChange, type CachedTripCalculation, type TripBaseline,
   type TripConstraints, type TripPolicyInput } from './calculate.ts';
-import { estimateContextTokens, type CompactTripContext } from './context.ts';
+import { buildModelHistoryMessages, estimateContextTokens, type CompactTripContext } from './context.ts';
 
 const compareTool = 'propose_trip_change';
 const skills = [
@@ -108,7 +108,7 @@ type ToolObserver = (event: {
 }) => void;
 
 const changeRequest = /延期|推迟|延后|改期|改到|改签|调整返程/;
-const liveIntentRequest = /延期|推迟|延后|改期|改到|改签|调整返程|行程|预算|酒店|机票|高铁|政策|制度|差标|限额|标准|报销|方案/;
+const liveIntentRequest = /延期|推迟|延后|改期|改到|改签|调整返程|行程|预算|酒店|机票|高铁|政策|制度|差标|限额|标准|报销|方案|报价|修改|对比|比较/;
 
 function resolveLiveModel(config: TripModelConfig): Model<'openai-completions'> {
   const provider = config.provider?.trim() || 'deepseek';
@@ -277,11 +277,10 @@ export async function runTripHarness(input: string, port: TripTools, signal: Abo
     ...(liveConfig ? ['金额、日期与制度合规均以工具返回为准，禁止自行估算金额；输出简明中文结论，不要捏造未返回的数值。'] : []),
   ].join('\n');
   const userMessage = (text: string) => ({ role: 'user' as const, content: [{ type: 'text' as const, text }], timestamp: Date.now() });
-  const history = context?.recent.length ? [userMessage(
-    `历史对话（省略 ${context.earlierMessages} 条消息，只供参考）：${JSON.stringify(context.recent)}`)] : [];
+  const history = buildModelHistoryMessages(context, activeModel);
   const tokenEstimates = {
     skill: estimateContextTokens(skillPrompt),
-    historyAfter: estimateContextTokens(history[0]?.content[0]?.text ?? ''),
+    historyAfter: context?.recent.length ? estimateContextTokens(JSON.stringify(context.recent)) : 0,
     evidence: context?.facts.evidenceIds.length ? estimateContextTokens(JSON.stringify(context.facts.evidenceIds)) : 0,
     tools: agentTools.length
       ? estimateContextTokens(JSON.stringify(agentTools.map(({ name, description, parameters }) => ({ name, description, parameters }))))

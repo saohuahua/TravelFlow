@@ -144,11 +144,12 @@ export const RunSnapshotSchema = z.strictObject({
 
 export const LoginSchema = z.strictObject({ accountId: id });
 export const PreferenceSchema = z.strictObject({ compact: z.boolean() });
+export const ShowcaseActionSchema = z.strictObject({ action: z.enum(['load', 'reset']) });
 export const SessionCreateSchema = z.strictObject({ kind: z.enum(['travel', 'policy']), tripId: id.optional() });
 export const BranchCreateSchema = z.strictObject({ sourceBranchId: id, forkNodeId: id, expectedHeadId: id.nullable() });
 export type BranchCreate = z.infer<typeof BranchCreateSchema>;
 export const RunStartSchema = z.strictObject({ sessionId: id, branchId: id, expectedHeadId: id.nullable(), input: z.string().trim().min(1).max(2000),
-  kind: z.enum(['travel', 'policy']).optional() });
+  kind: z.enum(['travel', 'policy']).optional(), retryOfRunId: id.optional() });
 
 export interface Identity {
   tenantId: string;

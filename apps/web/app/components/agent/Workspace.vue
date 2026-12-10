@@ -184,7 +184,7 @@ const draftsKey = computed(() => `travelflow:draft:${identity.value?.tenantId}:$
 let selection = 0;
 let selectionLookup: AbortController | undefined;
 let attempt: { draft: string; view: string; sessionKey: string; runKey: string;
-  body?: { sessionId: string; branchId: string; expectedHeadId: string | null; input: string; kind?: 'policy' } } | undefined;
+  body?: { sessionId: string; branchId: string; expectedHeadId: string | null; input: string; kind?: 'policy'; retryOfRunId?: string } } | undefined;
 
 function loadDraft(key: string) {
   try { draft.value = window.sessionStorage.getItem(key) ?? ''; } catch { draft.value = ''; }
@@ -266,14 +266,14 @@ function choose(item: SessionSummary) {
   } });
 }
 
-async function send() {
-  const value = draft.value.trim();
+async function send(overrideText?: string, retryOfRunId?: string) {
+  const value = (typeof overrideText === 'string' ? overrideText : draft.value).trim();
   if (!value || blocked.value || sending.value) return;
   const view = viewKey.value;
   const epoch = selection;
   const id = sessionId.value;
   const linkedTrip = policy ? undefined : tripId.value;
-  const submission = attempt?.draft === value && attempt.view === view ? attempt : {
+  const submission = attempt?.draft === value && attempt.view === view && !retryOfRunId ? attempt : {
     draft: value, view, sessionKey: crypto.randomUUID(), runKey: crypto.randomUUID(),
   };
   attempt = submission;
@@ -289,13 +289,13 @@ async function send() {
         });
       if (selection !== epoch) return;
       submission.body = { sessionId: target.id, branchId: target.branchId, expectedHeadId: target.headId, input: value,
-        ...(policy ? { kind: 'policy' } : {}) };
+        ...(policy ? { kind: 'policy' } : {}), ...(retryOfRunId ? { retryOfRunId } : {}) };
     }
     const ref = await $fetch<RunReference>('/api/runs', {
       method: 'POST', body: submission.body, headers: { 'Idempotency-Key': submission.runKey },
     });
     if (selection !== epoch) return;
-    if (draft.value.trim() === value) draft.value = '';
+    if (!overrideText && draft.value.trim() === value) draft.value = '';
     attempt = undefined;
     await navigateTo({ path, query: { session: submission.body.sessionId, branch: submission.body.branchId, run: ref.runId } });
     void reloadSessions();
@@ -315,6 +315,13 @@ async function send() {
       }
     }
   } finally { sending.value = false; }
+}
+
+function resendLastPrompt() {
+  const current = snapshot.value;
+  if (!current || (current.status !== 'failed' && current.status !== 'interrupted')) return;
+  const lastUser = [...current.messages].reverse().find((m) => m.role === 'user')?.text;
+  if (lastUser) void send(lastUser, current.runId);
 }
 
 function scrollToBottom() {
@@ -478,9 +485,10 @@ function useSuggestion() {
               :can-resolve="turn.runId === snapshot.runId && snapshot.status === 'waiting_approval'" @updated="retry" />
           </template>
           <p v-if="unsupported" class="text-sm text-muted-foreground" role="status">当前无法显示部分卡片。</p>
-          <p v-if="snapshot.status === 'interrupted' || snapshot.status === 'failed'" class="text-sm text-[var(--risk)]" role="status">
-            {{ snapshot.status === 'interrupted' ? '服务重启使本次运行中断。' : runErrorMessage(snapshot.errorCode) }} 已保留会话，可以重新发送。
-          </p>
+          <div v-if="snapshot.status === 'interrupted' || snapshot.status === 'failed'" class="flex flex-wrap items-center gap-2 text-sm text-[var(--risk)]" role="status">
+            <span>{{ snapshot.status === 'interrupted' ? '服务重启使本次运行中断。' : runErrorMessage(snapshot.errorCode) }} 已保留会话，可以重新发送。</span>
+            <UiButton variant="outline" :disabled="sending || blocked" @click="resendLastPrompt">重新发送</UiButton>
+          </div>
           <p v-if="snapshot.status === 'cancelled'" class="text-sm text-muted-foreground" role="status">本轮试算已取消。</p>
         </div>
       </div>
@@ -499,7 +507,7 @@ function useSuggestion() {
         <p v-if="submitError" class="mb-2 text-sm text-[var(--risk)]" role="alert">{{ submitError }}</p>
         <TripSteering v-if="canSteer" :pending="steering" @adjust="adjustTrial" />
         <AgentPromptInput ref="composer" v-model="draft" :blocked="blocked" :pending="sending"
-          :label="policy ? '制度问题' : undefined" :placeholder="policy ? '输入要查询的差旅制度…' : undefined" @send="send" />
+          :label="policy ? '制度问题' : undefined" :placeholder="policy ? '输入要查询的差旅制度…' : undefined" @send="send()" />
       </footer>
     </section>
 

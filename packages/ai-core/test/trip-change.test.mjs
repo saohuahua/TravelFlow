@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { calculateTripChange, invalidateTripResults, recalculateTripChange, resolveTripChange } from '../src/trip/calculate.ts';
 import { runTripHarness, validateTripModelConfig } from '../src/trip/harness.ts';
-import { compactTripContext } from '../src/trip/context.ts';
+import { buildModelHistoryMessages, compactTripContext } from '../src/trip/context.ts';
 
 const baseline = {
   tripId: 'TRIP-001', version: 1, startDate: '2026-12-01', endDate: '2026-12-03', meetingDate: '2026-12-02',
@@ -272,4 +272,62 @@ test('Live text adapter distinguishes 401 auth failure, premature stream abort, 
     },
   });
   assert.deepEqual(incompleteAfterTool.outcome, { kind: 'unavailable', errorCode: 'MODEL_STREAM_ABORTED' });
+
+  // 5. Token budget compaction preserves facts and buildModelHistoryMessages creates alternating turns
+  const budgeted = compactTripContext(
+    [
+      { role: 'user', text: '第一轮：我要去深圳出差三天' },
+      { role: 'assistant', text: '好的，已记录您的行程安排。' },
+      { role: 'user', text: '第二轮：会议延期两天' },
+      { role: 'assistant', text: '已试算 A=¥3,800，B=¥3,460。' },
+    ],
+    {
+      evidenceIds: ['ev-1'],
+      constraints: { extendDays: 2, keepOriginalTicket: false },
+      confirmations: [],
+      policySnapshotId: 'snap-v3',
+      toolHistory: [{ toolCallId: 'tc-1', name: 'propose_trip_change', status: 'succeeded', revision: 1 }],
+    },
+    { maxMessages: 6, maxHistoryTokens: 45 },
+  );
+  assert.ok(budgeted.recent.length < 4 && budgeted.recent.length >= 1);
+  assert.equal(budgeted.facts.policySnapshotId, 'snap-v3');
+  assert.equal(budgeted.facts.toolHistory?.length, 1);
+  const builtHistory = buildModelHistoryMessages(budgeted, { api: 'openai-completions', provider: 'deepseek', id: 'deepseek-flash' });
+  assert.ok(builtHistory.length >= 2);
+  assert.equal(builtHistory[0].role, 'user');
+
+  // 6. Multi-turn hotel quote update inherits extendDays from prior and recomputes 3/6 nodes
+  const priorTrial = recovered.outcome;
+  assert.equal(priorTrial.kind, 'trial');
+  let hotelTurn = 0;
+  const hotelEdited = await runTripHarness('把 B 方案酒店改成 300 元/晚', {
+    readTrip: () => baseline,
+    hotelPolicy: () => policy,
+  }, AbortSignal.timeout(3_000), () => {}, {
+    prior: { baseline, constraints: priorTrial.constraints, scenarios: priorTrial.scenarios },
+    context: budgeted,
+    modelConfig: {
+      mode: 'live',
+      apiKey: 'secret-key-xyz',
+      fetch: async () => {
+        hotelTurn++;
+        if (hotelTurn === 1) {
+          return sseResponse([
+            { id: 'h1', model: 'deepseek-flash', choices: [{ index: 0, delta: { role: 'assistant', tool_calls: [{ index: 0, id: 'tc_h1', type: 'function', function: { name: 'propose_trip_change', arguments: '{"keepOriginalTicket":false,"hotelQuoteBFen":30000}' } }] }, finish_reason: null }] },
+            { id: 'h1', model: 'deepseek-flash', choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }], usage: { prompt_tokens: 80, completion_tokens: 15, total_tokens: 95 } },
+            '[DONE]',
+          ]);
+        }
+        return sseResponse([
+          { id: 'h2', model: 'deepseek-flash', choices: [{ index: 0, delta: { role: 'assistant', content: '已将 B 方案调整为 ¥300/晚，合计 ¥3,500。' }, finish_reason: null }] },
+          { id: 'h2', model: 'deepseek-flash', choices: [{ index: 0, delta: {}, finish_reason: 'stop' }], usage: { prompt_tokens: 100, completion_tokens: 15, total_tokens: 115 } },
+          '[DONE]',
+        ]);
+      },
+    },
+  });
+  assert.equal(hotelEdited.outcome.kind, 'trial');
+  assert.equal(hotelEdited.outcome.scenarios[1].result.nodes.budget.totalFen, 350_000);
+  assert.deepEqual(hotelEdited.outcome.scenarios[1].recomputed, ['hotel', 'policy', 'budget']);
 });

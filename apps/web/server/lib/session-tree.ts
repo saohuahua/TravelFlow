@@ -29,7 +29,9 @@ export function forkSession(db: DatabaseSync, identity: Identity, sessionId: str
   const state: RunSnapshot = {
     runId, sessionId: source.id, branchId, revision: 1, mode: origin.mode, status: 'succeeded', lastSeq: 0,
     messages: origin.messages.map((message, index) => index === origin.messages.length - 1 ? { ...message, id: headId } : message),
-    ...(origin.policySnapshotId ? { policySnapshotId: origin.policySnapshotId } : {}), blocks: [], approvals: [],
+    ...(origin.policySnapshotId ? { policySnapshotId: origin.policySnapshotId } : {}),
+    ...(origin.toolCalls?.length ? { toolCalls: origin.toolCalls } : {}),
+    blocks: [], approvals: [],
   };
   db.prepare('INSERT INTO demo_runs VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
     .run(runId, rowId, branchId, state.status, state.revision, state.lastSeq, JSON.stringify(state), at, at);

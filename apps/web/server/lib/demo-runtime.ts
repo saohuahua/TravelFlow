@@ -136,9 +136,12 @@ function scheduleRun(db: DatabaseSync, identity: Identity, runId: string, failur
 export function queueTripRun(db: DatabaseSync, identity: Identity, runId: string, revision = 1, modelConfig?: TripModelConfig) {
   const previousReady = readyTrials.get(runId);
   const previousTrial = previousReady?.revision === revision - 1 ? previousReady.trial : undefined;
+  if (revision > 1) {
+    activeRuns.get(`${runId}:${revision - 1}`)?.abort();
+    notifications.emit(runId);
+  }
   const resolvedModelConfig: TripModelConfig = modelConfig ?? { mode: 'live' };
   const isLive = resolvedModelConfig.mode === 'live';
-  if (revision > 1) notifications.emit(runId);
   scheduleRun(db, identity, runId, 'TRIP_RUN_FAILED', async (signal) => {
     signal.throwIfAborted();
     if (isLive) {
@@ -153,14 +156,32 @@ export function queueTripRun(db: DatabaseSync, identity: Identity, runId: string
     const recent = branchHistory(db, identity, session.rowId, 32).reverse();
     const facts = lastBranchTrial(db, snapshot);
     const history = recent.flatMap(({ messages }) => messages);
+    const toolHistory = recent.flatMap((entry) => (entry.toolCalls ?? []).map((call) => ({
+      toolCallId: call.toolCallId,
+      name: call.name,
+      status: call.status,
+      revision: call.revision,
+      ...(call.errorCode ? { errorCode: call.errorCode } : {}),
+    }))).slice(-12);
+    const trip = session.tripId ? tripDetail(db, identity, session.tripId) : listTrips(db, identity)[0];
+    const activeScenarios = facts?.prior?.scenarios.flatMap((entry) => entry ? [{
+      label: entry.result.nodes.hotel.lodging === 'standard' ? 'A · 原酒店' : 'B · 协议酒店',
+      totalFen: entry.result.nodes.budget.totalFen,
+      excessFen: entry.result.nodes.budget.excessFen,
+      returnDate: entry.result.nodes.schedule.returnDate,
+    }] : []);
     const context = compactTripContext(history, {
       evidenceIds: facts?.evidenceIds ?? [],
       constraints: constraints ?? facts?.prior?.constraints,
       policySnapshotId: snapshot.policySnapshotId,
       calculatedPolicySnapshotId: facts?.policySnapshotId,
       confirmations: branchConfirmations(db, identity, session.rowId),
-    });
-    const trip = session.tripId ? tripDetail(db, identity, session.tripId) : listTrips(db, identity)[0];
+      ...(trip ? { tripId: trip.id } : {}),
+      ...(facts?.baseline.version ? { tripVersion: facts.baseline.version } : {}),
+      ...(toolHistory.length ? { toolHistory } : {}),
+      ...(activeScenarios?.length ? { activeScenarios } : {}),
+    }, { maxMessages: 6, maxHistoryTokens: 900 });
+    const latestUserText = [...snapshot.messages].reverse().find((m) => m.role === 'user')?.text ?? snapshot.messages[0]?.text ?? '';
     const progress = (status: 'running' | 'succeeded'): EventBody => ({ type: 'ui.block.upsert', payload: { block: {
       id: 'trip-progress', kind: 'execution_progress', schemaVersion: 1, revision,
       data: { steps: [{ id: 'read-trip', label: '核对差旅信息', status }] },
@@ -169,10 +190,11 @@ export function queueTripRun(db: DatabaseSync, identity: Identity, runId: string
     notifications.emit(runId);
 
     let baseline: TripFixture | null = null;
-    const result = await runTripHarness(snapshot.messages[0]?.text ?? '', {
-      readTrip: () => {
+    const result = await runTripHarness(latestUserText, {
+      readTrip: (_toolSignal, requestedTripId) => {
         const active = readRun(db, identity, runId).snapshot;
         if (!trip || active.revision !== revision || active.status !== 'running') return null;
+        if (requestedTripId && requestedTripId !== trip.id) return null;
         baseline = readTripFixture(db, identity, trip.id);
         return baseline;
       },
@@ -216,7 +238,7 @@ export function queueTripRun(db: DatabaseSync, identity: Identity, runId: string
       }
     }, {
       constraints,
-      prior: previousTrial ?? checkpoint?.prior,
+      prior: previousTrial ?? checkpoint?.prior ?? facts?.prior,
       context,
       modelConfig: resolvedModelConfig,
       toolContext: {

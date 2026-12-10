@@ -155,21 +155,7 @@ export function createTripToolRegistry(
       },
     },
     prepareArguments(raw) {
-      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return raw;
-      const cleaned = stripNullOptionalKeys(raw, ['extendDays', 'meetingDate', 'hotelQuoteAFen', 'hotelQuoteBFen', 'hotelQuotes']) as Record<string, unknown>;
-      const qA = cleaned.hotelQuoteAFen;
-      const qB = cleaned.hotelQuoteBFen;
-      delete cleaned.hotelQuoteAFen;
-      delete cleaned.hotelQuoteBFen;
-      if (typeof qA === 'number' || typeof qB === 'number') {
-        const existing = cleaned.hotelQuotes && typeof cleaned.hotelQuotes === 'object' ? (cleaned.hotelQuotes as Record<string, unknown>) : {};
-        cleaned.hotelQuotes = {
-          ...existing,
-          ...(typeof qA === 'number' ? { A: qA } : {}),
-          ...(typeof qB === 'number' ? { B: qB } : {}),
-        };
-      }
-      return cleaned;
+      return stripNullOptionalKeys(raw, ['extendDays', 'meetingDate', 'hotelQuoteAFen', 'hotelQuoteBFen', 'hotelQuotes']);
     },
     input: TripProposalInput,
     output: TripProposeOutputSchema,
@@ -183,14 +169,30 @@ export function createTripToolRegistry(
         await options.onOutcome?.({ kind: 'no_trip' });
         return { status: 'no_trip', message: '无可试算行程。' };
       }
+      const priorConstraints = options.prior?.constraints;
+      const hasExplicitDate = parsedInput.extendDays !== undefined || parsedInput.meetingDate !== undefined;
+      const inheritedExtendDays = hasExplicitDate ? parsedInput.extendDays : priorConstraints?.extendDays;
+      const inheritedMeetingDate = hasExplicitDate ? parsedInput.meetingDate : priorConstraints?.meetingDate;
+      const mergedQuotes = {
+        ...priorConstraints?.hotelQuotes,
+        ...parsedInput.hotelQuotes,
+        ...(parsedInput.hotelQuoteAFen !== undefined ? { A: parsedInput.hotelQuoteAFen } : {}),
+        ...(parsedInput.hotelQuoteBFen !== undefined ? { B: parsedInput.hotelQuoteBFen } : {}),
+        ...options.constraints?.hotelQuotes,
+      };
+      const hasQuotes = mergedQuotes.A !== undefined || mergedQuotes.B !== undefined;
+
       const constraints: TripConstraints = {
-        ...parsedInput,
-        ...(options.constraints?.extendDays !== undefined ? { extendDays: options.constraints.extendDays, meetingDate: undefined } : {}),
-        ...(options.constraints?.meetingDate !== undefined ? { meetingDate: options.constraints.meetingDate, extendDays: undefined } : {}),
-        ...(options.constraints?.keepOriginalTicket !== undefined ? { keepOriginalTicket: options.constraints.keepOriginalTicket } : {}),
-        ...(options.constraints?.hotelQuotes || parsedInput.hotelQuotes
-          ? { hotelQuotes: { ...parsedInput.hotelQuotes, ...options.constraints?.hotelQuotes } }
-          : {}),
+        keepOriginalTicket: options.constraints?.keepOriginalTicket ?? parsedInput.keepOriginalTicket,
+        ...(options.constraints?.extendDays !== undefined
+          ? { extendDays: options.constraints.extendDays }
+          : options.constraints?.meetingDate !== undefined
+            ? { meetingDate: options.constraints.meetingDate }
+            : {
+              ...(inheritedExtendDays !== undefined ? { extendDays: inheritedExtendDays } : {}),
+              ...(inheritedMeetingDate !== undefined ? { meetingDate: inheritedMeetingDate } : {}),
+            }),
+        ...(hasQuotes ? { hotelQuotes: mergedQuotes } : {}),
       };
       const prior = options.prior;
       const previousSchedule = prior?.scenarios[0]?.result.nodes.schedule;
