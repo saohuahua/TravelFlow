@@ -27,9 +27,17 @@ export function tripDetail(db: DatabaseSync, scope: Scope, id: string) {
 }
 
 export function listSessions(db: DatabaseSync, scope: Scope, kind: SessionSummary['kind']) {
-  return db.prepare(`SELECT ${sessionColumns} FROM demo_sessions s
+  return db.prepare(`SELECT ${sessionColumns}, r.status AS latestStatus, s.updated_at AS updatedAt
+    FROM demo_sessions s LEFT JOIN demo_runs r ON r.id = s.latest_run_id
     WHERE s.tenant_id = ? AND s.actor_id = ? AND s.kind = ? ORDER BY s.updated_at DESC, s.id DESC`)
     .all(...owner(scope), kind) as unknown as SessionSummary[];
+}
+
+export function listAllSessions(db: DatabaseSync, scope: Scope, limit = 6) {
+  return db.prepare(`SELECT ${sessionColumns}, r.status AS latestStatus, s.updated_at AS updatedAt
+    FROM demo_sessions s LEFT JOIN demo_runs r ON r.id = s.latest_run_id
+    WHERE s.tenant_id = ? AND s.actor_id = ? ORDER BY s.updated_at DESC, s.id DESC LIMIT ?`)
+    .all(...owner(scope), limit) as unknown as SessionSummary[];
 }
 
 export function readSession(db: DatabaseSync, scope: Scope, id: string) {
@@ -41,15 +49,21 @@ export function readSession(db: DatabaseSync, scope: Scope, id: string) {
 
 export function readSessionDetail(db: DatabaseSync, scope: Scope, id: string): SessionDetail {
   const session = readSession(db, scope, id);
-  if (session.kind !== 'policy') return session;
   const recent = db.prepare(`SELECT r.snapshot_json FROM demo_runs r JOIN demo_sessions s ON s.id = r.session_id
-    AND s.branch_id = r.branch_id WHERE s.tenant_id = ? AND s.actor_id = ? AND s.kind = 'policy' AND s.id = ?
-    AND r.status <> 'running' ORDER BY r.rowid DESC LIMIT 12`).all(...owner(scope), id);
-  const policyHistory = recent.toReversed().map((row) => {
-    const { runId, messages, blocks } = RunSnapshotSchema.parse(JSON.parse(String(row.snapshot_json)));
-    return { runId, messages, blocks };
+    AND s.branch_id = r.branch_id WHERE s.tenant_id = ? AND s.actor_id = ? AND s.kind = ? AND s.id = ?
+    AND r.status <> 'running' ORDER BY r.rowid DESC LIMIT 12`).all(...owner(scope), session.kind, id);
+  if (session.kind === 'policy') {
+    const policyHistory = recent.toReversed().map((row) => {
+      const { runId, messages, blocks } = RunSnapshotSchema.parse(JSON.parse(String(row.snapshot_json)));
+      return { runId, messages, blocks };
+    });
+    return { ...session, policyHistory };
+  }
+  const travelHistory = recent.toReversed().map((row) => {
+    const { runId, messages, blocks, status, mode, revision, errorCode } = RunSnapshotSchema.parse(JSON.parse(String(row.snapshot_json)));
+    return { runId, messages, blocks, status, mode, revision, ...(errorCode ? { errorCode } : {}) };
   });
-  return { ...session, policyHistory };
+  return { ...session, travelHistory };
 }
 
 export function writeOnce<T>(db: DatabaseSync, scope: Scope, command: string, key: string, body: unknown, run: () => T) {
@@ -143,10 +157,12 @@ export function insertRun(db: DatabaseSync, scope: Scope, input: {
   return { runId, snapshotUrl: `/api/runs/${runId}/snapshot`, eventsUrl: `/api/runs/${runId}/events` };
 }
 
-export function advanceRun(db: DatabaseSync, scope: Scope, runId: string, bodies: EventBody[]) {
+export function advanceRun(db: DatabaseSync, scope: Scope, runId: string, bodies: EventBody[],
+  options: { expectedRevision?: number; save?: () => void } = {}) {
   return transaction(db, () => {
     const { snapshot } = readRun(db, scope, runId);
-    if (snapshot.status !== 'running') return false;
+    if (snapshot.status !== 'running' || (options.expectedRevision !== undefined && snapshot.revision !== options.expectedRevision)) return false;
+    options.save?.();
     const next = append(db, snapshot, bodies);
     const lastMessage = next.messages.at(-1);
     if (next.status === 'succeeded' && lastMessage?.complete && lastMessage.role === 'assistant') {

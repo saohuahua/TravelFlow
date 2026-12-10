@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { Circle, CircleCheck, CircleX, LoaderCircle } from 'lucide-vue-next';
+import { AlertTriangle, Circle, CircleCheck, CircleX, LoaderCircle } from 'lucide-vue-next';
 import type { AgentUIBlock } from '@travelflow/shared/protocol';
 
-defineProps<{ block: AgentUIBlock }>();
+defineProps<{ block: AgentUIBlock; runId: string }>();
 const labels = { pending: '待处理', running: '进行中', succeeded: '已完成', failed: '失败', skipped: '已跳过' };
+const approvalStates = { pending: '待确认', applied: '已生效', rejected: '已拒绝', stale: '已过期', expired: '已超时' };
 </script>
 
 <template>
@@ -13,10 +14,44 @@ const labels = { pending: '待处理', running: '进行中', succeeded: '已完�
       <CircleCheck v-else-if="step.status === 'succeeded'" class="size-4 text-[var(--success)]" aria-hidden="true" />
       <CircleX v-else-if="step.status === 'failed'" class="size-4 text-[var(--risk)]" aria-hidden="true" />
       <Circle v-else class="size-4" aria-hidden="true" />
-      <span>{{ step.label }}</span><span class="ml-auto text-xs text-muted-foreground">{{ labels[step.status] }}</span>
+      <span>{{ step.label }}</span>
+      <span class="ml-auto flex items-center gap-2 text-xs text-muted-foreground tabular-nums">
+        <span v-if="step.elapsedMs !== undefined">{{ step.elapsedMs }}ms</span>
+        <span>{{ labels[step.status] }}</span>
+      </span>
     </div>
   </UiCard>
+  <TripImpact v-else-if="block.kind === 'trip_change_impact'" :impact="block.data" :run-id="runId" />
+  <TripScenarios v-else-if="block.kind === 'scenario_compare'" :scenarios="block.data.scenarios" :run-id="runId" />
   <PolicyEvidence v-else-if="block.kind === 'policy_evidence'" :sources="block.data.refs" :level="block.data.level" />
-  <p v-else-if="block.kind === 'missing_information'" class="text-sm text-muted-foreground">{{ block.data.message }}</p>
+  <UiCard v-else-if="block.kind === 'approval_action'" as="section" aria-label="确认动作" class="grid gap-2 px-4 py-3 text-sm">
+    <div class="flex items-center justify-between gap-2">
+      <span class="font-semibold">待审批变更</span>
+      <span class="rounded bg-muted px-2 py-0.5 text-xs font-medium text-muted-foreground">{{ approvalStates[block.data.status] }}</span>
+    </div>
+    <p class="text-muted-foreground">{{ block.data.summary }}</p>
+  </UiCard>
+  <UiCard v-else-if="block.kind === 'receipt_timeline'" as="section" aria-label="凭证时间线" class="grid gap-2 px-4 py-3 text-sm">
+    <h3 class="font-semibold">凭证时间线</h3>
+    <ul class="divide-y divide-border">
+      <li v-for="event in block.data.events" :key="event.id" class="py-2">
+        <div class="flex items-center justify-between gap-2">
+          <span class="font-medium">{{ event.label }}</span>
+          <span class="text-xs text-muted-foreground tabular-nums">{{ event.at }}</span>
+        </div>
+        <p v-if="event.missing.length" class="mt-0.5 text-xs text-[var(--risk)]">缺件：{{ event.missing.join('、') }}</p>
+      </li>
+    </ul>
+  </UiCard>
+  <UiCard v-else-if="block.kind === 'error_recovery'" as="section" aria-label="恢复提示" class="flex items-start gap-2.5 border-[var(--risk)]/30 bg-[#fef2f2] px-4 py-3 text-sm text-[var(--risk)]">
+    <AlertTriangle class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+    <div>
+      <p class="font-medium">{{ block.data.message }}</p>
+      <p class="mt-0.5 text-xs opacity-80">错误码：{{ block.data.code }}</p>
+    </div>
+  </UiCard>
+  <p v-else-if="block.kind === 'missing_information'" class="rounded-xl border border-border bg-muted/40 px-4 py-3 text-sm text-muted-foreground">
+    {{ block.data.message }}
+  </p>
   <p v-else class="rounded-xl bg-muted p-3 text-sm text-muted-foreground">当前无法显示这张卡片。</p>
 </template>

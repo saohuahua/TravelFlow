@@ -20,7 +20,9 @@ test('employee signs in, sees seeded trip, uses both entrances and opens profile
   await expect(page).toHaveURL(/\/ask$/);
   await page.getByRole('link', { name: '我的', exact: true }).click();
   await expect(page.getByRole('heading', { name: '个人中心' })).toBeVisible();
-  await expect(page.getByText('企业解决方案部')).toBeVisible();
+  await expect(page.getByText('企业解决方案部', { exact: true })).toBeVisible();
+  await expect(page.getByRole('region', { name: '我的差标' }).getByText('¥500/晚')).toBeVisible();
+  await expect(page.getByRole('region', { name: '我的差标' }).getByText('¥420/晚')).toBeVisible();
   if (testInfo.project.name === 'desktop') {
     expect((await page.getByRole('complementary', { name: '工作台侧栏' }).boundingBox()).width).toBe(224);
     const compact = page.getByRole('switch', { name: '紧凑显示' });

@@ -1,22 +1,204 @@
 <script setup lang="ts">
-import { ArrowLeft, Sparkles } from 'lucide-vue-next';
-import type { DemoTrip } from '@travelflow/shared/protocol';
+import { ArrowLeft, ArrowUpRight, CalendarDays, FileCheck2, MapPin, Sparkles } from 'lucide-vue-next';
+import type { TripOverview } from '@travelflow/shared/trip';
+import { money, moneyChange, policyStatusLabel, tripDates, tripDaysCount } from '~/lib/ui';
 
 definePageMeta({ middleware: 'employee' });
 useHead({ title: '行程详情' });
 const route = useRoute();
 const request = useRequestFetch();
-const { data, error } = await useAsyncData(() => `trip-${route.params.tripId}`, () => request<DemoTrip>(`/api/trips/${encodeURIComponent(String(route.params.tripId))}`));
+const tripId = computed(() => encodeURIComponent(String(route.params.tripId)));
+const { data, error, refresh } = await useAsyncData(
+  () => `trip-overview-${route.params.tripId}`,
+  () => request<TripOverview>(`/api/trips/${tripId.value}/overview`),
+);
+const trip = computed(() => data.value?.trip);
+const terms = computed(() => data.value?.terms);
+const days = computed(() => trip.value ? tripDaysCount(trip.value.startDate, trip.value.endDate) : 0);
+const breakdown = computed(() => terms.value ? {
+  transportFen: terms.value.transportFen,
+  hotelFen: terms.value.hotelFen,
+  incidentalsFen: terms.value.incidentalsFen,
+} : null);
+const tierLabel = computed(() => terms.value?.cityTier === 1 ? '一线城市' : terms.value?.cityTier === 2 ? '二线城市' : '适用城市');
 </script>
 
 <template>
   <div class="page-width">
     <UiButton as-child variant="ghost" class="mb-2 -ml-4"><NuxtLink to="/trips"><ArrowLeft aria-hidden="true" />我的差旅</NuxtLink></UiButton>
-    <h1 class="mb-5 text-[1.75rem] font-bold tracking-tight">行程详情</h1>
-    <p v-if="error" role="alert" class="text-sm">行程不存在或当前账号无法查看。</p>
-    <div v-else-if="data" class="grid max-w-[42rem] gap-4">
-      <TripSummary :trip="data" />
-      <UiButton as-child class="justify-self-start"><NuxtLink :to="{ path: '/agent', query: { trip: data.id } }"><Sparkles aria-hidden="true" />用差旅助手处理</NuxtLink></UiButton>
+    <div class="mb-5 flex flex-wrap items-center justify-between gap-3">
+      <div>
+        <h1 class="text-[1.75rem] font-bold tracking-tight">行程详情</h1>
+        <p v-if="trip" class="mt-1 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+          <span class="font-mono">{{ trip.id }}</span>
+          <span>·</span>
+          <span>数据版本 v{{ trip.version }}</span>
+          <span>·</span>
+          <span>{{ trip.fromCity }} → {{ trip.toCity }}（{{ tierLabel }}）</span>
+        </p>
+      </div>
+      <UiButton v-if="trip" as-child>
+        <NuxtLink :to="{ path: '/agent', query: { trip: trip.id } }"><Sparkles aria-hidden="true" />用差旅助手处理</NuxtLink>
+      </UiButton>
+    </div>
+
+    <div v-if="error" role="alert" class="flex items-center gap-3 text-sm">
+      行程不存在或当前账号无法查看。
+      <UiButton variant="outline" @click="refresh()">重试</UiButton>
+    </div>
+
+    <div v-else-if="data && trip" class="grid items-start gap-5 lg:grid-cols-[minmax(0,1.65fr)_minmax(0,1fr)] lg:gap-6">
+      <div class="grid gap-5">
+        <TripSummary :trip="trip" :breakdown="breakdown" />
+
+        <UiCard v-if="terms" as="section" aria-labelledby="schedule-heading" class="overflow-hidden">
+          <div class="border-b border-border bg-muted/40 px-5 py-3">
+            <h2 id="schedule-heading" class="text-sm font-semibold">行程日程节点</h2>
+          </div>
+          <ol class="grid divide-y divide-border sm:grid-cols-3 sm:divide-x sm:divide-y-0">
+            <li class="px-5 py-4">
+              <p class="text-xs text-muted-foreground">出发日</p>
+              <p class="mt-1 flex items-center gap-1.5 text-sm font-semibold tabular-nums">
+                <MapPin class="size-3.5 text-muted-foreground" aria-hidden="true" />{{ trip.startDate }}
+              </p>
+              <p class="mt-0.5 text-xs text-muted-foreground">{{ trip.fromCity }} → {{ trip.toCity }}</p>
+            </li>
+            <li class="px-5 py-4">
+              <p class="text-xs text-muted-foreground">关键会议日</p>
+              <p class="mt-1 flex items-center gap-1.5 text-sm font-semibold tabular-nums">
+                <CalendarDays class="size-3.5 text-primary" aria-hidden="true" />{{ terms.meetingDate }}
+              </p>
+              <p class="mt-0.5 text-xs text-muted-foreground">共 {{ days }} 天 {{ Math.max(days - 1, 0) }} 晚</p>
+            </li>
+            <li class="px-5 py-4">
+              <p class="text-xs text-muted-foreground">原定返程</p>
+              <p class="mt-1 text-sm font-semibold tabular-nums">{{ terms.returnDate }}</p>
+              <p class="mt-0.5 text-xs text-muted-foreground">{{ tripDates(trip.startDate, trip.endDate) }}</p>
+            </li>
+          </ol>
+        </UiCard>
+
+        <UiCard v-if="terms" as="section" aria-labelledby="ledger-heading" class="overflow-hidden">
+          <div class="flex items-center justify-between border-b border-border bg-muted/40 px-5 py-3">
+            <h2 id="ledger-heading" class="text-sm font-semibold">费用基准与预算池明细</h2>
+            <span class="text-xs text-muted-foreground tabular-nums">项目月度可用 {{ money(terms.projectAvailableFen) }}</span>
+          </div>
+          <div class="overflow-x-auto">
+            <table class="w-full text-left text-sm">
+              <thead class="border-b border-border text-xs text-muted-foreground">
+                <tr>
+                  <th class="px-5 py-2.5 font-medium" scope="col">费用类目</th>
+                  <th class="px-5 py-2.5 font-medium" scope="col">变更参考口径</th>
+                  <th class="px-5 py-2.5 text-right font-medium" scope="col">当前基准</th>
+                </tr>
+              </thead>
+              <tbody class="divide-y divide-border tabular-nums">
+                <tr>
+                  <th class="px-5 py-3 font-medium" scope="row">往返交通</th>
+                  <td class="px-5 py-3 text-xs text-muted-foreground">改签参考费 {{ money(terms.changeFeeFen) }}/次</td>
+                  <td class="px-5 py-3 text-right font-medium">{{ money(terms.transportFen) }}</td>
+                </tr>
+                <tr>
+                  <th class="px-5 py-3 font-medium" scope="row">酒店住宿</th>
+                  <td class="px-5 py-3 text-xs text-muted-foreground">原酒店 {{ money(terms.standardNightFen) }}/晚 · 协议 {{ money(terms.agreementNightFen) }}/晚</td>
+                  <td class="px-5 py-3 text-right font-medium">{{ money(terms.hotelFen) }}</td>
+                </tr>
+                <tr>
+                  <th class="px-5 py-3 font-medium" scope="row">市内与杂费</th>
+                  <td class="px-5 py-3 text-xs text-muted-foreground">延期按 {{ money(terms.extraIncidentalsDayFen) }}/日估算</td>
+                  <td class="px-5 py-3 text-right font-medium">{{ money(terms.incidentalsFen) }}</td>
+                </tr>
+                <tr class="bg-muted/30">
+                  <th class="px-5 py-3 font-semibold" scope="row">合计 / 批准预算</th>
+                  <td class="px-5 py-3 text-xs text-muted-foreground">正式行程保持原值，变更审批通过后更新</td>
+                  <td class="px-5 py-3 text-right font-semibold">{{ money(trip.estimatedFen) }} / {{ money(trip.budgetFen) }}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </UiCard>
+
+        <UiCard as="section" aria-labelledby="calc-history-heading" class="overflow-hidden">
+          <div class="flex items-center justify-between border-b border-border bg-muted/40 px-5 py-3">
+            <h2 id="calc-history-heading" class="text-sm font-semibold">变更试算记录</h2>
+            <NuxtLink :to="{ path: '/agent', query: { trip: trip.id } }" class="text-xs font-medium text-primary hover:underline">发起新试算</NuxtLink>
+          </div>
+          <ul v-if="data.calculations.length" class="divide-y divide-border">
+            <li v-for="item in data.calculations" :key="item.calculationId" class="flex flex-wrap items-center justify-between gap-3 px-5 py-3.5 text-sm">
+              <div class="min-w-0">
+                <div class="flex items-center gap-2">
+                  <span class="font-semibold">{{ item.title }}</span>
+                  <span class="rounded bg-muted px-1.5 py-0.5 text-xs text-muted-foreground">{{ policyStatusLabel(item.policyStatus) }}</span>
+                  <span v-if="item.excessFen > 0" class="text-xs font-medium text-[var(--risk)]">超预算 {{ money(item.excessFen) }}</span>
+                </div>
+                <p class="mt-0.5 text-xs text-muted-foreground tabular-nums">
+                  返程 {{ item.returnDate }} · 总额 {{ money(item.totalFen) }}（较原方案 {{ moneyChange(item.deltaFen) }}）
+                </p>
+              </div>
+              <div class="flex items-center gap-2">
+                <TripCalculation :run-id="item.runId" :calculation-id="item.calculationId" label="试算明细" />
+                <UiButton as-child variant="outline" class="h-9 min-h-9 px-3 text-xs">
+                  <NuxtLink :to="{ path: '/agent', query: { session: item.sessionId, branch: item.branchId, run: item.runId } }">
+                    打开会话<ArrowUpRight class="size-3.5" aria-hidden="true" />
+                  </NuxtLink>
+                </UiButton>
+              </div>
+            </li>
+          </ul>
+          <div v-else class="px-5 py-4 text-sm text-muted-foreground">
+            暂无变更试算记录，可在差旅助手中描述改期或延期需求生成 A/B 对比。
+          </div>
+        </UiCard>
+
+        <UiCard as="section" aria-labelledby="reimburse-heading" class="p-5">
+          <div class="flex items-start gap-3">
+            <FileCheck2 class="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+            <div>
+              <h2 id="reimburse-heading" class="text-sm font-semibold">行后凭证与报销预检</h2>
+              <p class="mt-1 text-xs text-muted-foreground">
+                当前行程处于「行程中」状态；行程结束后可在此上传机票订单、酒店发票、改签回执与打车票据并核对时间线。
+              </p>
+            </div>
+          </div>
+        </UiCard>
+      </div>
+
+      <aside class="grid gap-4 lg:sticky lg:top-[5.25rem]">
+        <UiCard as="section" aria-labelledby="trip-allowances-heading" class="overflow-hidden">
+          <div class="flex items-center justify-between border-b border-border bg-muted/40 px-4 py-3">
+            <h2 id="trip-allowances-heading" class="text-sm font-semibold">适用差旅标准</h2>
+            <span class="text-xs text-muted-foreground">{{ tierLabel }}</span>
+          </div>
+          <ul class="divide-y divide-border text-sm">
+            <li v-for="item in data.allowances" :key="item.id" class="flex items-center justify-between gap-2 px-4 py-2.5">
+              <div class="min-w-0">
+                <p class="font-medium">{{ item.label }}</p>
+                <p class="truncate text-xs text-muted-foreground">{{ item.basis }}</p>
+              </div>
+              <NuxtLink :to="{ path: '/policies', query: { version: item.source.versionId, anchor: item.source.anchorId } }"
+                class="shrink-0 font-semibold text-primary tabular-nums hover:underline">
+                {{ item.limitText }}
+              </NuxtLink>
+            </li>
+          </ul>
+        </UiCard>
+
+        <UiCard as="section" aria-labelledby="trip-sessions-heading" class="overflow-hidden">
+          <div class="border-b border-border bg-muted/40 px-4 py-3">
+            <h2 id="trip-sessions-heading" class="text-sm font-semibold">关联差旅会话</h2>
+          </div>
+          <ul v-if="data.sessions.length" class="divide-y divide-border text-sm">
+            <li v-for="session in data.sessions" :key="session.id">
+              <NuxtLink :to="{ path: '/agent', query: { session: session.id, branch: session.branchId, ...(session.latestRunId ? { run: session.latestRunId } : {}) } }"
+                class="flex min-h-10 items-center justify-between gap-2 px-4 py-2.5 hover:bg-muted/50">
+                <span class="truncate">{{ session.title }}</span>
+                <ArrowUpRight class="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+              </NuxtLink>
+            </li>
+          </ul>
+          <p v-else class="px-4 py-3 text-xs text-muted-foreground">暂无关联会话</p>
+        </UiCard>
+      </aside>
     </div>
   </div>
 </template>

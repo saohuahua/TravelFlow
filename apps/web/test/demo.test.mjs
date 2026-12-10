@@ -71,6 +71,20 @@ test('demo identity and trips come from the server and writes check their origin
   const trips = await json(await request('/trips', { cookie }), 200);
   assert.equal(trips[0].id, 'TRIP-001');
   assert.equal(trips[0].budgetFen, 300000);
+  const initialHome = await json(await request('/home', { cookie }), 200);
+  assert.deepEqual(initialHome.todos, []);
+  assert.equal(initialHome.metrics.projectAvailableFen, 500000);
+  assert.equal(initialHome.metrics.firstTierHotelCapFen, 50000);
+  const allowances = await json(await request('/me/allowances', { cookie }), 200);
+  assert.equal(allowances.items.find(({ id }) => id === 'hotel-tier2').limitText, '¥420/晚');
+  assert.equal(allowances.items.find(({ id }) => id === 'hotel-tier2').departmentSpecific, true);
+  const otherDept = await login('test-policy-other-dept');
+  const otherAllowances = await json(await request('/me/allowances', { cookie: otherDept }), 200);
+  assert.equal(otherAllowances.items.find(({ id }) => id === 'hotel-tier2').limitText, '¥400/晚');
+  assert.equal(otherAllowances.items.find(({ id }) => id === 'hotel-tier2').departmentSpecific, false);
+  const otherTenant = await login('test-other-tenant');
+  assert.equal((await request('/trips/TRIP-001/overview', { cookie: otherTenant })).status, 404);
+  assert.deepEqual((await json(await request('/me/allowances', { cookie: otherTenant }), 200)).items, []);
   const finance = await login('test-finance');
   const rejected = await json(await request('/trips', { cookie: finance }), 403);
   assert.equal(rejected.code, 'EMPLOYEE_REQUIRED');
@@ -131,6 +145,86 @@ test('restarting preserves identity and marks an unfinished Run interrupted', as
   const snapshot = await json(await request(ref.snapshotUrl.slice(4), { cookie }), 200);
   assert.equal(snapshot.status, 'interrupted');
   assert.equal(snapshot.errorCode, 'SERVER_RESTART');
+});
+
+test('trip comparison persists two calculations with one frozen policy and leaves the trip unchanged', async () => {
+  const cookie = await login('chen-yu');
+  const created = await session(cookie, 'comparison-session');
+  const before = await json(await request('/trips/TRIP-001', { cookie }), 200);
+  const ref = await json(await run(cookie, created, 'comparison-run'), 201);
+  const events = await (await request(ref.eventsUrl.slice(4), { cookie })).text();
+  assert.match(events, /"type":"tool.status"/);
+  const snapshot = await json(await request(ref.snapshotUrl.slice(4), { cookie }), 200);
+  assert.equal(snapshot.status, 'succeeded');
+  assert.deepEqual(snapshot.approvals, []);
+  const options = snapshot.blocks.find(({ kind }) => kind === 'scenario_compare').data.scenarios;
+  assert.deepEqual(options.map(({ totalFen, deltaFen, excessFen }) => [totalFen, deltaFen, excessFen]),
+    [[380000, 130000, 80000], [346000, 96000, 46000]]);
+  const read = (option) => `/runs/${ref.runId}/calculations/${option.calculationId}`;
+  const result = await json(await request(read(options[1]), { cookie }), 200);
+  assert.equal(result.policy.snapshotId, snapshot.policySnapshotId);
+  assert.equal(result.policy.sources[0].anchorId, 'hotel-v3:sec-4.2:p5-tier1');
+  assert.equal(result.policy.status, 'within_limit');
+  assert.deepEqual(result.evidence.map(({ kind }) => kind), ['trip', 'tool', 'policy']);
+  assert.equal(result.schedule.returnDate, '2026-12-05');
+
+  const other = await login('test-colleague');
+  assert.equal((await request(read(options[1]), { cookie: other })).status, 404);
+  assert.equal((await request('/trips/TRIP-001/overview', { cookie: other })).status, 404);
+  assert.deepEqual(await json(await request('/trips/TRIP-001', { cookie }), 200), before);
+  const overview = await json(await request('/trips/TRIP-001/overview', { cookie }), 200);
+  assert.equal(overview.terms.transportFen, 120000);
+  assert.equal(overview.calculations.length >= 2, true);
+  const populatedHome = await json(await request('/home', { cookie }), 200);
+  assert.ok(populatedHome.todos.some(({ kind }) => kind === 'trip_comparison'));
+  const sessionDetail = await json(await request(`/sessions/${created.id}`, { cookie }), 200);
+  assert.equal(sessionDetail.travelHistory.length, 1);
+  assert.deepEqual(await json(await run(cookie, created, 'comparison-run'), 201), ref);
+  const db = new DatabaseSync(database, { readOnly: true });
+  try {
+    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM demo_trip_calculations WHERE run_id = ?').get(ref.runId).n, 2);
+    const rows = db.prepare('SELECT draft_json FROM demo_trip_drafts WHERE run_id = ?').all(ref.runId);
+    for (const row of rows) assert.equal(JSON.parse(row.draft_json).policySnapshotId, snapshot.policySnapshotId);
+    assert.equal(db.prepare('SELECT version FROM demo_trips WHERE id = ? AND tenant_id = ?').get('TRIP-001', 'lanxu').version, result.baseTripVersion);
+  } finally { db.close(); }
+});
+
+test('a conflict between extension and keeping the ticket creates no calculation or approval', async () => {
+  const cookie = await login('chen-yu');
+  const created = await session(cookie, 'conflicting-ticket-session');
+  const ref = await json(await run(cookie, created, 'conflicting-ticket', '会议延期两天，但保留原机票'), 201);
+  await (await request(ref.eventsUrl.slice(4), { cookie })).text();
+  const data = await json(await request(ref.snapshotUrl.slice(4), { cookie }), 200);
+  assert.match(data.messages.at(-1).text, /返程日期冲突/);
+  assert.deepEqual(data.approvals, []);
+  assert.ok(data.blocks.some(({ kind }) => kind === 'missing_information'));
+  const db = new DatabaseSync(database, { readOnly: true });
+  try { assert.equal(db.prepare('SELECT COUNT(*) AS n FROM demo_trip_calculations WHERE run_id = ?').get(ref.runId).n, 0); }
+  finally { db.close(); }
+});
+
+test('a trial finished against a superseded trip version cannot publish its drafts', async () => {
+  const cookie = await login('chen-yu');
+  const created = await session(cookie, 'stale-comparison-session');
+  const ref = await json(await run(cookie, created, 'stale-comparison'), 201);
+  const stream = await request(ref.eventsUrl.slice(4), { cookie });
+  assert.equal(stream.status, 200);
+  const reader = stream.body.getReader();
+  const decoder = new TextDecoder();
+  let frames = '';
+  while (!/"type":"tool.status"[^\n]+"status":"succeeded"/.test(frames)) {
+    const chunk = await reader.read();
+    assert.equal(chunk.done, false);
+    frames += decoder.decode(chunk.value, { stream: true });
+  }
+  using db = new DatabaseSync(database);
+  db.prepare('UPDATE demo_trips SET version = version + 1 WHERE tenant_id = ? AND id = ?').run('lanxu', 'TRIP-001');
+  while (!(await reader.read()).done) { /* Wait for the failed run to close its stream. */ }
+  const snapshot = await json(await request(ref.snapshotUrl.slice(4), { cookie }), 200);
+  assert.equal(snapshot.status, 'failed');
+  assert.equal(snapshot.errorCode, 'TRIP_BASE_CHANGED');
+  assert.ok(snapshot.blocks.every(({ kind }) => kind !== 'scenario_compare'));
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM demo_trip_drafts WHERE run_id = ?').get(ref.runId).n, 0);
 });
 
 test('an idle active stream sends an unnumbered heartbeat at the configured 15 seconds', { timeout: 24_000 }, async () => {

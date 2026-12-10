@@ -1,17 +1,19 @@
 import { EventEmitter } from 'node:events';
+import { setTimeout as delay } from 'node:timers/promises';
 import type { DatabaseSync } from 'node:sqlite';
 import type { Identity } from '@travelflow/shared/protocol';
 import { planQuestion } from '@travelflow/ai-core/policy/retrieval';
+import { runTripHarness } from '@travelflow/ai-core/trip/harness';
 import { getRouterParam, type H3Event } from 'h3';
 import { openDemoDatabase } from './demo-db';
-import { currentEmployee, type Scope } from './demo-identity';
-import { advanceRun, listTrips, readRun, readSession, recentPolicyRuns, restoreRuns, tripDetail } from './demo-repository';
+import { currentEmployee } from './demo-identity';
+import { advanceRun, listTrips, readRun, readSession, recentPolicyRuns, restoreRuns, tripDetail, type EventBody } from './demo-repository';
 import { api, fail } from './demo-http';
 import { answerPolicy } from './policy-answer';
+import { prepareComparison, readHotelPolicy, readTripFixture, saveTripComparison, type TripFixture } from './trip-store';
 
 let database: Promise<DatabaseSync> | undefined;
-const timers = new Set<ReturnType<typeof setTimeout>>();
-const policyRuns = new Set<AbortController>();
+const activeRuns = new Set<AbortController>();
 const notifications = new EventEmitter().setMaxListeners(0);
 
 export function getDemoDatabase(event?: H3Event) {
@@ -24,10 +26,8 @@ export function getDemoDatabase(event?: H3Event) {
 }
 
 export async function closeDemoDatabase() {
-  for (const timer of timers) clearTimeout(timer);
-  timers.clear();
-  for (const run of policyRuns) run.abort();
-  policyRuns.clear();
+  for (const run of activeRuns) run.abort();
+  activeRuns.clear();
   const instance = database;
   database = undefined;
   await instance?.then((db) => db.close(), () => {});
@@ -47,57 +47,110 @@ export function resourceId(event: H3Event) {
   return id;
 }
 
-export function queueMockRun(db: DatabaseSync, scope: Scope, runId: string) {
-  const messageId = `${runId}:reply`;
-  const { snapshot } = readRun(db, scope, runId);
-  const session = readSession(db, scope, snapshot.sessionId);
-  const trip = session.tripId ? tripDetail(db, scope, session.tripId) : listTrips(db, scope)[0];
-  const first = trip ? `已核对当前演示行程「${trip.title}」。` : '当前没有可核对的演示行程。';
-  const second = trip && /延期|推迟|延后/.test(snapshot.messages[0]?.text ?? '')
-    ? '会议延期后，需要重新核对返程交通、住宿日期和预算。'
-    : '请告诉我差旅地点、日期或具体变更，我可以帮你梳理要核对的信息。';
-  const schedule = (work: () => void, ms: number) => {
-    const timer = setTimeout(() => {
-      timers.delete(timer);
-      try { work(); } catch {
-        try {
-          advanceRun(db, scope, runId, [{ type: 'run.status', payload: { status: 'failed', errorCode: 'MOCK_RUN_FAILED' } }]);
-        } catch { console.error('TravelFlow could not persist Mock Run failure'); }
+function scheduleRun(db: DatabaseSync, identity: Identity, runId: string, failureCode: string,
+  work: (signal: AbortSignal, shutdown: AbortSignal) => Promise<void>) {
+  const controller = new AbortController();
+  activeRuns.add(controller);
+  const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(60_000)]);
+  setImmediate(() => void work(signal, controller.signal).catch((cause) => {
+    if (controller.signal.aborted) return;
+    try {
+      const errorCode = cause instanceof Error && cause.message === 'TRIP_BASE_CHANGED' ? 'TRIP_BASE_CHANGED' : failureCode;
+      advanceRun(db, identity, runId, [{ type: 'run.status', payload: { status: 'failed', errorCode } }]);
+      notifications.emit(runId);
+    } catch { console.error('TravelFlow could not persist Run failure'); }
+  }).finally(() => activeRuns.delete(controller)));
+}
+
+export function queueTripRun(db: DatabaseSync, identity: Identity, runId: string) {
+  scheduleRun(db, identity, runId, 'TRIP_RUN_FAILED', async (signal) => {
+    signal.throwIfAborted();
+    const { snapshot } = readRun(db, identity, runId);
+    const revision = snapshot.revision;
+    const session = readSession(db, identity, snapshot.sessionId);
+    const trip = session.tripId ? tripDetail(db, identity, session.tripId) : listTrips(db, identity)[0];
+    const progress = (status: 'running' | 'succeeded'): EventBody => ({ type: 'ui.block.upsert', payload: { block: {
+      id: 'trip-progress', kind: 'execution_progress', schemaVersion: 1, revision,
+      data: { steps: [{ id: 'read-trip', label: '核对差旅信息', status }] },
+    } } });
+    if (!advanceRun(db, identity, runId, [progress('running')], { expectedRevision: revision })) return;
+    notifications.emit(runId);
+
+    let baseline: TripFixture | null = null;
+    const result = await runTripHarness(snapshot.messages[0]?.text ?? '', {
+      readTrip: () => {
+        const active = readRun(db, identity, runId).snapshot;
+        if (!trip || active.revision !== revision || active.status !== 'running') return null;
+        baseline = readTripFixture(db, identity, trip.id);
+        return baseline;
+      },
+      hotelPolicy: (dates) => {
+        if (!baseline || !snapshot.policySnapshotId) throw new Error('Missing scoped policy snapshot');
+        return readHotelPolicy(db, identity, snapshot.policySnapshotId, baseline.cityTier, dates);
+      },
+    }, signal, (event) => {
+      if (!signal.aborted && advanceRun(db, identity, runId, [{ type: 'tool.status', payload: event }], { expectedRevision: revision })) {
         notifications.emit(runId);
       }
-    }, ms);
-    timers.add(timer);
-    timer.unref();
-  };
+    });
 
-  schedule(() => {
-    if (!advanceRun(db, scope, runId, [{ type: 'ui.block.upsert', payload: { block: {
-      id: 'trip-progress', kind: 'execution_progress', schemaVersion: 1, revision: 1,
-      data: { steps: [{ id: 'read-trip', label: '核对差旅信息', status: 'running' }] },
-    } } }])) return;
+    // Keep the Mock progress visible long enough to exercise the same SSE path as a delayed provider.
+    await delay(500, undefined, { signal });
+    const { outcome, skill, model } = result;
+    const blocks: EventBody[] = [progress('succeeded')];
+    let text: string;
+    let save: (() => void) | undefined;
+    if (outcome.kind === 'trial') {
+      const comparison = prepareComparison(identity, snapshot, outcome, { ...skill, model });
+      const scenarios = comparison.scenarios.map(({ draft, calculation }) => ({
+        draftId: draft.id, calculationId: calculation.id, branchId: draft.branchId, label: calculation.title,
+        totalFen: calculation.result.nodes.budget.totalFen, deltaFen: calculation.result.nodes.budget.deltaFen,
+        excessFen: calculation.result.nodes.budget.excessFen, lines: [...calculation.result.lines], conflicts: [],
+      }));
+      const first = comparison.scenarios[0]!.calculation;
+      const schedule = first.result.nodes.schedule;
+      const impact = { calculationId: first.id, lines: [...first.result.lines], evidenceIds: first.evidenceIds,
+        budgetFen: first.result.nodes.budget.budgetFen, totalFen: first.result.nodes.budget.totalFen,
+        excessFen: first.result.nodes.budget.excessFen, schedule: { oldReturnDate: outcome.baseline.returnDate,
+          returnDate: schedule.returnDate, meetingDate: schedule.meetingDate, extraNights: schedule.extraNights.length } };
+      const coverage = outcome.scenarios.some(({ nodes }) => nodes.policy.status === 'unverified')
+        ? (comparison.sources.length ? 'partial' : 'unsupported') : 'supported';
+      blocks.push(
+        { type: 'ui.block.upsert', payload: { block: { id: 'trip-change-impact', kind: 'trip_change_impact', schemaVersion: 1, revision, data: impact } } },
+        { type: 'ui.block.upsert', payload: { block: { id: 'trip-ab-comparison', kind: 'scenario_compare', schemaVersion: 1, revision, data: { scenarios } } } },
+        { type: 'ui.block.upsert', payload: { block: { id: 'trip-policy-evidence', kind: 'policy_evidence', schemaVersion: 1, revision,
+          data: { level: coverage, refs: comparison.sources, snapshotId: outcome.policy.snapshotId } } } },
+      );
+      text = `会议延期后，需要重新核对返程交通、住宿日期和预算。已试算两个方案，返程调整至 ${schedule.returnDate}。`;
+      save = () => {
+        if (readTripFixture(db, identity, outcome.baseline.tripId)?.version !== outcome.baseline.version) {
+          throw new Error('TRIP_BASE_CHANGED');
+        }
+        saveTripComparison(db, comparison);
+      };
+    } else if (outcome.kind === 'conflict' || outcome.kind === 'missing' || outcome.kind === 'no_trip') {
+      text = outcome.kind === 'conflict' ? '保留原机票与调整后的返程日期冲突。请确认是否允许改签，或提供新的时间要求。'
+        : outcome.kind === 'missing' ? '请告诉我会议延期几天，或提供明确的新会议日期。' : '当前没有可试算的演示行程，请先选择行程。';
+      const fields = outcome.kind === 'conflict' ? ['return_ticket'] : outcome.kind === 'missing' ? ['meeting_date'] : ['trip'];
+      blocks.push({ type: 'ui.block.upsert', payload: { block: { id: 'trip-clarification', kind: 'missing_information', schemaVersion: 1, revision,
+        data: { fields, message: text } } } });
+    } else if (outcome.kind === 'unavailable') {
+      throw new Error('Trip tool unavailable');
+    } else {
+      const first = trip ? `已核对当前演示行程「${trip.title}」。` : '当前没有可核对的演示行程。';
+      text = `${first}请告诉我差旅地点、日期或具体变更，我可以帮你梳理要核对的信息。`;
+    }
+    advanceRun(db, identity, runId, [
+      { type: 'message.completed', payload: { messageId: `${runId}:reply`, text } },
+      ...blocks, { type: 'run.status', payload: { status: 'succeeded' } },
+    ], { expectedRevision: revision, save });
     notifications.emit(runId);
-    schedule(() => {
-      if (!advanceRun(db, scope, runId, [{ type: 'message.delta', payload: { messageId, delta: first } }])) return;
-      notifications.emit(runId);
-      schedule(() => {
-        advanceRun(db, scope, runId, [
-          { type: 'message.delta', payload: { messageId, delta: second } },
-          { type: 'message.completed', payload: { messageId, text: first + second } },
-          { type: 'ui.block.upsert', payload: { block: { id: 'trip-progress', kind: 'execution_progress',
-            schemaVersion: 1, revision: 1, data: { steps: [{ id: 'read-trip', label: '核对差旅信息', status: 'succeeded' }] } } } },
-          { type: 'run.status', payload: { status: 'succeeded' } },
-        ]);
-        notifications.emit(runId);
-      }, 220);
-    }, 230);
-  }, 100);
+  });
 }
 
 export function queuePolicyRun(db: DatabaseSync, identity: Identity, runId: string, config: Parameters<typeof answerPolicy>[4]) {
-  const controller = new AbortController();
-  policyRuns.add(controller);
-  const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(60_000)]);
-  const work = async () => {
+  scheduleRun(db, identity, runId, 'POLICY_RUN_FAILED', async (signal, shutdown) => {
+    if (shutdown.aborted) return;
     const { snapshot } = readRun(db, identity, runId);
     const messageId = `${runId}:reply`;
     const input = snapshot.messages[0]?.text ?? '';
@@ -113,11 +166,11 @@ export function queuePolicyRun(db: DatabaseSync, identity: Identity, runId: stri
       }
     }
     const answer = await answerPolicy(db, identity, question, snapshot.policySnapshotId, config, signal, (stage) => {
-      if (controller.signal.aborted) return;
+      if (shutdown.aborted) return;
       advanceRun(db, identity, runId, [{ type: 'retrieval.stage', payload: stage }]);
       notifications.emit(runId);
     });
-    if (controller.signal.aborted) return;
+    if (shutdown.aborted) return;
     advanceRun(db, identity, runId, [
       { type: 'message.completed', payload: { messageId, text: answer.text } },
       { type: 'ui.block.upsert', payload: { block: { id: 'policy-evidence', kind: 'policy_evidence', schemaVersion: 1,
@@ -129,15 +182,7 @@ export function queuePolicyRun(db: DatabaseSync, identity: Identity, runId: stri
       { type: 'run.status', payload: { status: 'succeeded' } },
     ]);
     notifications.emit(runId);
-  };
-  // Defer to the next turn so no retrieval work delays the Run reference response.
-  setImmediate(() => void work().catch(() => {
-    if (controller.signal.aborted) return;
-    try {
-      advanceRun(db, identity, runId, [{ type: 'run.status', payload: { status: 'failed', errorCode: 'POLICY_RUN_FAILED' } }]);
-      notifications.emit(runId);
-    } catch { console.error('TravelFlow could not persist policy Run failure'); }
-  }).finally(() => policyRuns.delete(controller)));
+  });
 }
 
 export function waitForRun(runId: string, signal: AbortSignal) {

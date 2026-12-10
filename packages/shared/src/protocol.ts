@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import type { EmployeeAllowanceItem } from './policy.ts';
 
 const id = z.string().min(1).max(160);
 const version = z.int().positive();
@@ -67,11 +68,14 @@ export const AgentUIBlockSchema = z.discriminatedUnion('kind', [
   }) }),
   z.strictObject({ ...blockHeader, kind: z.literal('trip_change_impact'), data: z.strictObject({
     calculationId: id, lines: z.array(expenseLine), evidenceIds: z.array(id), budgetFen: currency,
-    totalFen: currency, excessFen: currency,
+    totalFen: currency, excessFen: currency, schedule: z.strictObject({
+      oldReturnDate: date, returnDate: date, meetingDate: date, extraNights: z.int().nonnegative(),
+    }).optional(),
   }) }),
   z.strictObject({ ...blockHeader, kind: z.literal('scenario_compare'), data: z.strictObject({
     scenarios: z.array(z.strictObject({ draftId: id, calculationId: id, branchId: id, label: text,
-      totalFen: currency, lines: z.array(expenseLine), conflicts: z.array(text) })).min(2),
+      totalFen: currency, lines: z.array(expenseLine), conflicts: z.array(text), deltaFen: z.int().optional(),
+      excessFen: currency.optional() })).min(2),
   }) }),
   z.strictObject({ ...blockHeader, kind: z.literal('receipt_timeline'), data: z.strictObject({
     events: z.array(z.strictObject({ id, at: date, label: text, evidenceIds: z.array(id),
@@ -155,6 +159,32 @@ export interface SessionSummary {
   tripId: string | null;
   headId: string | null;
   latestRunId: string | null;
+  latestStatus?: RunSnapshot['status'] | null;
+  updatedAt?: string;
+}
+
+export interface HomeTodoItem {
+  id: string;
+  kind: 'trip_comparison' | 'interrupted_run' | 'active_run';
+  label: string;
+  meta: string;
+  to: string;
+}
+
+export interface HomeMetrics {
+  budgetUsedFen: number;
+  budgetTotalFen: number;
+  projectAvailableFen: number | null;
+  firstTierHotelCapFen: number | null;
+  pendingCount: number;
+}
+
+export interface HomeOverview {
+  trip: DemoTrip | null;
+  todos: HomeTodoItem[];
+  metrics: HomeMetrics;
+  recentSessions: SessionSummary[];
+  allowances: EmployeeAllowanceItem[];
 }
 
 export interface RunReference { runId: string; snapshotUrl: string; eventsUrl: string }
@@ -165,4 +195,5 @@ export type PendingAction = z.infer<typeof PendingActionSchema>;
 export type PolicyRule = z.infer<typeof PolicyRuleSchema>;
 export type RunSnapshot = z.infer<typeof RunSnapshotSchema>;
 export type PolicyTurn = Pick<RunSnapshot, 'runId' | 'messages' | 'blocks'>;
-export interface SessionDetail extends SessionSummary { policyHistory?: PolicyTurn[] }
+export type TravelTurn = Pick<RunSnapshot, 'runId' | 'messages' | 'blocks' | 'status' | 'mode' | 'revision' | 'errorCode'>;
+export interface SessionDetail extends SessionSummary { policyHistory?: PolicyTurn[]; travelHistory?: TravelTurn[] }

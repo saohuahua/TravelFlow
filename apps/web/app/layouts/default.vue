@@ -34,8 +34,12 @@ const active = (to: string) => route.path === to || (to === '/trips' && route.pa
     <div class="shell-main">
       <header class="shell-top">
         <NuxtLink to="/home" class="mobile-brand rounded-xl" aria-label="TravelFlow 首页"><BrandMark /></NuxtLink>
-        <span v-if="identity" class="hidden text-sm font-medium text-muted-foreground md:inline">{{ identity.organization }}</span>
-        <span v-if="identity" class="ml-auto rounded-full bg-muted px-3 py-1 text-xs font-medium text-muted-foreground">模拟业务数据</span>
+        <span v-if="identity" class="hidden text-sm font-medium text-foreground md:inline">{{ identity.organization }}</span>
+        <span v-if="identity" class="hidden text-xs text-muted-foreground md:inline">{{ identity.department }} · {{ identity.level }}</span>
+        <div v-if="identity" class="ml-auto flex items-center gap-2">
+          <NuxtLink to="/policies" class="hidden rounded-lg border border-border px-2.5 py-1 text-xs font-medium text-muted-foreground hover:bg-muted hover:text-foreground sm:inline-flex">制度库</NuxtLink>
+          <span class="rounded-lg bg-muted px-2.5 py-1 text-xs font-medium text-muted-foreground">模拟业务数据</span>
+        </div>
       </header>
       <main id="work-area" class="shell-content" tabindex="-1"><slot /></main>
     </div>

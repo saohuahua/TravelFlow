@@ -1,8 +1,8 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { Identity, PolicyRule } from '@travelflow/shared/protocol';
-import type { PolicyDocument, PolicySnapshot, PolicyVersion } from '@travelflow/shared/policy';
+import type { EmployeeAllowanceItem, EmployeeAllowances, PolicyDocument, PolicySnapshot, PolicyVersion } from '@travelflow/shared/policy';
 import { buildPolicySnapshot, decidePolicy, policyHash, type PolicyScope, type RuleContext, type ScopedVersion } from '@travelflow/ai-core/policy/rules';
-import { hashEmbedding, indexTokens, type Chunk } from '@travelflow/ai-core/policy/retrieval';
+import { businessDate, hashEmbedding, indexTokens, type Chunk } from '@travelflow/ai-core/policy/retrieval';
 import { policyTenant, seedPolicies, type SeedSection } from './policy-seed';
 import { transaction } from './sqlite';
 import { fail } from './demo-http';
@@ -69,8 +69,8 @@ function visibleVersions(db: DatabaseSync, scope: PolicyScope) {
     ORDER BY family_id, effective_from DESC, version_id DESC`).all(scope.tenantId, scope.departmentId) as unknown as ScopedVersion[];
 }
 
-function publicVersion({ familyId, versionId, title, versionLabel, publishedAt, effectiveFrom, effectiveTo }: ScopedVersion): PolicyVersion {
-  return { familyId, versionId, title, versionLabel, publishedAt, effectiveFrom, effectiveTo };
+function publicVersion({ familyId, versionId, title, versionLabel, publishedAt, effectiveFrom, effectiveTo, departmentId }: ScopedVersion): PolicyVersion {
+  return { familyId, versionId, title, versionLabel, publishedAt, effectiveFrom, effectiveTo, departmentScoped: Boolean(departmentId) };
 }
 
 export function listPolicyVersions(db: DatabaseSync, scope: PolicyScope) {
@@ -101,6 +101,63 @@ export function policyReadModel(db: DatabaseSync, scope: PolicyScope, id?: strin
 export function createPolicyResolver(db: DatabaseSync, scope: PolicyScope, snapshotId?: string) {
   const model = policyReadModel(db, scope, snapshotId);
   return { ...model, decide: (input: RuleContext) => decidePolicy(model.versions, model.rules, scope, input) };
+}
+
+const unitLabels: Record<PolicyRule['unit'], string> = { night: '晚', day: '日', trip: '次', segment: '程', item: '笔' };
+
+function formatRuleLimit(rule: PolicyRule) {
+  switch (rule.effect.kind) {
+    case 'capFen': return `¥${rule.effect.amountFen / 100}/${unitLabels[rule.unit]}`;
+    case 'allow': return rule.category === 'flight' ? '经济舱' : rule.category === 'rail' ? '二等座' : '允许';
+    case 'deny': return '不允许';
+    case 'requiresApproval': return '需财务审批';
+  }
+}
+
+export function resolveEmployeeAllowances(db: DatabaseSync, identity: Pick<Identity, 'tenantId' | 'department' | 'level'>,
+  effectiveDate = businessDate()): EmployeeAllowances {
+  const scope = policyScope(identity);
+  const resolver = createPolicyResolver(db, scope);
+  const queries: { id: string; label: string; context: RuleContext }[] = [
+    { id: 'hotel-tier1', label: '一线城市住宿', context: { category: 'hotel', serviceDate: effectiveDate, departmentId: scope.departmentId, level: identity.level, cityTier: 1 } },
+    { id: 'hotel-tier2', label: '二线城市住宿', context: { category: 'hotel', serviceDate: effectiveDate, departmentId: scope.departmentId, level: identity.level, cityTier: 2 } },
+    { id: 'flight-economy', label: '机票乘坐标准', context: { category: 'flight', subcategory: 'economy', serviceDate: effectiveDate, departmentId: scope.departmentId, level: identity.level } },
+    { id: 'rail-second', label: '铁路出行标准', context: { category: 'rail', subcategory: 'second', serviceDate: effectiveDate, departmentId: scope.departmentId, level: identity.level } },
+    { id: 'taxi-cap', label: '市内打车', context: { category: 'taxi', serviceDate: effectiveDate, departmentId: scope.departmentId, level: identity.level } },
+    { id: 'meal-cap', label: '差旅餐补', context: { category: 'meal', subcategory: 'meal', serviceDate: effectiveDate, departmentId: scope.departmentId, level: identity.level } },
+    { id: 'entertainment', label: '差旅招待', context: { category: 'meal', subcategory: 'entertainment', serviceDate: effectiveDate, departmentId: scope.departmentId, level: identity.level } },
+  ];
+  const items: EmployeeAllowanceItem[] = [];
+  for (const query of queries) {
+    const decided = resolver.decide(query.context);
+    if (decided.kind !== 'matched') continue;
+    const rule = decided.rules[0];
+    const version = rule ? resolver.versions.find(({ versionId }) => versionId === rule.versionId) : undefined;
+    if (!rule || !version) continue;
+    items.push({
+      id: query.id,
+      category: rule.category,
+      label: query.label,
+      limitText: formatRuleLimit(rule),
+      ...(rule.effect.kind === 'capFen' ? { amountFen: rule.effect.amountFen } : {}),
+      basis: `${version.title} ${version.versionLabel}`,
+      departmentSpecific: Boolean(version.departmentId),
+      source: {
+        versionId: version.versionId,
+        anchorId: rule.anchorId,
+        applicableOn: effectiveDate,
+        title: version.title,
+        versionLabel: version.versionLabel,
+      },
+    });
+  }
+  return {
+    snapshotId: resolver.snapshot?.id ?? null,
+    department: identity.department,
+    level: identity.level,
+    effectiveDate,
+    items,
+  };
 }
 
 export function policyChunks(db: DatabaseSync, scope: PolicyScope, versions: readonly ScopedVersion[], date: string): Chunk[] {

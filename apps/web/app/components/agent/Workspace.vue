@@ -1,8 +1,10 @@
 <script setup lang="ts">
-import { ArrowDown, ArrowRight, BookOpen, BriefcaseBusiness, History, PanelRight, Sparkles } from 'lucide-vue-next';
-import type { DemoTrip, Identity, RunReference, SessionDetail, SessionSummary } from '@travelflow/shared/protocol';
+import { ArrowDown, ArrowRight, ArrowUpRight, BookOpen, BriefcaseBusiness, History, PanelRight, Sparkles } from 'lucide-vue-next';
+import type { EmployeeAllowances, PolicySource } from '@travelflow/shared/policy';
+import type { AgentUIBlock, DemoTrip, Identity, RunReference, SessionDetail, SessionSummary } from '@travelflow/shared/protocol';
+import type { TripOverview } from '@travelflow/shared/trip';
 import { isRunActive } from '@travelflow/shared/run-state';
-import { errorStatus } from '~/lib/ui';
+import { errorStatus, money, moneyChange } from '~/lib/ui';
 
 const props = defineProps<{ kind: 'travel' | 'policy' }>();
 const policy = props.kind === 'policy';
@@ -15,6 +17,7 @@ const identity = useState<Identity | null>('identity');
 const { data: sessions, error: listError, refresh: reloadSessions } = await useAsyncData(`${props.kind}-sessions`, () =>
   request<SessionSummary[]>(`/api/sessions?kind=${props.kind}`));
 const { data: trips } = await useAsyncData(`${props.kind}-workspace-trips`, async () => policy ? [] : request<DemoTrip[]>('/api/trips'), { immediate: !policy });
+const { data: allowances } = await useAsyncData(`${props.kind}-allowances`, () => request<EmployeeAllowances>('/api/me/allowances'));
 const { snapshot, connection, unsupported, start, stop, retry } = useRunStream();
 const session = shallowRef<SessionDetail | null>(null);
 const draft = ref('');
@@ -34,15 +37,53 @@ const branchId = computed(() => queryString(route.query.branch));
 const runId = computed(() => queryString(route.query.run));
 const tripId = computed(() => session.value?.tripId ?? queryString(route.query.trip));
 const currentTrip = computed(() => tripId.value ? trips.value?.find(({ id }) => id === tripId.value) : trips.value?.[0]);
+
+const { data: tripOverview } = await useAsyncData(
+  () => `${props.kind}-trip-overview-${currentTrip.value?.id ?? 'none'}`,
+  async () => (!policy && currentTrip.value)
+    ? request<TripOverview>(`/api/trips/${encodeURIComponent(currentTrip.value.id)}/overview`)
+    : null,
+);
+
 const running = computed(() => snapshot.value?.status === 'running');
 const turns = computed(() => {
   const current = snapshot.value;
   if (!current) return [];
-  const earlier = session.value?.policyHistory ?? [];
+  const earlier = session.value?.policyHistory ?? session.value?.travelHistory ?? [];
   const index = earlier.findIndex(({ runId }) => runId === current.runId);
   const preceding = index >= 0 ? earlier.slice(0, index) : current.runId === session.value?.latestRunId ? earlier : [];
   return [...preceding, current];
 });
+
+const activeScenarios = computed(() => {
+  const block = snapshot.value?.blocks.find((item): item is Extract<AgentUIBlock, { kind: 'scenario_compare' }> =>
+    item.kind === 'scenario_compare');
+  return block?.data.scenarios ?? [];
+});
+
+const citedSources = computed(() => {
+  const byAnchor = new Map<string, PolicySource>();
+  for (const turn of turns.value) {
+    for (const block of turn.blocks) {
+      if (block.kind !== 'policy_evidence') continue;
+      for (const ref of block.data.refs) if (!byAnchor.has(ref.anchorId)) byAnchor.set(ref.anchorId, ref);
+    }
+  }
+  return [...byAnchor.values()];
+});
+
+const quickPrompts = computed(() => policy
+  ? [
+      '2025-12-31 P5 深圳住宿限额是多少？',
+      'P5 深圳酒店 2025-12-31 入住，2026-01-02 退房，每晚住宿限额多少？',
+      '打车和餐补报销需要保留什么凭证？',
+    ]
+  : [
+      '会议延期两天，但保留原机票',
+      '会议改到 2026-12-04，帮我试算方案',
+      '目前行程有哪些已预订费用和预算？',
+    ]);
+
 const blocked = computed(() => selecting.value || !!selectionError.value || connection.value === 'connecting'
   || connection.value === 'recovering' || (snapshot.value ? isRunActive(snapshot.value.status) : Boolean(runId.value)));
 const viewKey = computed(() => sessionId.value ?? `new:${queryString(route.query.trip) ?? ''}`);
@@ -172,22 +213,29 @@ function onScroll() {
 
 watch(() => snapshot.value?.lastSeq, () => { if (nearBottom.value) scrollToBottom(); }, { flush: 'post' });
 
-function useSuggestion() {
-  draft.value = policy ? '深圳 P5 酒店住宿限额是多少？' : '会议延期两天，帮我看下行程受哪些影响。';
+function fillSuggestion(text: string) {
+  draft.value = text;
   composer.value?.focus();
+}
+
+function useSuggestion() {
+  fillSuggestion(policy ? '深圳 P5 酒店住宿限额是多少？' : '会议延期两天，帮我看下行程受哪些影响。');
 }
 </script>
 
 <template>
   <div class="agent-grid">
     <aside class="agent-history" :aria-label="historyLabel">
-      <h2 class="mb-4 text-sm font-semibold">{{ historyLabel }}</h2>
+      <div class="mb-3 flex items-center justify-between">
+        <h2 class="text-sm font-semibold">{{ historyLabel }}</h2>
+        <span v-if="sessions?.length" class="text-xs text-muted-foreground tabular-nums">{{ sessions.length }}</span>
+      </div>
       <AgentSessionList :sessions="sessions ?? []" :selected="sessionId" :error="Boolean(listError)"
         @choose="choose" @create="newSession" @retry="reloadSessions()" />
     </aside>
 
     <section class="agent-main" aria-labelledby="assistant-heading">
-      <header class="flex min-h-[4.5rem] shrink-0 items-center gap-2 border-b border-border px-4 py-2.5 sm:gap-3 sm:px-6">
+      <header class="flex min-h-[4.25rem] shrink-0 items-center gap-2 border-b border-border px-4 py-2 sm:gap-3 sm:px-6">
         <UiAdaptivePanel v-model:open="historyOpen" :title="historyLabel" description="打开已有会话或创建新会话">
           <template #trigger>
             <UiButton class="agent-history-button" variant="ghost" size="icon" aria-label="打开会话列表"><History aria-hidden="true" /></UiButton>
@@ -195,16 +243,72 @@ function useSuggestion() {
           <AgentSessionList :sessions="sessions ?? []" :selected="sessionId" :error="Boolean(listError)" @choose="choose" @create="newSession" @retry="reloadSessions()" />
         </UiAdaptivePanel>
         <div class="min-w-0 flex-1">
-          <h1 id="assistant-heading" class="truncate text-lg font-bold tracking-tight sm:text-xl">{{ heading }}</h1>
-          <p class="text-xs text-muted-foreground">{{ snapshot?.mode === 'live' ? '实时检索' : '模拟模式' }}</p>
+          <div class="flex items-center gap-2">
+            <h1 id="assistant-heading" class="truncate text-lg font-bold tracking-tight sm:text-xl">{{ heading }}</h1>
+            <span class="rounded bg-muted px-2 py-0.5 text-[11px] font-medium text-muted-foreground">
+              {{ snapshot?.mode === 'live' ? '实时检索' : '模拟模式' }}
+            </span>
+          </div>
+          <p v-if="!policy && currentTrip" class="truncate text-xs text-muted-foreground">
+            {{ currentTrip.id }} · {{ currentTrip.title }}
+          </p>
+          <p v-else-if="policy && identity" class="truncate text-xs text-muted-foreground">
+            {{ identity.department }} · {{ identity.level }}
+          </p>
         </div>
-        <UiButton v-if="policy" as-child variant="outline"><NuxtLink to="/policies"><BookOpen aria-hidden="true" />制度库</NuxtLink></UiButton>
+
+        <template v-if="policy">
+          <UiAdaptivePanel title="制度参考" description="查看个人常用差旅标准与当前会话引用条款">
+            <template #trigger>
+              <UiButton variant="outline" size="icon" aria-label="制度参考" class="min-[1330px]:hidden"><PanelRight aria-hidden="true" /></UiButton>
+            </template>
+            <div class="grid gap-4">
+              <div v-if="allowances?.items.length" class="overflow-hidden rounded-xl border border-border">
+                <div class="border-b border-border bg-muted/40 px-3.5 py-2 text-xs font-semibold text-muted-foreground">个人差标速查</div>
+                <ul class="divide-y divide-border text-sm">
+                  <li v-for="item in allowances.items" :key="item.id" class="flex items-center justify-between gap-2 px-3.5 py-2">
+                    <span>{{ item.label }}</span>
+                    <NuxtLink :to="{ path: '/policies', query: { version: item.source.versionId, anchor: item.source.anchorId } }"
+                      class="font-semibold text-primary tabular-nums hover:underline">{{ item.limitText }}</NuxtLink>
+                  </li>
+                </ul>
+              </div>
+              <div v-if="citedSources.length" class="overflow-hidden rounded-xl border border-border">
+                <div class="border-b border-border bg-muted/40 px-3.5 py-2 text-xs font-semibold text-muted-foreground">本轮引用条目</div>
+                <ul class="divide-y divide-border text-xs">
+                  <li v-for="refItem in citedSources" :key="refItem.anchorId">
+                    <NuxtLink :to="{ path: '/policies', query: { version: refItem.versionId, anchor: refItem.anchorId } }"
+                      class="flex items-center justify-between gap-2 px-3.5 py-2 hover:bg-muted/50">
+                      <span class="truncate font-medium">{{ refItem.title ?? refItem.versionId }} {{ refItem.versionLabel }}</span>
+                      <ArrowUpRight class="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                    </NuxtLink>
+                  </li>
+                </ul>
+              </div>
+            </div>
+          </UiAdaptivePanel>
+          <UiButton as-child variant="outline"><NuxtLink to="/policies"><BookOpen aria-hidden="true" />制度库</NuxtLink></UiButton>
+        </template>
+
         <UiAdaptivePanel v-else title="行程信息" description="查看本次对话的差旅上下文和预算">
           <template #trigger>
             <UiButton variant="outline" size="icon" aria-label="行程信息"><PanelRight aria-hidden="true" /></UiButton>
           </template>
-          <TripSummary v-if="currentTrip" :trip="currentTrip" compact />
-          <p v-else class="text-sm text-muted-foreground">暂无行程信息</p>
+          <div class="grid gap-4">
+            <TripSummary v-if="currentTrip" :trip="currentTrip" compact :breakdown="tripOverview?.terms" />
+            <p v-else class="text-sm text-muted-foreground">暂无行程信息</p>
+            <div v-if="tripOverview?.terms" class="overflow-hidden rounded-xl border border-border text-xs">
+              <div class="border-b border-border bg-muted/40 px-3.5 py-2 font-semibold text-muted-foreground">基准参数</div>
+              <dl class="divide-y divide-border tabular-nums">
+                <div class="flex justify-between px-3.5 py-2"><dt class="text-muted-foreground">关键会议日</dt><dd class="font-medium">{{ tripOverview.terms.meetingDate }}</dd></div>
+                <div class="flex justify-between px-3.5 py-2"><dt class="text-muted-foreground">项目可用余额</dt><dd class="font-medium">{{ money(tripOverview.terms.projectAvailableFen) }}</dd></div>
+                <div class="flex justify-between px-3.5 py-2"><dt class="text-muted-foreground">协议酒店参考</dt><dd class="font-medium">{{ money(tripOverview.terms.agreementNightFen) }}/晚</dd></div>
+              </dl>
+            </div>
+            <UiButton v-if="currentTrip" as-child variant="outline">
+              <NuxtLink :to="`/trips/${currentTrip.id}`">查看完整行程单<ArrowUpRight aria-hidden="true" /></NuxtLink>
+            </UiButton>
+          </div>
         </UiAdaptivePanel>
       </header>
 
@@ -214,26 +318,39 @@ function useSuggestion() {
           <p class="text-sm">{{ selectionError }}</p><UiButton variant="outline" @click="newSession">开启新会话</UiButton>
         </div>
         <div v-else-if="!snapshot && connection === 'idle'" class="agent-message-width agent-empty">
-          <span class="grid size-12 place-items-center rounded-2xl bg-[var(--coral-soft)] text-primary"><component :is="policy ? BookOpen : Sparkles" class="size-6" aria-hidden="true" /></span>
+          <span class="grid size-11 place-items-center rounded-xl border border-border bg-muted text-foreground">
+            <component :is="policy ? BookOpen : Sparkles" class="size-5" aria-hidden="true" />
+          </span>
           <h2 class="mt-4 text-xl font-semibold tracking-tight sm:text-2xl">{{ policy ? '想查哪条差旅制度？' : '今天要处理哪项差旅？' }}</h2>
-          <button class="mt-4 inline-flex max-w-full items-center gap-3 rounded-xl border border-border px-3.5 py-3 text-left text-sm hover:border-primary" type="button" @click="useSuggestion">
-            <span>{{ policy ? '深圳 P5 酒店住宿限额是多少？' : '会议延期两天，帮我看下行程受哪些影响' }}</span><ArrowRight class="size-4 shrink-0 text-primary" aria-hidden="true" />
+          <button class="mt-4 inline-flex max-w-full items-center gap-3 rounded-xl border border-border bg-background px-4 py-3 text-left text-sm font-medium hover:border-primary"
+            type="button" @click="useSuggestion">
+            <span>{{ policy ? '深圳 P5 酒店住宿限额是多少？' : '会议延期两天，帮我看下行程受哪些影响' }}</span>
+            <ArrowRight class="size-4 shrink-0 text-primary" aria-hidden="true" />
           </button>
+          <div class="mt-3 flex max-w-xl flex-wrap justify-center gap-2">
+            <button v-for="promptText in quickPrompts" :key="promptText" type="button"
+              class="rounded-lg border border-border bg-muted/40 px-3 py-1.5 text-left text-xs text-muted-foreground hover:border-primary hover:text-foreground"
+              @click="fillSuggestion(promptText)">
+              {{ promptText }}
+            </button>
+          </div>
         </div>
         <div v-if="snapshot" class="agent-message-width grid content-start gap-4 py-5 sm:gap-6">
           <template v-for="turn in turns" :key="turn.runId">
             <div v-for="message in turn.messages" :key="message.id" class="flex items-start gap-2.5" :class="message.role === 'user' ? 'justify-end' : ''">
-              <span v-if="message.role === 'assistant'" class="grid size-8 shrink-0 place-items-center rounded-xl bg-[var(--coral-soft)] text-primary"><Sparkles class="size-4" aria-hidden="true" /></span>
+              <span v-if="message.role === 'assistant'" class="grid size-8 shrink-0 place-items-center rounded-lg border border-border bg-muted text-foreground">
+                <Sparkles class="size-3.5" aria-hidden="true" />
+              </span>
               <div class="max-w-[90%] rounded-2xl px-3.5 py-2.5 text-sm leading-[1.75] whitespace-pre-wrap break-words sm:text-base"
                 :class="message.role === 'user' ? 'bg-muted' : 'px-0'">
                 <span class="sr-only">{{ message.role === 'user' ? '你：' : `${heading}：` }}</span>{{ message.text }}
               </div>
             </div>
-            <AgentRunBlock v-for="block in turn.blocks" :key="block.id" :block="block" />
+            <AgentRunBlock v-for="block in turn.blocks" :key="block.id" :block="block" :run-id="turn.runId" />
           </template>
           <p v-if="unsupported" class="text-sm text-muted-foreground" role="status">当前无法显示部分卡片。</p>
           <p v-if="snapshot.status === 'interrupted' || snapshot.status === 'failed'" class="text-sm text-[var(--risk)]" role="status">
-            {{ snapshot.status === 'interrupted' ? '服务重启使本次运行中断。' : '本次运行失败。' }} 已保留会话，可以重新发送。
+            {{ snapshot.status === 'interrupted' ? '服务重启使本次运行中断。' : snapshot.errorCode === 'TRIP_BASE_CHANGED' ? '原行程已更新，请重新试算。' : '本次运行失败。' }} 已保留会话，可以重新发送。
           </p>
         </div>
       </div>
@@ -252,13 +369,94 @@ function useSuggestion() {
     </section>
 
     <aside v-if="policy" class="agent-context" aria-label="制度原文">
-      <h2 class="mb-4 flex items-center gap-2 text-sm font-semibold"><BookOpen class="size-4" aria-hidden="true" />制度原文</h2>
-      <p class="text-sm text-muted-foreground">回答引用的条款可以打开原文核对。</p>
+      <div class="grid gap-4">
+        <div class="flex items-center justify-between">
+          <h2 class="flex items-center gap-2 text-sm font-semibold"><BookOpen class="size-4" aria-hidden="true" />制度参考</h2>
+          <NuxtLink to="/policies" class="text-xs font-medium text-primary hover:underline">制度库</NuxtLink>
+        </div>
+
+        <UiCard v-if="allowances" class="overflow-hidden text-xs">
+          <div class="border-b border-border bg-muted/40 px-3.5 py-2 font-semibold text-muted-foreground">
+            适用口径（{{ allowances.department }} · {{ allowances.level }}）
+          </div>
+          <ul class="divide-y divide-border">
+            <li v-for="item in allowances.items.slice(0, 6)" :key="item.id" class="flex items-center justify-between gap-2 px-3.5 py-2">
+              <span class="text-muted-foreground">{{ item.label }}</span>
+              <NuxtLink :to="{ path: '/policies', query: { version: item.source.versionId, anchor: item.source.anchorId } }"
+                class="font-semibold text-foreground tabular-nums hover:text-primary hover:underline">
+                {{ item.limitText }}
+              </NuxtLink>
+            </li>
+          </ul>
+        </UiCard>
+
+        <UiCard v-if="citedSources.length" class="overflow-hidden text-xs">
+          <div class="border-b border-border bg-muted/40 px-3.5 py-2 font-semibold text-muted-foreground">本轮引用锚点</div>
+          <ul class="divide-y divide-border">
+            <li v-for="refItem in citedSources" :key="refItem.anchorId">
+              <NuxtLink :to="{ path: '/policies', query: { version: refItem.versionId, anchor: refItem.anchorId } }"
+                class="flex items-center justify-between gap-2 px-3.5 py-2 hover:bg-muted/50">
+                <div class="min-w-0">
+                  <p class="truncate font-medium text-foreground">{{ refItem.title ?? refItem.versionId }} {{ refItem.versionLabel }}</p>
+                  <p class="truncate font-mono text-[11px] text-muted-foreground">{{ refItem.applicableOn }}</p>
+                </div>
+                <ArrowUpRight class="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+              </NuxtLink>
+            </li>
+          </ul>
+        </UiCard>
+        <p v-else class="text-xs leading-relaxed text-muted-foreground">回答引用的条款可随时打开原文锚点或跳转到制度库对比版本。</p>
+      </div>
     </aside>
+
     <aside v-else class="agent-context" aria-label="当前差旅">
-      <h2 class="mb-4 flex items-center gap-2 text-sm font-semibold"><BriefcaseBusiness class="size-4" aria-hidden="true" />当前差旅</h2>
-      <TripSummary v-if="currentTrip" :trip="currentTrip" compact />
-      <p v-else class="text-sm text-muted-foreground">暂无行程信息</p>
+      <div class="grid gap-4">
+        <div class="flex items-center justify-between">
+          <h2 class="flex items-center gap-2 text-sm font-semibold"><BriefcaseBusiness class="size-4" aria-hidden="true" />当前差旅</h2>
+          <NuxtLink v-if="currentTrip" :to="`/trips/${currentTrip.id}`" class="text-xs font-medium text-primary hover:underline">完整账单</NuxtLink>
+        </div>
+
+        <TripSummary v-if="currentTrip" :trip="currentTrip" compact :breakdown="tripOverview?.terms" />
+        <p v-else class="text-sm text-muted-foreground">暂无行程信息</p>
+
+        <UiCard v-if="tripOverview?.terms" class="overflow-hidden text-xs">
+          <div class="border-b border-border bg-muted/40 px-3.5 py-2 font-semibold text-muted-foreground">基线与预算参考</div>
+          <dl class="divide-y divide-border tabular-nums">
+            <div class="flex justify-between px-3.5 py-2"><dt class="text-muted-foreground">关键会议日</dt><dd class="font-medium">{{ tripOverview.terms.meetingDate }}</dd></div>
+            <div class="flex justify-between px-3.5 py-2"><dt class="text-muted-foreground">原定返程</dt><dd class="font-medium">{{ tripOverview.terms.returnDate }}</dd></div>
+            <div class="flex justify-between px-3.5 py-2"><dt class="text-muted-foreground">改签费参考</dt><dd class="font-medium">{{ money(tripOverview.terms.changeFeeFen) }}</dd></div>
+            <div class="flex justify-between px-3.5 py-2"><dt class="text-muted-foreground">协议酒店参考</dt><dd class="font-medium">{{ money(tripOverview.terms.agreementNightFen) }}/晚</dd></div>
+            <div class="flex justify-between px-3.5 py-2"><dt class="text-muted-foreground">项目月度余额</dt><dd class="font-semibold">{{ money(tripOverview.terms.projectAvailableFen) }}</dd></div>
+          </dl>
+        </UiCard>
+
+        <UiCard v-if="activeScenarios.length" class="overflow-hidden text-xs">
+          <div class="border-b border-border bg-muted/40 px-3.5 py-2 font-semibold text-muted-foreground">当前对比摘要</div>
+          <ul class="divide-y divide-border tabular-nums">
+            <li v-for="item in activeScenarios" :key="item.draftId" class="flex items-center justify-between gap-2 px-3.5 py-2">
+              <div class="min-w-0">
+                <p class="truncate font-medium text-foreground">{{ item.label }}</p>
+                <p v-if="item.deltaFen !== undefined" class="text-[11px] text-muted-foreground">较原方案 {{ moneyChange(item.deltaFen) }}</p>
+              </div>
+              <div class="text-right">
+                <p class="font-semibold">{{ money(item.totalFen) }}</p>
+                <p v-if="item.excessFen" class="text-[11px] text-[var(--risk)]">超 {{ money(item.excessFen) }}</p>
+              </div>
+            </li>
+          </ul>
+        </UiCard>
+
+        <UiCard v-if="allowances?.items.length" class="overflow-hidden text-xs">
+          <div class="border-b border-border bg-muted/40 px-3.5 py-2 font-semibold text-muted-foreground">适用差标</div>
+          <ul class="divide-y divide-border">
+            <li v-for="item in allowances.items.slice(0, 4)" :key="item.id" class="flex items-center justify-between gap-2 px-3.5 py-2">
+              <span class="text-muted-foreground">{{ item.label }}</span>
+              <NuxtLink :to="{ path: '/policies', query: { version: item.source.versionId, anchor: item.source.anchorId } }"
+                class="font-semibold text-foreground tabular-nums hover:text-primary hover:underline">{{ item.limitText }}</NuxtLink>
+            </li>
+          </ul>
+        </UiCard>
+      </div>
     </aside>
   </div>
 </template>

@@ -33,9 +33,13 @@ export async function openDemoDatabase(path: string, testAccounts: boolean) {
       const add = db.prepare(`INSERT INTO demo_people (tenant_id, actor_id, account_id, organization, name, department, level, role)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (tenant_id, actor_id) DO NOTHING`);
       for (const args of testAccounts ? demoAccounts : demoAccounts.slice(0, 1)) add.run(...args);
-      db.prepare(`INSERT INTO demo_trips VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      db.prepare(`INSERT INTO demo_trips (tenant_id, actor_id, id, title, from_city, to_city, start_date, end_date, estimated_fen, budget_fen)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT (tenant_id, id) DO NOTHING`).run('lanxu', 'employee-chen', 'TRIP-001', '华南客户交付',
         '上海', '深圳', '2026-12-01', '2026-12-03', 250000, 300000);
+      db.prepare(`INSERT INTO demo_trip_change_terms VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT (tenant_id, trip_id) DO NOTHING`).run('lanxu', 'TRIP-001', '2026-12-02', '2026-12-03', 1,
+        120000, 90000, 40000, 35000, 45000, 28000, 2500, 500000);
       db.prepare('DELETE FROM demo_logins WHERE expires_at <= ?').run(Date.now());
       if (!testAccounts) db.exec(`DELETE FROM demo_logins WHERE (tenant_id, actor_id) IN
         (SELECT tenant_id, actor_id FROM demo_people WHERE account_id <> 'chen-yu')`);

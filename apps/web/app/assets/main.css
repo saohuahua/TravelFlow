@@ -102,7 +102,7 @@
   .agent-message-width { padding-inline: 1.5rem; }
 }
 @media (min-width: 1330px) {
-  .agent-grid { grid-template-columns: 13.25rem minmax(0, 1fr) 19.5rem; }
+  .agent-grid { grid-template-columns: 13.75rem minmax(0, 1fr) 21rem; }
   .agent-context { display: block; overflow-y: auto; border-left: 1px solid var(--border); padding: 1.125rem 1rem; }
 }
 @media (max-width: 767px) and (max-height: 520px) {

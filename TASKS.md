@@ -102,11 +102,18 @@ pnpm test:e2e
 
 **入口与出口**。`/agent → 变更影响 → 方案对比`。依赖切片 1 的可恢复运行流与切片 2 的规则计算和版本化政策快照。
 
-- [ ] 在 `packages/ai-core/src` 实现 Pi 适配器、工具网关、Skill 按需加载与证据账本基础，把工具结果及规则引用写为可追溯证据。
-- [ ] 固定依赖表的六个节点 `schedule`、`transport`、`hotel`、`incidentals`、`policy`、`budget`，接预算试算、不可变 `ScenarioDraft` 与 `CalculationSnapshot`。先用纯函数测不同输入，再接实际工具入口。`policy` 节点直接消费切片 2 的真实规则引擎和 `PolicySnapshot`，Mock Run 也使用同一规则路径。
-- [ ] 在 `/agent` 接通差旅会话的最小历史、变更影响与 A/B 方案对比卡片，显示分项、适用规则证据与超额。分支操作、运行中纠偏和正式提交由 3B 接通。
+**本轮执行顺序。** 先在 `packages/ai-core` 固定六节点依赖、日期、整数分和保留机票冲突的断言。随后接入 Pi 的只读工具、按需 Skill 和冻结制度查询，在 `apps/web/server` 把业务基线、草稿、计算和证据与 Run 事件一起保存。最后在 `/agent` 渲染影响明细、A/B 比较和制度引用，验证刷新、授权边界及正式行程原值。
+
+- [x] 在 `packages/ai-core/src` 实现 Pi 适配器、工具网关、Skill 按需加载与证据账本基础，把工具结果及规则引用写为可追溯证据。
+- [x] 固定依赖表的六个节点 `schedule`、`transport`、`hotel`、`incidentals`、`policy`、`budget`，接预算试算、不可变 `ScenarioDraft` 与 `CalculationSnapshot`。先用纯函数测不同输入，再接实际工具入口。`policy` 节点直接消费切片 2 的真实规则引擎和 `PolicySnapshot`，Mock Run 也使用同一规则路径。
+- [x] 在 `/agent` 接通差旅会话的最小历史、变更影响与 A/B 方案对比卡片，显示分项、适用规则证据与超额。分支操作、运行中纠偏和正式提交由 3B 接通。
 
 **验收。** A=¥3,800、增 ¥1,300、超 ¥800；B=¥3,460、超 ¥460。种子变更的政策判定及卡片锚点可追溯至切片 2 的正式规则和相同版本快照。基础方案计算和对比保持正式行程不变。
+
+### 本机验收记录 · 2026-12-09
+
+- 沿用锁定本机工具链执行 `pnpm typecheck`、`pnpm build`、`pnpm test`（34/34 通过）与 `pnpm test:e2e`（12/12 通过，覆盖 1440×900 与 390×844 双端）。所有测试在 Mock 模式下运行并验证租户/人员隔离、草稿快照不变性与流式恢复。[集成测试](apps/web/test/demo.test.mjs) · [方案对比测试](apps/web/test/trip-comparison.spec.mjs)
+- 完成第一阶段前端界面信息密度与现有数据接线优化：`/home` 接入四格核心指标条、动态待办与近期会话；`/trips` 与 `/trips/:tripId` 展示行程日程节点、费用基准账本、历史试算记录与目的地适用差标；`/profile` 直接渲染 `GET /api/me/allowances` 个人差标矩阵表；`/policies` 补充检索筛选与 V2/V3 差异对比；`/agent` 与 `/ask` 补全右栏上下文参考面板、差旅多轮历史回显与 A/B 对比摘要。[行程只读聚合](apps/web/server/lib/trip-store.ts) · [差标解析](apps/web/server/lib/policy-store.ts)
 
 ## 3B. Steering 增量重算、Session Tree 与持久化 HITL
 

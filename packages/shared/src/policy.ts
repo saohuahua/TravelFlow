@@ -8,6 +8,7 @@ export interface PolicyVersion {
   publishedAt: string;
   effectiveFrom: string;
   effectiveTo: string | null;
+  departmentScoped?: boolean;
 }
 
 export interface PolicySource {
@@ -45,3 +46,22 @@ export interface PolicySnapshot {
 }
 
 export type PolicyCategory = PolicyRule['category'];
+
+export interface EmployeeAllowanceItem {
+  id: string;
+  category: PolicyCategory;
+  label: string;
+  limitText: string;
+  amountFen?: number;
+  basis: string;
+  departmentSpecific: boolean;
+  source: PolicySource;
+}
+
+export interface EmployeeAllowances {
+  snapshotId: string | null;
+  department: string;
+  level: string;
+  effectiveDate: string;
+  items: EmployeeAllowanceItem[];
+}
