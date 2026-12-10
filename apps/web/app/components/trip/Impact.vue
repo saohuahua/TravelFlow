@@ -22,8 +22,10 @@ defineProps<{ impact: Extract<AgentUIBlock, { kind: 'trip_change_impact' }>['dat
         <div v-for="line in impact.lines" :key="line.label" class="flex items-baseline justify-between gap-2 py-2">
           <dt class="text-muted-foreground">{{ line.label }}</dt>
           <dd class="text-right">
-            <span class="font-medium">{{ moneyChange(line.deltaFen) }}</span>
-            <span class="ml-1.5 text-xs text-muted-foreground">→ {{ money(line.amountFen) }}</span>
+            <span class="text-xs text-muted-foreground line-through">{{ money(line.amountFen - line.deltaFen) }}</span>
+            <span class="mx-1 text-xs text-muted-foreground">→</span>
+            <span class="font-medium">{{ money(line.amountFen) }}</span>
+            <span class="ml-1.5 text-xs text-primary">({{ moneyChange(line.deltaFen) }})</span>
           </dd>
         </div>
         <div class="flex items-baseline justify-between gap-2 pt-2.5 font-semibold">
@@ -31,6 +33,7 @@ defineProps<{ impact: Extract<AgentUIBlock, { kind: 'trip_change_impact' }>['dat
           <dd>{{ money(impact.totalFen) }} <span class="font-normal text-muted-foreground">/ {{ money(impact.budgetFen) }}</span></dd>
         </div>
       </dl>
+      <UiComplianceMeter :actual-fen="impact.totalFen" :budget-fen="impact.budgetFen" compact />
     </div>
     <div class="flex flex-wrap items-center justify-between gap-2 border-t border-border bg-muted/30 px-4 py-2 sm:px-5">
       <p v-if="impact.excessFen > 0" class="flex items-center gap-1.5 text-sm font-medium text-[var(--risk)] tabular-nums">

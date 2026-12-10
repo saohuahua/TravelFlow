@@ -53,6 +53,36 @@ export function reduceRun(state: RunSnapshot, event: AppEvent): RunSnapshot | nu
       ? { ...approval, status: event.payload.status } : approval) };
     case 'steering.accepted': return event.payload.summary ? { ...next, messages: [...state.messages,
       { id: event.payload.steeringId, role: 'user', text: event.payload.summary, complete: true }] } : next;
+    case 'tool.status': {
+      const existing = state.toolCalls ?? [];
+      const { toolCallId, name, status, errorCode } = event.payload;
+      const idx = existing.findIndex((item) => item.toolCallId === toolCallId && item.revision === event.revision);
+      const prev = idx >= 0 ? existing[idx] : undefined;
+      const updated = {
+        toolCallId,
+        name,
+        status,
+        revision: event.revision,
+        ...(prev?.startedAt ? { startedAt: prev.startedAt } : event.at ? { startedAt: event.at } : {}),
+        ...(status !== 'running' && event.at ? { endedAt: event.at } : {}),
+        ...(errorCode ? { errorCode } : {}),
+      };
+      const toolCalls = idx >= 0 ? existing.map((item, i) => i === idx ? updated : item) : [...existing, updated];
+      return { ...next, toolCalls };
+    }
+    case 'retrieval.stage': {
+      const existing = state.retrievalStages ?? [];
+      const { stage, count, candidates, errorCode, startedAt } = event.payload;
+      const entry = {
+        stage,
+        count,
+        revision: event.revision,
+        ...(candidates ? { candidates } : {}),
+        ...(errorCode ? { errorCode } : {}),
+        ...(startedAt ?? event.at ? { startedAt: startedAt ?? event.at } : {}),
+      };
+      return { ...next, retrievalStages: [...existing, entry] };
+    }
     default: return next;
   }
 }

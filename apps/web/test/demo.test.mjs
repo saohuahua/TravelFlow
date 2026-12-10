@@ -179,6 +179,10 @@ test('trip comparison persists two calculations with one frozen policy and leave
   assert.ok(populatedHome.todos.some(({ kind }) => kind === 'trip_comparison'));
   const sessionDetail = await json(await request(`/sessions/${created.id}`, { cookie }), 200);
   assert.equal(sessionDetail.travelHistory.length, 1);
+  const trajectory = await json(await request(`/runs/${ref.runId}/trajectory`, { cookie }), 200);
+  assert.equal(trajectory.recomputedNodes.length, 6);
+  assert.ok(trajectory.steps.some(({ kind, detail }) => kind === 'tool' && detail === 'propose_trip_change'));
+  assert.equal((await request(`/runs/${ref.runId}/trajectory`, { cookie: other })).status, 404);
   assert.deepEqual(await json(await run(cookie, created, 'comparison-run'), 201), ref);
   const db = new DatabaseSync(database, { readOnly: true });
   try {

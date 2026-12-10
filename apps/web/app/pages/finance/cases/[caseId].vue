@@ -48,104 +48,126 @@ watch(() => data.value?.status, () => { operation.value = null; reason.value = '
 </script>
 
 <template>
-  <main class="mx-auto grid w-full max-w-[1480px] gap-4 px-4 py-7 sm:px-8">
-    <header class="flex flex-wrap items-center justify-between gap-3">
-      <div>
-        <NuxtLink to="/finance" class="inline-flex min-h-11 items-center text-sm font-medium text-primary">返回财务队列</NuxtLink>
-        <h1 class="text-2xl font-semibold">报销稽核</h1>
-        <p v-if="data" class="mt-1 text-sm text-muted-foreground">{{ data.tripTitle }} · {{ data.tripId }} · 快照 {{ data.snapshot.number }}</p>
-      </div>
-      <span v-if="data" class="rounded border border-border bg-muted px-3 py-1 text-sm">{{ reimbursementStatusLabels[data.status] }}</span>
-    </header>
-    <div v-if="error" role="alert" class="grid gap-2 rounded-lg border border-border p-4">
-      <p>{{ errorStatus(error) === 404 ? '在授权项目中找不到该报销单。' : '当前无法打开报销单。' }}</p>
-      <NuxtLink to="/auth?next=/finance" class="text-sm font-medium text-primary">切换演示账号</NuxtLink>
-    </div>
-    <template v-else-if="data">
-      <nav aria-label="稽核分栏" class="grid grid-cols-3 gap-1 rounded-lg bg-muted p-1 lg:hidden">
-        <button v-for="tab in ([['review', '审核结论'], ['evidence', '凭证与时间线'], ['policy', '适用制度']] as const)" :key="tab[0]"
-          type="button" :aria-pressed="panel === tab[0]" class="min-h-11 rounded-md px-2 text-sm"
-          :class="panel === tab[0] ? 'bg-background font-semibold' : 'text-muted-foreground'" @click="panel = tab[0]">{{ tab[1] }}</button>
-      </nav>
-      <div class="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.25fr)_minmax(0,0.85fr)]">
-        <div class="min-w-0 lg:block" :class="panel === 'evidence' ? 'block' : 'hidden'">
-          <FinanceCaseEvidence :case-id="data.id" :snapshot="data.snapshot" />
+  <div class="min-h-dvh bg-muted/40">
+    <main class="mx-auto grid w-full max-w-[1480px] gap-4 px-4 py-7 sm:px-8">
+      <header class="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <NuxtLink to="/finance" class="inline-flex min-h-11 items-center text-sm font-medium text-primary">返回财务队列</NuxtLink>
+          <h1 class="text-2xl font-bold tracking-tight">报销稽核</h1>
+          <p v-if="data" class="mt-1 text-sm text-muted-foreground">{{ data.tripTitle }} · {{ data.tripId }} · 快照 {{ data.snapshot.number }}</p>
         </div>
-        <div class="min-w-0 lg:block" :class="panel === 'review' ? 'block' : 'hidden'">
-          <UiCard as="section" aria-label="审核结论" class="grid content-start gap-4 p-4 sm:p-5">
-            <div class="flex items-center justify-between gap-2">
-              <h2 class="font-semibold">审核结论</h2>
-              <p class="text-lg font-semibold tabular-nums">{{ money(data.totalFen) }}</p>
-            </div>
-            <dl v-if="budget" class="grid grid-cols-2 gap-3 rounded-md bg-muted p-3 text-sm">
-              <div><dt class="text-muted-foreground">行程批准预算</dt><dd>{{ money(budget.tripBudgetFen) }}</dd></div>
-              <div><dt class="text-muted-foreground">项目可用余额</dt><dd>{{ budget.projectAvailableFen === null ? '待核对' : money(budget.projectAvailableFen) }}</dd></div>
-            </dl>
-            <ul class="grid gap-2 text-sm" aria-label="费用核对">
-              <li v-for="event in data.snapshot.precheck.events" :key="event.id" class="grid gap-1 border-b border-border pb-2">
-                <div class="flex justify-between gap-2"><span>{{ receiptCategoryLabels[event.category] }}</span><span>{{ money(event.eligibleFen) }}</span></div>
-                <p v-if="event.missing.length || event.conflicts.length" class="text-xs text-[var(--risk)]">
-                  {{ [...event.missing, ...event.conflicts].map((code) => receiptEvidenceLabels[code] ?? code).join(' · ') }}
-                </p>
-              </li>
-              <li v-for="item in data.snapshot.precheck.unlinked" :key="item.attachmentId">
-                未入账凭证 {{ item.amountFen === null ? '金额待核对' : money(item.amountFen) }}
-              </li>
-            </ul>
-            <ul v-if="hasRisk" class="grid gap-1 text-sm text-[var(--risk)]" aria-label="预检风险">
-              <li v-for="risk in data.snapshot.precheck.warnings" :key="`${risk.code}:${risk.eventId ?? ''}`">
-                {{ receiptEvidenceLabels[risk.code] ?? risk.code }}{{ risk.amountFen ? ` · ${money(risk.amountFen)}` : '' }}
-              </li>
-            </ul>
-            <div v-if="data.returnReason" class="grid gap-1 rounded-md border border-border p-3 text-sm">
-              <p class="font-medium">上次退回理由</p><p class="break-words">{{ data.returnReason }}</p>
-            </div>
-            <div v-if="previous" class="grid gap-1 rounded-md border border-border p-3 text-sm" aria-label="补件差异">
-              <h3 class="font-semibold">补件差异</h3>
-              <p>快照 {{ previous.number }} → {{ data.snapshot.number }} · 金额 {{ moneyChange(data.totalFen - previous.precheck.totalFen) }}</p>
-              <ul v-if="added.length" class="list-disc pl-5">
-                <li v-for="item in added" :key="item.id" class="break-all">{{ item.name }}</li>
+        <span v-if="data" class="rounded-lg border border-border bg-card px-3 py-1.5 text-sm font-medium">{{ reimbursementStatusLabels[data.status] }}</span>
+      </header>
+
+      <UiCard v-if="data" class="p-4">
+        <TripReimbursementStepper :status="data.status" />
+      </UiCard>
+
+      <div v-if="error" role="alert" class="grid gap-2 rounded-lg border border-border bg-card p-4">
+        <p>{{ errorStatus(error) === 404 ? '在授权项目中找不到该报销单。' : '当前无法打开报销单。' }}</p>
+        <NuxtLink to="/auth?next=/finance" class="text-sm font-medium text-primary">切换演示账号</NuxtLink>
+      </div>
+
+      <template v-else-if="data">
+        <nav aria-label="稽核分栏" class="grid grid-cols-3 gap-1 rounded-lg bg-muted p-1 lg:hidden">
+          <button v-for="tab in ([['review', '审核结论'], ['evidence', '凭证与时间线'], ['policy', '适用制度']] as const)" :key="tab[0]"
+            type="button" :aria-pressed="panel === tab[0]" class="min-h-11 rounded-md px-2 text-sm"
+            :class="panel === tab[0] ? 'bg-background font-semibold' : 'text-muted-foreground'" @click="panel = tab[0]">{{ tab[1] }}</button>
+        </nav>
+
+        <div class="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.25fr)_minmax(0,0.85fr)]">
+          <div class="min-w-0 lg:block" :class="panel === 'evidence' ? 'block' : 'hidden'">
+            <FinanceCaseEvidence :case-id="data.id" :snapshot="data.snapshot" />
+          </div>
+
+          <div class="min-w-0 lg:block" :class="panel === 'review' ? 'block' : 'hidden'">
+            <UiCard as="section" aria-label="审核结论" class="grid content-start gap-4 p-4 sm:p-5">
+              <div class="flex items-center justify-between gap-2">
+                <h2 class="font-semibold">审核结论</h2>
+                <p class="text-xl font-semibold tabular-nums">{{ money(data.totalFen) }}</p>
+              </div>
+
+              <UiComplianceMeter v-if="budget" label="报销总额 vs 行程预算" :actual-fen="data.totalFen" :budget-fen="budget.tripBudgetFen" />
+
+              <dl v-if="budget" class="grid grid-cols-2 gap-px overflow-hidden rounded-lg border border-border bg-border text-sm tabular-nums">
+                <div class="bg-muted/30 px-3 py-2.5"><dt class="text-xs text-muted-foreground">行程批准预算</dt><dd class="mt-0.5 font-medium">{{ money(budget.tripBudgetFen) }}</dd></div>
+                <div class="bg-muted/30 px-3 py-2.5"><dt class="text-xs text-muted-foreground">项目可用余额</dt><dd class="mt-0.5 font-medium">{{ budget.projectAvailableFen === null ? '待核对' : money(budget.projectAvailableFen) }}</dd></div>
+              </dl>
+
+              <ul class="divide-y divide-border text-sm" aria-label="费用核对">
+                <li v-for="event in data.snapshot.precheck.events" :key="event.id" class="grid gap-1 py-2.5">
+                  <div class="flex justify-between gap-2">
+                    <span class="font-medium">{{ receiptCategoryLabels[event.category] }}</span>
+                    <span class="font-semibold tabular-nums">{{ money(event.eligibleFen) }}</span>
+                  </div>
+                  <p v-if="event.missing.length || event.conflicts.length" class="text-xs text-[var(--risk)]">
+                    {{ [...event.missing, ...event.conflicts].map((code) => receiptEvidenceLabels[code] ?? code).join(' · ') }}
+                  </p>
+                </li>
+                <li v-for="item in data.snapshot.precheck.unlinked" :key="item.attachmentId" class="py-2.5 text-xs text-muted-foreground">
+                  未入账凭证 {{ item.amountFen === null ? '金额待核对' : money(item.amountFen) }}
+                </li>
               </ul>
-            </div>
-            <div v-if="data.pendingAction" class="grid gap-2 rounded-md border border-border p-3 text-sm">
-              <p>{{ data.pendingAction.summary }}</p>
-              <div class="flex flex-wrap gap-2">
-                <UiButton class="min-h-11" :disabled="busy" @click="resolve(data.pendingAction!, 'approve')">
-                  {{ actionLabel[data.pendingAction.requiredCapability] ?? '确认操作' }}
-                </UiButton>
-                <UiButton variant="outline" class="min-h-11" :disabled="busy" @click="resolve(data.pendingAction!, 'reject')">取消确认</UiButton>
+
+              <ul v-if="hasRisk" class="grid gap-1 rounded-lg border border-[var(--risk)]/25 bg-[#fef2f2]/60 p-3 text-sm text-[var(--risk)]" aria-label="预检风险">
+                <li v-for="risk in data.snapshot.precheck.warnings" :key="`${risk.code}:${risk.eventId ?? ''}`">
+                  {{ receiptEvidenceLabels[risk.code] ?? risk.code }}{{ risk.amountFen ? ` · ${money(risk.amountFen)}` : '' }}
+                </li>
+              </ul>
+
+              <div v-if="data.returnReason" class="grid gap-1 rounded-lg border border-border bg-muted/30 p-3 text-sm">
+                <p class="font-medium">上次退回理由</p><p class="break-words">{{ data.returnReason }}</p>
               </div>
-            </div>
-            <div v-else-if="data.canReview && data.status === 'in_review'" class="grid gap-3">
-              <div class="flex flex-wrap gap-2">
-                <UiButton variant="outline" class="min-h-11" :disabled="busy" @click="openOperation('return')">退回补件</UiButton>
-                <UiButton class="min-h-11" :disabled="busy" @click="openOperation('approve')">批准报销</UiButton>
+
+              <div v-if="previous" class="grid gap-1 rounded-lg border border-primary/30 bg-[var(--coral-soft)]/50 p-3 text-sm" aria-label="补件差异">
+                <h3 class="font-semibold text-primary">补件差异</h3>
+                <p class="tabular-nums">快照 {{ previous.number }} → {{ data.snapshot.number }} · 金额 {{ moneyChange(data.totalFen - previous.precheck.totalFen) }}</p>
+                <ul v-if="added.length" class="list-disc pl-5 text-xs">
+                  <li v-for="item in added" :key="item.id" class="break-all">{{ item.name }}</li>
+                </ul>
               </div>
-              <form v-if="operation" class="grid gap-3 rounded-md border border-border p-3 text-sm"
-                @submit.prevent="prepare(operation === 'return' ? 'reimbursement.return' : 'reimbursement.approve')">
-                <label class="grid gap-1">{{ operation === 'return' ? '退回理由' : '审核说明' }}
-                  <textarea v-model="reason" rows="3" maxlength="500" class="min-h-16 rounded-md border border-border p-2"
-                    :required="operation === 'return' || hasRisk" />
-                </label>
-                <fieldset v-if="operation === 'return'" class="grid gap-1 sm:grid-cols-2">
-                  <legend class="font-medium">待补件项</legend>
-                  <label v-for="item in supplements" :key="item" class="flex min-h-9 items-center gap-2">
-                    <input v-model="missing" type="checkbox" :value="item">{{ labels[item] }}
+
+              <div v-if="data.pendingAction" class="grid gap-2 rounded-lg border border-border bg-muted/30 p-3 text-sm">
+                <p>{{ data.pendingAction.summary }}</p>
+                <div class="flex flex-wrap gap-2">
+                  <UiButton class="min-h-11" :disabled="busy" @click="resolve(data.pendingAction!, 'approve')">
+                    {{ actionLabel[data.pendingAction.requiredCapability] ?? '确认操作' }}
+                  </UiButton>
+                  <UiButton variant="outline" class="min-h-11" :disabled="busy" @click="resolve(data.pendingAction!, 'reject')">取消确认</UiButton>
+                </div>
+              </div>
+              <div v-else-if="data.canReview && data.status === 'in_review'" class="grid gap-3">
+                <div class="flex flex-wrap gap-2">
+                  <UiButton variant="outline" class="min-h-11" :disabled="busy" @click="openOperation('return')">退回补件</UiButton>
+                  <UiButton class="min-h-11" :disabled="busy" @click="openOperation('approve')">批准报销</UiButton>
+                </div>
+                <form v-if="operation" class="grid gap-3 rounded-lg border border-border p-3 text-sm"
+                  @submit.prevent="prepare(operation === 'return' ? 'reimbursement.return' : 'reimbursement.approve')">
+                  <label class="grid gap-1">{{ operation === 'return' ? '退回理由' : '审核说明' }}
+                    <textarea v-model="reason" rows="3" maxlength="500" class="min-h-16 rounded-md border border-border bg-background p-2"
+                      :required="operation === 'return' || hasRisk" />
                   </label>
-                </fieldset>
-                <UiButton type="submit" variant="outline" class="min-h-11 justify-self-start"
-                  :disabled="busy || (operation === 'return' && !missing.length)">{{ operation === 'return' ? '生成退回确认' : '生成批准确认' }}</UiButton>
-              </form>
-            </div>
-            <UiButton v-else-if="data.canReview" class="min-h-11 justify-self-start" :disabled="busy"
-              @click="prepare('reimbursement.claim')">{{ data.status === 'resubmitted' ? '开始复核' : '开始审核' }}</UiButton>
-            <p v-if="failure" role="alert" class="text-sm text-[var(--risk)]">{{ failure }}</p>
-          </UiCard>
+                  <fieldset v-if="operation === 'return'" class="grid gap-1 sm:grid-cols-2">
+                    <legend class="font-medium">待补件项</legend>
+                    <label v-for="item in supplements" :key="item" class="flex min-h-9 items-center gap-2">
+                      <input v-model="missing" type="checkbox" :value="item">{{ labels[item] }}
+                    </label>
+                  </fieldset>
+                  <UiButton type="submit" variant="outline" class="min-h-11 justify-self-start"
+                    :disabled="busy || (operation === 'return' && !missing.length)">{{ operation === 'return' ? '生成退回确认' : '生成批准确认' }}</UiButton>
+                </form>
+              </div>
+              <UiButton v-else-if="data.canReview" class="min-h-11 justify-self-start" :disabled="busy"
+                @click="prepare('reimbursement.claim')">{{ data.status === 'resubmitted' ? '开始复核' : '开始审核' }}</UiButton>
+              <p v-if="failure" role="alert" class="text-sm text-[var(--risk)]">{{ failure }}</p>
+            </UiCard>
+          </div>
+
+          <div class="min-w-0 lg:block" :class="panel === 'policy' ? 'block' : 'hidden'">
+            <FinanceCasePolicy :case-id="data.id" :snapshot="data.snapshot" />
+          </div>
         </div>
-        <div class="min-w-0 lg:block" :class="panel === 'policy' ? 'block' : 'hidden'">
-          <FinanceCasePolicy :case-id="data.id" :snapshot="data.snapshot" />
-        </div>
-      </div>
-    </template>
-  </main>
+      </template>
+    </main>
+  </div>
 </template>

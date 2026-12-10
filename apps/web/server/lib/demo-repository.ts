@@ -85,11 +85,14 @@ export function readSessionDetail(db: DatabaseSync, scope: Scope, id: string, br
   const { rowId, ...session } = readSessionBranch(db, scope, id, branchId);
   const recent = branchHistory(db, scope, rowId, 12).reverse();
   if (session.kind === 'policy') {
-    const policyHistory = recent.map(({ runId, messages, blocks }) => ({ runId, messages, blocks }));
+    const policyHistory = recent.map(({ runId, messages, blocks, retrievalStages }) => ({
+      runId, messages, blocks, ...(retrievalStages?.length ? { retrievalStages } : {}),
+    }));
     return { ...session, policyHistory };
   }
-  const travelHistory = recent.map(({ runId, messages, blocks, status, mode, revision, errorCode }) =>
-    ({ runId, messages, blocks, status, mode, revision, ...(errorCode ? { errorCode } : {}) }));
+  const travelHistory = recent.map(({ runId, messages, blocks, status, mode, revision, errorCode, toolCalls }) =>
+    ({ runId, messages, blocks, status, mode, revision,
+      ...(errorCode ? { errorCode } : {}), ...(toolCalls?.length ? { toolCalls } : {}) }));
   const branches = db.prepare(`SELECT branch_id AS branchId, parent_branch_id AS parentBranchId, fork_node_id AS forkNodeId,
     head_id AS headId FROM demo_sessions WHERE tenant_id = ? AND actor_id = ?
     AND COALESCE(root_session_id, id) = ? ORDER BY rowid`).all(...owner(scope), id) as unknown as SessionBranch[];

@@ -1,24 +1,27 @@
 <script setup lang="ts">
 import { receiptKindLabels, reimbursementStatusLabels, type ReceiptPrecheck, type ReimbursementDetail } from '@travelflow/shared/receipt';
-import { money } from '~/lib/ui';
+import { money, moneyChange } from '~/lib/ui';
 
-const props = defineProps<{ tripId: string; precheck: ReceiptPrecheck }>();
+const props = defineProps<{ tripId: string; precheck: ReceiptPrecheck | null }>();
+const emit = defineEmits<{ status: [value: ReimbursementDetail['status'] | null] }>();
 const path = computed(() => `/api/trips/${encodeURIComponent(props.tripId)}/reimbursements`);
 const request = useRequestFetch();
 const { data, error, refresh } = await useAsyncData(() => `reimbursement-${props.tripId}`,
   () => request<ReimbursementDetail | null>(path.value));
+watch(data, (value) => emit('status', value?.status ?? null), { immediate: true });
 const { busy, failure, write, propose, resolve } = useReimbursementActions(refresh);
-const requiresRefresh = computed(() => data.value?.status === 'draft' && props.precheck.version !== data.value.snapshot.precheck.version);
-const editedSinceReturn = computed(() => data.value?.status === 'returned' && props.precheck.version !== data.value.snapshot.precheck.version);
+const requiresRefresh = computed(() => Boolean(props.precheck && data.value?.status === 'draft' && props.precheck.version !== data.value.snapshot.precheck.version));
+const editedSinceReturn = computed(() => Boolean(props.precheck && data.value?.status === 'returned' && props.precheck.version !== data.value.snapshot.precheck.version));
 
 function newDraft() {
+  if (!props.precheck) return;
   return write(path.value, { expectedEvidenceVersion: props.precheck.version,
     ...(data.value?.status === 'draft' ? { expectedVersion: data.value.version } : {}) });
 }
 
 function prepare(resubmit: boolean) {
   const claim = data.value;
-  if (!claim) return;
+  if (!claim || !props.precheck) return;
   return propose({ kind: resubmit ? 'reimbursement.resubmit' : 'reimbursement.submit',
     caseId: claim.id, expectedVersion: claim.version,
     ...(resubmit ? { expectedEvidenceVersion: props.precheck.version } : {}) });
@@ -26,20 +29,33 @@ function prepare(resubmit: boolean) {
 </script>
 
 <template>
-  <UiCard as="section" aria-label="行程报销" class="grid gap-3 p-4 text-sm sm:p-5">
+  <UiCard v-if="precheck?.attachments.length" as="section" aria-label="行程报销" class="grid gap-3.5 p-4 text-sm sm:p-5">
     <div class="flex flex-wrap items-center justify-between gap-2">
       <h2 class="font-semibold">行程报销</h2>
-      <span v-if="data">{{ reimbursementStatusLabels[data.status] }} · 快照 {{ data.snapshot.number }}</span>
+      <span v-if="data" class="rounded bg-muted px-2 py-0.5 text-xs font-medium text-foreground">
+        {{ reimbursementStatusLabels[data.status] }} · 快照 {{ data.snapshot.number }}
+      </span>
     </div>
+
+    <TripReimbursementStepper :status="data?.status ?? null" />
+
     <div v-if="error" class="flex gap-2">暂时无法读取报销单<UiButton variant="outline" @click="refresh()">重试</UiButton></div>
     <template v-else-if="data">
-      <p>快照确认金额 <strong>{{ money(data.snapshot.precheck.totalFen) }}</strong></p>
-      <div v-if="data.status === 'returned'" class="grid gap-1 rounded-md bg-muted p-3" aria-label="待补件">
-        <p class="font-medium">退回理由</p>
-        <p class="break-words">{{ data.returnReason }}</p>
-        <p v-if="data.missingItems.length">待补件 {{ data.missingItems.map((kind) => receiptKindLabels[kind as keyof typeof receiptKindLabels] ?? '其他材料').join('、') }}</p>
+      <div class="flex items-baseline justify-between gap-2 border-t border-border pt-3 tabular-nums">
+        <span class="text-muted-foreground">快照确认金额</span>
+        <strong class="text-base">{{ money(data.snapshot.precheck.totalFen) }}</strong>
       </div>
-      <div v-if="data.pendingAction" class="grid gap-2 rounded-md border border-border p-3">
+      <p v-if="data.previousSnapshot" class="text-xs text-muted-foreground tabular-nums">
+        较上版快照 {{ data.previousSnapshot.number }} 变化 {{ moneyChange(data.snapshot.precheck.totalFen - data.previousSnapshot.precheck.totalFen) }}
+      </p>
+      <div v-if="data.status === 'returned'" class="grid gap-1 rounded-lg border border-[var(--risk)]/30 bg-[#fef2f2]/60 p-3" aria-label="待补件">
+        <p class="font-medium text-[var(--risk)]">退回理由</p>
+        <p class="break-words">{{ data.returnReason }}</p>
+        <p v-if="data.missingItems.length" class="text-xs text-[var(--risk)]">
+          待补件 {{ data.missingItems.map((kind) => receiptKindLabels[kind as keyof typeof receiptKindLabels] ?? '其他材料').join('、') }}
+        </p>
+      </div>
+      <div v-if="data.pendingAction" class="grid gap-2 rounded-lg border border-border bg-muted/30 p-3">
         <p>{{ data.pendingAction.summary }}</p>
         <div class="flex flex-wrap gap-2">
           <UiButton type="button" class="min-h-11" :disabled="busy" @click="resolve(data.pendingAction!, 'approve')">

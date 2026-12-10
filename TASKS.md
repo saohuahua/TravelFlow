@@ -172,6 +172,7 @@ pnpm test:e2e
 - Token 卡分别显示字符估算与模型服务回传。用隔离响应验证 Model Studio 的 `usage.total_tokens`，Mock 页面显示实测不可用。本轮未配置 Live 凭据，没有实际外部计量。 [Embedding 回传字段](https://www.alibabacloud.com/help/en/model-studio/text-embedding-synchronous-api) · [Rerank 回传字段](https://www.alibabacloud.com/help/en/model-studio/text-rerank-api)
 - `lodging-replay-v1` 重放 20 笔一晚住宿。V3 的 ¥500/晚与 V4 草案的 ¥450/晚分别超标 5/20 和 10/20，新增 5 笔，理论可报从 ¥9,350 降至 ¥8,950。逐样本模型调用 0 次。制度、行程、预算、会话和报销等正式表重放前后哈希一致。测试覆盖重复键、并发重放、草案哈希不符、跨租户拒绝、同输入同结果哈希与重启后读取。
 - Node 24.19.0、pnpm 12.8.1、Nuxt 4.7.1、Pi 1.8.0。通过 `pnpm build`、`pnpm typecheck`、`pnpm test`（51 项）和 `pnpm test:e2e --workers=4`（Chrome 桌面和 390px 手机共 24 项）。首页验收用独立数据库验证无待办种子。正式 Eval 执行和报告随切片 6 接入。
+- 2026-12-10 全端可视化与 Agent 轨迹重构验收：通过 `pnpm typecheck`、`pnpm build`、`pnpm test`（52/52）与 `pnpm exec playwright test --workers=4`（24/24，覆盖 1440×900 与 390×844）。新增运行态轨迹投影 `GET /api/runs/:id/trajectory`、对话内可折叠轨迹条、6 节点依赖计算图、RAG 7 步检索漏斗、红绿灯合规标尺、全周期旅程条与报销六态步进器，并强化 `/ai` Trace 时间标尺、排名变化与沙盒价位分布柱图。[轨迹接口](apps/web/server/api/runs/[id]/trajectory.get.ts) · [计算依赖图](apps/web/app/components/trip/DependencyGraph.vue) · [Trace 工作台](apps/web/app/components/ai/Trace.vue)
 
 ## 6. Eval 接入与发布门槛
 

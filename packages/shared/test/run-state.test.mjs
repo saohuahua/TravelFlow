@@ -29,3 +29,24 @@ test('advancing a revision consumes stale events and final text replaces the inc
     type: 'message.completed', payload: { messageId: 'assistant', text: '正式终稿' } });
   assert.deepEqual(completed.messages, [{ id: 'assistant', role: 'assistant', complete: true, text: '正式终稿' }]);
 });
+
+test('tool.status and retrieval.stage events project into snapshot trajectory without breaking older revision isolation', () => {
+  const startedTool = reduceRun(state, {
+    ...delta, seq: 1, type: 'tool.status',
+    payload: { toolCallId: 'call-1', name: 'propose_trip_change', status: 'running' },
+  });
+  assert.equal(startedTool.toolCalls.length, 1);
+  assert.equal(startedTool.toolCalls[0].status, 'running');
+  const finishedTool = reduceRun(startedTool, {
+    ...delta, seq: 2, type: 'tool.status',
+    payload: { toolCallId: 'call-1', name: 'propose_trip_change', status: 'succeeded' },
+  });
+  assert.equal(finishedTool.toolCalls.length, 1);
+  assert.equal(finishedTool.toolCalls[0].status, 'succeeded');
+  const withStage = reduceRun(finishedTool, {
+    ...delta, seq: 3, type: 'retrieval.stage',
+    payload: { stage: 'filter', count: 18 },
+  });
+  assert.equal(withStage.retrievalStages.length, 1);
+  assert.equal(withStage.retrievalStages[0].count, 18);
+});

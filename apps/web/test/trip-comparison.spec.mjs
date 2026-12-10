@@ -21,6 +21,7 @@ test('the agent compares the two scenarios and opens the exact policy cell after
   await expect(page.getByText('与 V2 差异对比')).toBeVisible();
 
   await page.goto('/trips/TRIP-001');
+  await expect(page.getByRole('navigation', { name: '差旅全周期进度' })).toBeVisible();
   await expect(page.getByRole('region', { name: '费用基准与预算池明细' })).toContainText('¥1,200');
   await expect(page.getByRole('region', { name: '变更试算记录' })).toContainText('B · 协议酒店');
   await page.goto('/home');

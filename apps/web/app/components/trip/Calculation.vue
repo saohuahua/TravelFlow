@@ -32,6 +32,7 @@ watch(open, (value) => { if (value) void load(); });
     <div v-else-if="failed" role="alert" class="grid justify-items-start gap-2 text-sm">无法读取这份试算。<UiButton variant="outline" @click="load">重试</UiButton></div>
     <div v-else-if="detail" class="grid gap-4">
       <div><h3 class="text-lg font-semibold">{{ detail.title }}</h3><p class="text-sm text-muted-foreground">{{ detail.tripId }} · {{ detail.schedule.returnDate }} 返程</p></div>
+      <UiComplianceMeter label="预算占用对照" :actual-fen="detail.totals.totalFen" :budget-fen="detail.totals.budgetFen" />
       <dl class="grid grid-cols-2 gap-2 border-y border-border py-3 text-sm tabular-nums">
         <dt>原行程预计</dt><dd class="text-right">{{ money(detail.totals.baselineFen) }}</dd>
         <dt>变更后预计</dt><dd class="text-right font-semibold">{{ money(detail.totals.totalFen) }}</dd>
@@ -40,6 +41,9 @@ watch(open, (value) => { if (value) void load(); });
         <dt v-if="detail.totals.excessFen" class="text-[var(--risk)]">超批准预算</dt>
         <dd v-if="detail.totals.excessFen" class="text-right font-semibold text-[var(--risk)]">{{ money(detail.totals.excessFen) }}</dd>
       </dl>
+      <TripDependencyGraph :recomputed-nodes="detail.recomputedNodes" :return-date="detail.schedule.returnDate"
+        :transport-fen="detail.lines[0]?.amountFen" :hotel-fen="detail.lines[1]?.amountFen" :incidentals-fen="detail.lines[2]?.amountFen"
+        :policy-status="detail.policy.status" :total-fen="detail.totals.totalFen" :excess-fen="detail.totals.excessFen" />
       <div class="grid gap-2 text-sm">
         <p>{{ statuses[detail.policy.status] }}</p>
         <NuxtLink v-for="source in detail.policy.sources" :key="source.anchorId"

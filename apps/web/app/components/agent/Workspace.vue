@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ArrowDown, ArrowRight, ArrowUpRight, BookOpen, BriefcaseBusiness, History, PanelRight, Sparkles } from 'lucide-vue-next';
 import type { EmployeeAllowances, PolicySource } from '@travelflow/shared/policy';
-import type { AgentUIBlock, DemoTrip, Identity, RunReference, SessionDetail, SessionSummary } from '@travelflow/shared/protocol';
+import type { AgentUIBlock, DemoTrip, Identity, RunReference, RunSnapshot, RunTrajectoryView, SessionDetail, SessionSummary } from '@travelflow/shared/protocol';
 import type { TripOverview, TripSteering } from '@travelflow/shared/trip';
 import { isRunActive } from '@travelflow/shared/run-state';
 import { errorStatus, money, moneyChange } from '~/lib/ui';
@@ -23,6 +23,7 @@ const session = shallowRef<SessionDetail | null>(null);
 const draft = ref('');
 const mounted = ref(false);
 const historyOpen = ref(false);
+const contextTab = ref<'context' | 'trajectory'>('context');
 const selecting = ref(false);
 const sending = ref(false);
 const steering = ref(false);
@@ -45,6 +46,22 @@ const { data: tripOverview } = await useAsyncData(
     ? request<TripOverview>(`/api/trips/${encodeURIComponent(currentTrip.value.id)}/overview`)
     : null,
 );
+
+const activeTrajectory = shallowRef<RunTrajectoryView | null>(null);
+async function loadTrajectory(id?: string) {
+  if (!id) { activeTrajectory.value = null; return; }
+  try {
+    activeTrajectory.value = await $fetch<RunTrajectoryView>(`/api/runs/${encodeURIComponent(id)}/trajectory`);
+  } catch { /* Trajectory stays optional when a run has just started or is inaccessible. */ }
+}
+
+watch(() => [snapshot.value?.runId, snapshot.value?.revision, snapshot.value?.status] as const, ([id, _rev, status]) => {
+  if (!id) { activeTrajectory.value = null; return; }
+  if (status !== 'running') void loadTrajectory(id);
+});
+watch(contextTab, (tab) => {
+  if (tab === 'trajectory' && snapshot.value?.runId && !activeTrajectory.value) void loadTrajectory(snapshot.value.runId);
+});
 
 const running = computed(() => snapshot.value?.status === 'running');
 const editableTrial = computed(() => !policy && snapshot.value?.runId === session.value?.latestRunId
@@ -86,12 +103,28 @@ async function cancelTrial() {
     retry();
   } finally { steering.value = false; }
 }
-const turns = computed(() => {
+
+interface RenderTurn {
+  runId: string;
+  messages: RunSnapshot['messages'];
+  blocks: AgentUIBlock[];
+  status: RunSnapshot['status'];
+  mode: RunSnapshot['mode'];
+  revision: number;
+  toolCalls?: RunSnapshot['toolCalls'];
+  retrievalStages?: RunSnapshot['retrievalStages'];
+}
+
+const turns = computed<RenderTurn[]>(() => {
   const current = snapshot.value;
   if (!current) return [];
-  const earlier = session.value?.policyHistory ?? session.value?.travelHistory ?? [];
-  const index = earlier.findIndex(({ runId }) => runId === current.runId);
-  const preceding = index >= 0 ? earlier.slice(0, index) : current.runId === session.value?.latestRunId ? earlier : [];
+  const earlier: RenderTurn[] = (session.value?.policyHistory ?? []).map((item) => ({
+    ...item, status: 'succeeded', mode: current.mode, revision: 1,
+  }));
+  const travelEarlier: RenderTurn[] = (session.value?.travelHistory ?? []).map((item) => ({ ...item }));
+  const combined = policy ? earlier : travelEarlier;
+  const index = combined.findIndex(({ runId }) => runId === current.runId);
+  const preceding = index >= 0 ? combined.slice(0, index) : current.runId === session.value?.latestRunId ? combined : [];
   return [...preceding, current];
 });
 
@@ -99,6 +132,21 @@ const activeScenarios = computed(() => {
   const block = snapshot.value?.blocks.find((item): item is Extract<AgentUIBlock, { kind: 'scenario_compare' }> =>
     item.kind === 'scenario_compare');
   return block?.data.scenarios ?? [];
+});
+
+const activeImpact = computed(() => {
+  const block = snapshot.value?.blocks.find((item): item is Extract<AgentUIBlock, { kind: 'trip_change_impact' }> =>
+    item.kind === 'trip_change_impact');
+  return block?.data;
+});
+
+const funnelStages = computed(() => {
+  if (activeTrajectory.value?.retrievalFunnel.length) return activeTrajectory.value.retrievalFunnel;
+  return (snapshot.value?.retrievalStages ?? []).map((item) => ({
+    stage: item.stage,
+    count: item.count,
+    errorCode: item.errorCode,
+  }));
 });
 
 const citedSources = computed(() => {
@@ -154,6 +202,7 @@ async function loadSelection() {
   selectionLookup?.abort();
   stop();
   session.value = null;
+  activeTrajectory.value = null;
   selectionError.value = '';
   submitError.value = '';
   nearBottom.value = true;
@@ -189,7 +238,9 @@ onScopeDispose(() => selectionLookup?.abort());
 
 watch(() => snapshot.value?.status, (status) => {
   const current = snapshot.value;
-  if (policy || !current || status !== 'succeeded' || current.runId !== session.value?.latestRunId) return;
+  if (!current || status === 'running') return;
+  void reloadSessions();
+  if (policy || status !== 'succeeded' || current.runId !== session.value?.latestRunId) return;
   const epoch = selection;
   void $fetch<SessionDetail>(`/api/sessions/${encodeURIComponent(current.sessionId)}`, { query: { branch: current.branchId } })
     .then((updated) => { if (epoch === selection && snapshot.value?.lastSeq === current.lastSeq) session.value = updated; }, () => {});
@@ -318,6 +369,10 @@ function useSuggestion() {
               <UiButton variant="outline" size="icon" aria-label="制度参考" class="min-[1330px]:hidden"><PanelRight aria-hidden="true" /></UiButton>
             </template>
             <div class="grid gap-4">
+              <div v-if="funnelStages.length" class="rounded-xl border border-border p-3.5">
+                <p class="mb-2.5 text-xs font-semibold text-muted-foreground">本轮检索漏斗</p>
+                <PolicyRagFunnel :stages="funnelStages" />
+              </div>
               <div v-if="allowances?.items.length" class="overflow-hidden rounded-xl border border-border">
                 <div class="border-b border-border bg-muted/40 px-3.5 py-2 text-xs font-semibold text-muted-foreground">个人差标速查</div>
                 <ul class="divide-y divide-border text-sm">
@@ -352,6 +407,10 @@ function useSuggestion() {
           <div class="grid gap-4">
             <TripSummary v-if="currentTrip" :trip="currentTrip" compact :breakdown="tripOverview?.terms" />
             <p v-else class="text-sm text-muted-foreground">暂无行程信息</p>
+            <div v-if="snapshot" class="rounded-xl border border-border p-3.5">
+              <TripDependencyGraph :recomputed-nodes="activeTrajectory?.recomputedNodes" :return-date="activeImpact?.schedule?.returnDate"
+                :total-fen="activeImpact?.totalFen" :excess-fen="activeImpact?.excessFen" />
+            </div>
             <div v-if="tripOverview?.terms" class="overflow-hidden rounded-xl border border-border text-xs">
               <div class="border-b border-border bg-muted/40 px-3.5 py-2 font-semibold text-muted-foreground">基准参数</div>
               <dl class="divide-y divide-border tabular-nums">
@@ -401,6 +460,8 @@ function useSuggestion() {
                 <span class="sr-only">{{ message.role === 'user' ? '你：' : `${heading}：` }}</span>{{ message.text }}
               </div>
             </div>
+            <AgentRunTrajectory :run-id="turn.runId" :kind="props.kind" :mode="turn.mode" :status="turn.status"
+              :revision="turn.revision" :tool-calls="turn.toolCalls" :retrieval-stages="turn.retrievalStages" />
             <AgentRunBlock v-for="block in turn.blocks" :key="block.id" :block="block" :run-id="turn.runId"
               :can-propose="editableTrial && turn.runId === snapshot.runId"
               :can-resolve="turn.runId === snapshot.runId && snapshot.status === 'waiting_approval'" @updated="retry" />
@@ -433,92 +494,138 @@ function useSuggestion() {
 
     <aside v-if="policy" class="agent-context" aria-label="制度原文">
       <div class="grid gap-4">
-        <div class="flex items-center justify-between">
-          <h2 class="flex items-center gap-2 text-sm font-semibold"><BookOpen class="size-4" aria-hidden="true" />制度参考</h2>
+        <div class="flex items-center justify-between gap-2">
+          <div class="inline-flex rounded-lg border border-border bg-muted/40 p-0.5 text-xs font-medium" role="tablist" aria-label="制度右侧栏视图">
+            <button type="button" role="tab" :aria-selected="contextTab === 'context'" class="rounded-md px-2.5 py-1 transition-colors"
+              :class="contextTab === 'context' ? 'bg-background text-foreground shadow-xs' : 'text-muted-foreground'" @click="contextTab = 'context'">
+              制度参考
+            </button>
+            <button type="button" role="tab" :aria-selected="contextTab === 'trajectory'" class="rounded-md px-2.5 py-1 transition-colors"
+              :class="contextTab === 'trajectory' ? 'bg-background text-foreground shadow-xs' : 'text-muted-foreground'" @click="contextTab = 'trajectory'">
+              检索轨迹
+            </button>
+          </div>
           <NuxtLink to="/policies" class="text-xs font-medium text-primary hover:underline">制度库</NuxtLink>
         </div>
 
-        <UiCard v-if="allowances" class="overflow-hidden text-xs">
-          <div class="border-b border-border bg-muted/40 px-3.5 py-2 font-semibold text-muted-foreground">
-            适用口径（{{ allowances.department }} · {{ allowances.level }}）
-          </div>
-          <ul class="divide-y divide-border">
-            <li v-for="item in allowances.items.slice(0, 6)" :key="item.id" class="flex items-center justify-between gap-2 px-3.5 py-2">
-              <span class="text-muted-foreground">{{ item.label }}</span>
-              <NuxtLink :to="{ path: '/policies', query: { version: item.source.versionId, anchor: item.source.anchorId } }"
-                class="font-semibold text-foreground tabular-nums hover:text-primary hover:underline">
-                {{ item.limitText }}
-              </NuxtLink>
-            </li>
-          </ul>
-        </UiCard>
+        <template v-if="contextTab === 'context'">
+          <UiCard v-if="allowances" class="overflow-hidden text-xs">
+            <div class="border-b border-border bg-muted/40 px-3.5 py-2 font-semibold text-muted-foreground">
+              适用口径（{{ allowances.department }} · {{ allowances.level }}）
+            </div>
+            <ul class="divide-y divide-border">
+              <li v-for="item in allowances.items.slice(0, 6)" :key="item.id" class="flex items-center justify-between gap-2 px-3.5 py-2">
+                <span class="text-muted-foreground">{{ item.label }}</span>
+                <NuxtLink :to="{ path: '/policies', query: { version: item.source.versionId, anchor: item.source.anchorId } }"
+                  class="font-semibold text-foreground tabular-nums hover:text-primary hover:underline">
+                  {{ item.limitText }}
+                </NuxtLink>
+              </li>
+            </ul>
+          </UiCard>
 
-        <UiCard v-if="citedSources.length" class="overflow-hidden text-xs">
-          <div class="border-b border-border bg-muted/40 px-3.5 py-2 font-semibold text-muted-foreground">本轮引用锚点</div>
-          <ul class="divide-y divide-border">
-            <li v-for="refItem in citedSources" :key="refItem.anchorId">
-              <NuxtLink :to="{ path: '/policies', query: { version: refItem.versionId, anchor: refItem.anchorId } }"
-                class="flex items-center justify-between gap-2 px-3.5 py-2 hover:bg-muted/50">
-                <div class="min-w-0">
-                  <p class="truncate font-medium text-foreground">{{ refItem.title ?? refItem.versionId }} {{ refItem.versionLabel }}</p>
-                  <p class="truncate font-mono text-[11px] text-muted-foreground">{{ refItem.applicableOn }}</p>
-                </div>
-                <ArrowUpRight class="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-              </NuxtLink>
-            </li>
-          </ul>
-        </UiCard>
-        <p v-else class="text-xs leading-relaxed text-muted-foreground">回答引用的条款可随时打开原文锚点或跳转到制度库对比版本。</p>
+          <UiCard v-if="citedSources.length" class="overflow-hidden text-xs">
+            <div class="border-b border-border bg-muted/40 px-3.5 py-2 font-semibold text-muted-foreground">本轮引用锚点</div>
+            <ul class="divide-y divide-border">
+              <li v-for="refItem in citedSources" :key="refItem.anchorId">
+                <NuxtLink :to="{ path: '/policies', query: { version: refItem.versionId, anchor: refItem.anchorId } }"
+                  class="flex items-center justify-between gap-2 px-3.5 py-2 hover:bg-muted/50">
+                  <div class="min-w-0">
+                    <p class="truncate font-medium text-foreground">{{ refItem.title ?? refItem.versionId }} {{ refItem.versionLabel }}</p>
+                    <p class="truncate font-mono text-[11px] text-muted-foreground">{{ refItem.applicableOn }}</p>
+                  </div>
+                  <ArrowUpRight class="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                </NuxtLink>
+              </li>
+            </ul>
+          </UiCard>
+          <p v-else class="text-xs leading-relaxed text-muted-foreground">回答引用的条款可随时打开原文锚点或跳转到制度库对比版本。</p>
+        </template>
+
+        <template v-else>
+          <UiCard class="p-3.5">
+            <PolicyRagFunnel v-if="funnelStages.length" :stages="funnelStages" />
+            <p v-else class="text-xs text-muted-foreground">提问后，此处将展示 7 步检索漏斗与命中条数收敛。</p>
+          </UiCard>
+        </template>
       </div>
     </aside>
 
     <aside v-else class="agent-context" aria-label="当前差旅">
       <div class="grid gap-4">
-        <div class="flex items-center justify-between">
-          <h2 class="flex items-center gap-2 text-sm font-semibold"><BriefcaseBusiness class="size-4" aria-hidden="true" />当前差旅</h2>
+        <div class="flex items-center justify-between gap-2">
+          <div class="inline-flex rounded-lg border border-border bg-muted/40 p-0.5 text-xs font-medium" role="tablist" aria-label="差旅右侧栏视图">
+            <button type="button" role="tab" :aria-selected="contextTab === 'context'" class="rounded-md px-2.5 py-1 transition-colors"
+              :class="contextTab === 'context' ? 'bg-background text-foreground shadow-xs' : 'text-muted-foreground'" @click="contextTab = 'context'">
+              业务上下文
+            </button>
+            <button type="button" role="tab" :aria-selected="contextTab === 'trajectory'" class="rounded-md px-2.5 py-1 transition-colors"
+              :class="contextTab === 'trajectory' ? 'bg-background text-foreground shadow-xs' : 'text-muted-foreground'" @click="contextTab = 'trajectory'">
+              轨迹与计算
+            </button>
+          </div>
           <NuxtLink v-if="currentTrip" :to="`/trips/${currentTrip.id}`" class="text-xs font-medium text-primary hover:underline">完整账单</NuxtLink>
         </div>
 
-        <TripSummary v-if="currentTrip" :trip="currentTrip" compact :breakdown="tripOverview?.terms" />
-        <p v-else class="text-sm text-muted-foreground">暂无行程信息</p>
+        <template v-if="contextTab === 'context'">
+          <TripSummary v-if="currentTrip" :trip="currentTrip" compact :breakdown="tripOverview?.terms" />
+          <p v-else class="text-sm text-muted-foreground">暂无行程信息</p>
 
-        <UiCard v-if="tripOverview?.terms" class="overflow-hidden text-xs">
-          <div class="border-b border-border bg-muted/40 px-3.5 py-2 font-semibold text-muted-foreground">基线与预算参考</div>
-          <dl class="divide-y divide-border tabular-nums">
-            <div class="flex justify-between px-3.5 py-2"><dt class="text-muted-foreground">关键会议日</dt><dd class="font-medium">{{ tripOverview.terms.meetingDate }}</dd></div>
-            <div class="flex justify-between px-3.5 py-2"><dt class="text-muted-foreground">原定返程</dt><dd class="font-medium">{{ tripOverview.terms.returnDate }}</dd></div>
-            <div class="flex justify-between px-3.5 py-2"><dt class="text-muted-foreground">改签费参考</dt><dd class="font-medium">{{ money(tripOverview.terms.changeFeeFen) }}</dd></div>
-            <div class="flex justify-between px-3.5 py-2"><dt class="text-muted-foreground">协议酒店参考</dt><dd class="font-medium">{{ money(tripOverview.terms.agreementNightFen) }}/晚</dd></div>
-            <div class="flex justify-between px-3.5 py-2"><dt class="text-muted-foreground">项目月度余额</dt><dd class="font-semibold">{{ money(tripOverview.terms.projectAvailableFen) }}</dd></div>
-          </dl>
-        </UiCard>
+          <UiCard v-if="tripOverview?.terms" class="overflow-hidden text-xs">
+            <div class="border-b border-border bg-muted/40 px-3.5 py-2 font-semibold text-muted-foreground">基线与预算参考</div>
+            <dl class="divide-y divide-border tabular-nums">
+              <div class="flex justify-between px-3.5 py-2"><dt class="text-muted-foreground">关键会议日</dt><dd class="font-medium">{{ tripOverview.terms.meetingDate }}</dd></div>
+              <div class="flex justify-between px-3.5 py-2"><dt class="text-muted-foreground">原定返程</dt><dd class="font-medium">{{ tripOverview.terms.returnDate }}</dd></div>
+              <div class="flex justify-between px-3.5 py-2"><dt class="text-muted-foreground">改签费参考</dt><dd class="font-medium">{{ money(tripOverview.terms.changeFeeFen) }}</dd></div>
+              <div class="flex justify-between px-3.5 py-2"><dt class="text-muted-foreground">协议酒店参考</dt><dd class="font-medium">{{ money(tripOverview.terms.agreementNightFen) }}/晚</dd></div>
+              <div class="flex justify-between px-3.5 py-2"><dt class="text-muted-foreground">项目月度余额</dt><dd class="font-semibold">{{ money(tripOverview.terms.projectAvailableFen) }}</dd></div>
+            </dl>
+          </UiCard>
 
-        <UiCard v-if="activeScenarios.length" class="overflow-hidden text-xs">
-          <div class="border-b border-border bg-muted/40 px-3.5 py-2 font-semibold text-muted-foreground">当前对比摘要</div>
-          <ul class="divide-y divide-border tabular-nums">
-            <li v-for="item in activeScenarios" :key="item.draftId" class="flex items-center justify-between gap-2 px-3.5 py-2">
-              <div class="min-w-0">
-                <p class="truncate font-medium text-foreground">{{ item.label }}</p>
-                <p v-if="item.deltaFen !== undefined" class="text-[11px] text-muted-foreground">较原方案 {{ moneyChange(item.deltaFen) }}</p>
-              </div>
-              <div class="text-right">
-                <p class="font-semibold">{{ money(item.totalFen) }}</p>
-                <p v-if="item.excessFen" class="text-[11px] text-[var(--risk)]">超 {{ money(item.excessFen) }}</p>
-              </div>
-            </li>
-          </ul>
-        </UiCard>
+          <UiCard v-if="activeScenarios.length" class="overflow-hidden text-xs">
+            <div class="border-b border-border bg-muted/40 px-3.5 py-2 font-semibold text-muted-foreground">当前对比摘要</div>
+            <ul class="divide-y divide-border tabular-nums">
+              <li v-for="item in activeScenarios" :key="item.draftId" class="flex items-center justify-between gap-2 px-3.5 py-2">
+                <div class="min-w-0">
+                  <p class="truncate font-medium text-foreground">{{ item.label }}</p>
+                  <p v-if="item.deltaFen !== undefined" class="text-[11px] text-muted-foreground">较原方案 {{ moneyChange(item.deltaFen) }}</p>
+                </div>
+                <div class="text-right">
+                  <p class="font-semibold">{{ money(item.totalFen) }}</p>
+                  <p v-if="item.excessFen" class="text-[11px] text-[var(--risk)]">超 {{ money(item.excessFen) }}</p>
+                </div>
+              </li>
+            </ul>
+          </UiCard>
 
-        <UiCard v-if="allowances?.items.length" class="overflow-hidden text-xs">
-          <div class="border-b border-border bg-muted/40 px-3.5 py-2 font-semibold text-muted-foreground">适用差标</div>
-          <ul class="divide-y divide-border">
-            <li v-for="item in allowances.items.slice(0, 4)" :key="item.id" class="flex items-center justify-between gap-2 px-3.5 py-2">
-              <span class="text-muted-foreground">{{ item.label }}</span>
-              <NuxtLink :to="{ path: '/policies', query: { version: item.source.versionId, anchor: item.source.anchorId } }"
-                class="font-semibold text-foreground tabular-nums hover:text-primary hover:underline">{{ item.limitText }}</NuxtLink>
-            </li>
-          </ul>
-        </UiCard>
+          <UiCard v-if="allowances?.items.length" class="overflow-hidden text-xs">
+            <div class="border-b border-border bg-muted/40 px-3.5 py-2 font-semibold text-muted-foreground">适用差标</div>
+            <ul class="divide-y divide-border">
+              <li v-for="item in allowances.items.slice(0, 4)" :key="item.id" class="flex items-center justify-between gap-2 px-3.5 py-2">
+                <span class="text-muted-foreground">{{ item.label }}</span>
+                <NuxtLink :to="{ path: '/policies', query: { version: item.source.versionId, anchor: item.source.anchorId } }"
+                  class="font-semibold text-foreground tabular-nums hover:text-primary hover:underline">{{ item.limitText }}</NuxtLink>
+              </li>
+            </ul>
+          </UiCard>
+        </template>
+
+        <template v-else>
+          <UiCard class="p-3.5">
+            <TripDependencyGraph v-if="snapshot" :recomputed-nodes="activeTrajectory?.recomputedNodes"
+              :return-date="activeImpact?.schedule?.returnDate" :total-fen="activeImpact?.totalFen" :excess-fen="activeImpact?.excessFen" />
+            <p v-else class="text-xs text-muted-foreground">发起试算后，此处将实时展示 6 节点依赖传播与增量重算状态。</p>
+          </UiCard>
+          <UiCard v-if="activeTrajectory" class="overflow-hidden text-xs">
+            <div class="border-b border-border bg-muted/40 px-3.5 py-2 font-semibold text-muted-foreground">运行摘要</div>
+            <dl class="divide-y divide-border tabular-nums">
+              <div class="flex justify-between px-3.5 py-2"><dt class="text-muted-foreground">当前修订</dt><dd class="font-medium">rev {{ activeTrajectory.revision }}</dd></div>
+              <div class="flex justify-between px-3.5 py-2"><dt class="text-muted-foreground">记录步骤</dt><dd class="font-medium">{{ activeTrajectory.steps.length }} 步</dd></div>
+              <div class="flex justify-between px-3.5 py-2"><dt class="text-muted-foreground">证据账本</dt><dd class="font-medium">{{ activeTrajectory.evidenceCount }} 条</dd></div>
+              <div class="flex justify-between px-3.5 py-2"><dt class="text-muted-foreground">上下文保护</dt><dd class="font-medium">{{ activeTrajectory.contextCompressed ? '已压缩保留事实' : '未触发压缩' }}</dd></div>
+            </dl>
+          </UiCard>
+        </template>
       </div>
     </aside>
   </div>

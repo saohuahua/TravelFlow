@@ -4,6 +4,7 @@ import type { AgentUIBlock } from '@travelflow/shared/protocol';
 
 defineProps<{ block: AgentUIBlock; runId: string; canPropose?: boolean; canResolve?: boolean }>();
 const emit = defineEmits<{ updated: [] }>();
+const selectedCalculationId = ref('');
 const labels = { pending: '待处理', running: '进行中', succeeded: '已完成', failed: '失败', skipped: '已跳过' };
 </script>
 
@@ -23,9 +24,10 @@ const labels = { pending: '待处理', running: '进行中', succeeded: '已完�
   </UiCard>
   <TripImpact v-else-if="block.kind === 'trip_change_impact'" :impact="block.data" :run-id="runId" />
   <template v-else-if="block.kind === 'scenario_compare'">
-    <TripScenarios :scenarios="block.data.scenarios" :run-id="runId" />
+    <TripScenarios :scenarios="block.data.scenarios" :run-id="runId" :can-choose="Boolean(canPropose)"
+      :selected-id="selectedCalculationId" @select="selectedCalculationId = $event" />
     <TripPropose v-if="canPropose" :key="block.revision" :scenarios="block.data.scenarios" :run-id="runId"
-      :revision="block.revision" @updated="emit('updated')" />
+      :revision="block.revision" :selected-id="selectedCalculationId" @updated="emit('updated')" />
   </template>
   <PolicyEvidence v-else-if="block.kind === 'policy_evidence'" :sources="block.data.refs" :level="block.data.level" />
   <TripApproval v-else-if="block.kind === 'approval_action'" :action="block.data" :can-resolve="Boolean(canResolve)" @updated="emit('updated')" />

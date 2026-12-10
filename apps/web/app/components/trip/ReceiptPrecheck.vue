@@ -3,10 +3,12 @@ import { receiptCategoryLabels, receiptEvidenceLabels, receiptKindLabels, type E
 import { errorStatus, money } from '~/lib/ui';
 
 const props = defineProps<{ tripId: string; revision: number }>();
+const emit = defineEmits<{ loaded: [precheck: ReceiptPrecheck] }>();
 const endpoint = computed(() => `/api/trips/${encodeURIComponent(props.tripId)}`);
 const request = useRequestFetch();
 const { data, error, refresh } = await useAsyncData(() => `trip-precheck-${props.tripId}`,
   () => request<ReceiptPrecheck>(`${endpoint.value}/receipt-precheck`), { watch: [() => props.revision] });
+watch(data, (value) => { if (value) emit('loaded', value); }, { immediate: true });
 const busy = ref(false);
 const failure = ref('');
 const editPanel = useTemplateRef('editPanel');
@@ -74,21 +76,40 @@ function saveFields() {
 <template>
   <UiCard as="section" aria-label="费用时间线与预检" class="grid gap-4 p-4 sm:p-5">
     <div class="flex flex-wrap items-center justify-between gap-2">
-      <h2 class="text-sm font-semibold">费用时间线与预检</h2>
-      <p v-if="data" class="text-sm">已确认可报 <strong>{{ money(data.totalFen) }}</strong></p>
+      <div>
+        <h2 class="text-sm font-semibold">费用时间线与预检</h2>
+        <p v-if="data" class="mt-0.5 text-xs text-muted-foreground">按日期聚合多凭证事件，阻断缺件与孤立票据</p>
+      </div>
+      <p v-if="data" class="text-sm tabular-nums">已确认可报 <strong>{{ money(data.totalFen) }}</strong></p>
     </div>
+
+    <UiComplianceMeter v-if="data && (data.events.length || data.totalFen > 0)"
+      label="可报总额对照" :actual-fen="data.totalFen" :budget-fen="data.budget.tripBudgetFen" compact />
+
     <div v-if="error" class="flex gap-2 text-sm">无法读取预检<UiButton variant="outline" @click="refresh()">重试</UiButton></div>
     <template v-else-if="data">
-      <ol v-if="data.events.length" class="grid gap-2">
-        <li v-for="event in data.events" :key="event.id" class="grid gap-2 rounded-lg border border-border p-3 text-sm">
-          <div class="flex flex-wrap justify-between gap-2">
-            <h3 class="font-semibold">{{ receiptCategoryLabels[event.category] }} <span class="text-muted-foreground">{{ event.date }}</span></h3>
-            <span>{{ money(event.amountFen) }} · {{ { blocked: '待补全', ready: '待确认', confirmed: '已确认' }[event.status] }}</span>
+      <ol v-if="data.events.length" class="relative grid gap-3 border-l-2 border-border pl-4">
+        <li v-for="event in data.events" :key="event.id" class="relative grid gap-2 rounded-xl border border-border bg-card p-3.5 text-sm">
+          <span class="absolute top-4 -left-[1.35rem] size-2.5 rounded-full border-2 border-background"
+            :class="event.status === 'confirmed' ? 'bg-[var(--success)]' : event.status === 'ready' ? 'bg-primary' : 'bg-[var(--risk)]'" />
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="flex flex-wrap items-center gap-2">
+              <h3 class="font-semibold">{{ receiptCategoryLabels[event.category] }}</h3>
+              <span class="rounded bg-muted px-2 py-0.5 text-xs text-muted-foreground tabular-nums">{{ event.date ?? '日期待核' }}</span>
+              <span class="rounded px-2 py-0.5 text-[11px] font-medium"
+                :class="event.status === 'confirmed' ? 'bg-[#eaf7f2] text-[var(--success)]' : event.status === 'ready' ? 'bg-[var(--coral-soft)] text-primary' : 'bg-[#fef2f2] text-[var(--risk)]'">
+                {{ { blocked: '待补全', ready: '待确认', confirmed: '已确认' }[event.status] }}
+              </span>
+            </div>
+            <span class="font-semibold tabular-nums">{{ money(event.amountFen) }}</span>
           </div>
-          <ul class="flex flex-wrap gap-x-3 gap-y-1 text-xs text-muted-foreground">
-            <li v-for="item in event.evidence" :key="item.attachmentId">{{ names.get(item.attachmentId) }}{{ item.manual ? '（已订正）' : '' }}</li>
+          <ul class="flex flex-wrap gap-1.5 text-xs">
+            <li v-for="item in event.evidence" :key="item.attachmentId"
+              class="rounded-md border border-border bg-muted/40 px-2 py-0.5 text-muted-foreground">
+              {{ names.get(item.attachmentId) }}{{ item.manual ? '（已订正）' : '' }}
+            </li>
           </ul>
-          <p v-if="event.missing.length || event.conflicts.length" class="text-[var(--risk)]">
+          <p v-if="event.missing.length || event.conflicts.length" class="text-xs font-medium text-[var(--risk)]">
             {{ [...event.missing, ...event.conflicts].map((code) => receiptEvidenceLabels[code] ?? code).join(' · ') }}
           </p>
           <UiButton v-if="event.status === 'ready'" type="button" variant="outline" class="min-h-11 justify-self-start"
@@ -96,8 +117,12 @@ function saveFields() {
         </li>
       </ol>
       <p v-else class="text-sm text-muted-foreground">暂无可确认的费用事件。</p>
-      <div v-if="data.unlinked.length" class="grid gap-2 text-sm">
-        <h3 class="font-semibold">未计入的凭证</h3>
+
+      <div v-if="data.unlinked.length" class="grid gap-2 rounded-xl border border-dashed border-border bg-muted/30 p-3.5 text-sm">
+        <div class="flex items-center justify-between gap-2">
+          <h3 class="font-semibold">未计入的凭证</h3>
+          <span class="text-xs text-muted-foreground tabular-nums">入账 ¥0</span>
+        </div>
         <ul class="divide-y divide-border">
           <li v-for="item in data.unlinked" :key="item.attachmentId" class="flex flex-wrap items-center justify-between gap-2 py-2">
             <span>{{ names.get(item.attachmentId) }} · {{ { orphan: '孤立凭证', excluded: '已排除', ambiguous: '有多个候选', unreadable: '待识别' }[item.reason] }}
@@ -106,11 +131,13 @@ function saveFields() {
           </li>
         </ul>
       </div>
-      <ul v-if="data.warnings.length" aria-label="预检提示" class="grid gap-1 text-sm text-[var(--risk)]">
+
+      <ul v-if="data.warnings.length" aria-label="预检提示" class="grid gap-1 rounded-xl border border-[var(--risk)]/25 bg-[#fef2f2]/60 px-3.5 py-2.5 text-sm text-[var(--risk)]">
         <li v-for="warning in data.warnings" :key="`${warning.code}:${warning.eventId ?? ''}`">
           {{ receiptEvidenceLabels[warning.code] ?? warning.code }}{{ warning.amountFen ? ` · ${money(warning.amountFen)}` : '' }}
         </li>
       </ul>
+
       <details v-if="data.attachments.length" ref="editPanel" class="rounded-lg border border-border px-3 text-sm">
         <summary class="flex min-h-11 cursor-pointer items-center font-medium">订正凭证</summary>
         <div class="grid gap-3 pb-3">
@@ -156,5 +183,4 @@ function saveFields() {
       <p v-if="failure" role="alert" class="text-sm text-[var(--risk)]">{{ failure }}</p>
     </template>
   </UiCard>
-  <TripReimbursement v-if="data?.attachments.length" :trip-id="tripId" :precheck="data" />
 </template>

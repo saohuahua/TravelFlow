@@ -30,10 +30,12 @@ test('console routes enforce permissions and the authorized account can rerun V3
 
     const tracePage = await page.goto(origin + '/ai?tab=trace&run=' + runs.policy);
     expect(tracePage.headers()['cache-control']).toBe('no-store');
+    await expect(page.getByRole('region', { name: 'Trace 运行概览' })).toBeVisible();
     await expect(page.getByRole('heading', { name: '制度问答瀑布图' })).toBeVisible();
     await page.getByRole('button', { name: /重排/ }).focus();
     await page.keyboard.press('Enter');
     await expect(page.getByRole('columnheader', { name: '上阶段' })).toBeVisible();
+    await expect(page.getByRole('columnheader', { name: '变化' })).toBeVisible();
     await expect(page.getByRole('table')).toContainText('invoice-v1:sec-1');
     await page.goto(origin + '/ai?tab=trace&run=' + runs.trip);
     await expect(page.getByText('模型实测 不可用')).toBeVisible();
@@ -56,6 +58,7 @@ test('console routes enforce permissions and the authorized account can rerun V3
     const result = compare.getByRole('region', { name: '回放结果' });
     await expect(result).toContainText('25% → 50%');
     await expect(result).toContainText('-¥400');
+    await expect(result.getByLabel('价位区间超标分布')).toContainText('新增 5/5 超标');
     const table = result.getByRole('table');
     await expect(table.getByRole('row')).toHaveCount(21);
     await table.getByText('STAY-11', { exact: true }).click();

@@ -27,12 +27,53 @@ const draft = computed(() => listing.value?.drafts.find(({ id }) => id === selec
 const run = computed(() => detail.value?.run);
 const metrics = computed(() => run.value?.result.metrics);
 const activeSample = ref('');
-watch(runId, () => { activeSample.value = ''; });
+const outcomeFilter = ref<'all' | 'new' | 'still' | 'recovered' | 'ok'>('all');
+watch(runId, () => { activeSample.value = ''; outcomeFilter.value = 'all'; });
 const sample = computed(() => run.value?.result.rows.find(({ sampleId }) => sampleId === activeSample.value));
 const percent = new Intl.NumberFormat('zh-CN', { style: 'percent', maximumFractionDigits: 1 });
 const time = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', month: '2-digit', day: '2-digit',
   hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
 const levelSummary = (proposal: SandboxProposal) => proposal.target.levels.join('–') + ' · ' + (proposal.target.tier === 1 ? '一线城市' : '二线城市');
+
+type RowItem = SandboxRun['result']['rows'][number];
+const outcomeOf = (entry: RowItem) => entry.newExceeded && !entry.oldExceeded
+  ? 'new'
+  : entry.newExceeded
+    ? 'still'
+    : entry.oldExceeded
+      ? 'recovered'
+      : 'ok';
+
+const filteredRows = computed(() => {
+  const rows = run.value?.result.rows ?? [];
+  if (outcomeFilter.value === 'all') return rows;
+  return rows.filter((entry) => outcomeOf(entry) === outcomeFilter.value);
+});
+
+const outcomeCounts = computed(() => {
+  const rows = run.value?.result.rows ?? [];
+  return {
+    all: rows.length,
+    new: rows.filter((entry) => outcomeOf(entry) === 'new').length,
+    still: rows.filter((entry) => outcomeOf(entry) === 'still').length,
+    recovered: rows.filter((entry) => outcomeOf(entry) === 'recovered').length,
+    ok: rows.filter((entry) => outcomeOf(entry) === 'ok').length,
+  };
+});
+
+const priceBuckets = computed(() => {
+  const rows = run.value?.result.rows ?? [];
+  const map = new Map<number, { priceFen: number; count: number; oldExceeded: number; newExceeded: number; newlyExceeded: number }>();
+  for (const row of rows) {
+    const existing = map.get(row.actualFen) ?? { priceFen: row.actualFen, count: 0, oldExceeded: 0, newExceeded: 0, newlyExceeded: 0 };
+    existing.count++;
+    if (row.oldExceeded) existing.oldExceeded++;
+    if (row.newExceeded) existing.newExceeded++;
+    if (row.newExceeded && !row.oldExceeded) existing.newlyExceeded++;
+    map.set(row.actualFen, existing);
+  }
+  return [...map.values()].sort((a, b) => a.priceFen - b.priceFen);
+});
 
 function report(cause: unknown) {
   const error = cause as { status?: number; data?: { message?: string } } | undefined;
@@ -170,19 +211,60 @@ const rerunDraft = computed(() => listing.value?.drafts.find(({ id }) => id === 
           <RotateCcw aria-hidden="true" />重跑同一草案
         </UiButton>
       </div>
-      <dl class="grid grid-cols-2 gap-2 rounded-xl bg-muted/70 p-3 sm:grid-cols-3">
-        <div class="grid gap-1">
-          <dt class="text-xs text-muted-foreground">新增超标</dt><dd class="text-lg font-semibold tabular-nums">{{ metrics.newlyExceeded }} 笔</dd>
+
+      <dl class="grid grid-cols-2 gap-px overflow-hidden rounded-xl border border-border bg-border sm:grid-cols-3">
+        <div class="grid gap-1 bg-card px-4 py-3">
+          <dt class="text-xs text-muted-foreground">新增超标</dt>
+          <dd class="text-lg font-semibold text-primary tabular-nums">{{ metrics.newlyExceeded }} 笔</dd>
         </div>
-        <div class="grid gap-1">
+        <div class="grid gap-1 bg-card px-4 py-3">
           <dt class="text-xs text-muted-foreground">超标率</dt>
           <dd class="text-lg font-semibold tabular-nums">{{ percent.format(metrics.oldRate) }} → {{ percent.format(metrics.newRate) }}</dd>
         </div>
-        <div class="col-span-2 grid gap-1 sm:col-span-1">
-          <dt class="text-xs text-muted-foreground">理论可报变化</dt><dd class="text-lg font-semibold tabular-nums">{{ moneyChange(metrics.deltaFen) }}</dd>
-          <dd class="text-xs text-muted-foreground">{{ money(metrics.oldTotalFen) }} → {{ money(metrics.newTotalFen) }}</dd>
+        <div class="col-span-2 grid gap-1 bg-card px-4 py-3 sm:col-span-1">
+          <dt class="text-xs text-muted-foreground">理论可报变化</dt>
+          <dd class="text-lg font-semibold tabular-nums">{{ moneyChange(metrics.deltaFen) }}</dd>
+          <dd class="text-xs text-muted-foreground tabular-nums">{{ money(metrics.oldTotalFen) }} → {{ money(metrics.newTotalFen) }}</dd>
         </div>
       </dl>
+
+      <div v-if="priceBuckets.length" class="grid gap-2.5 rounded-xl border border-border bg-muted/25 p-3.5 text-xs" aria-label="价位区间超标分布">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <span class="font-semibold text-foreground">各价位样本超标变化分布</span>
+          <div class="flex items-center gap-3 text-[11px] text-muted-foreground">
+            <span class="inline-flex items-center gap-1"><span class="size-2 rounded-full bg-[var(--success)]" />合规</span>
+            <span class="inline-flex items-center gap-1"><span class="size-2 rounded-full bg-primary" />V4 新增超标</span>
+            <span class="inline-flex items-center gap-1"><span class="size-2 rounded-full bg-[var(--risk)]" />原已超标</span>
+          </div>
+        </div>
+        <div class="grid gap-2">
+          <div v-for="bucket in priceBuckets" :key="bucket.priceFen" class="grid grid-cols-[5.5rem_1fr_auto] items-center gap-3 tabular-nums">
+            <span class="font-medium">{{ money(bucket.priceFen) }}/晚</span>
+            <div class="flex h-3 overflow-hidden rounded-full bg-muted">
+              <div v-if="bucket.oldExceeded" class="bg-[var(--risk)]" :style="{ width: `${(bucket.oldExceeded / bucket.count) * 100}%` }" />
+              <div v-if="bucket.newlyExceeded" class="bg-primary" :style="{ width: `${(bucket.newlyExceeded / bucket.count) * 100}%` }" />
+              <div v-if="bucket.count - bucket.newExceeded > 0" class="bg-[var(--success)]/75"
+                :style="{ width: `${((bucket.count - bucket.newExceeded) / bucket.count) * 100}%` }" />
+            </div>
+            <span class="min-w-24 text-right text-muted-foreground">
+              {{ bucket.newlyExceeded ? `新增 ${bucket.newlyExceeded}/${bucket.count} 超标`
+                : bucket.newExceeded ? `原已超标 ${bucket.newExceeded}/${bucket.count}` : `全合规 (${bucket.count})` }}
+            </span>
+          </div>
+        </div>
+      </div>
+
+      <div class="flex flex-wrap items-center gap-1.5" role="group" aria-label="按回放结果筛选">
+        <button v-for="item in ([
+          { id: 'all', label: `全部 (${outcomeCounts.all})` },
+          { id: 'new', label: `新增超标 (${outcomeCounts.new})` },
+          { id: 'still', label: `仍超标 (${outcomeCounts.still})` },
+          { id: 'ok', label: `均未超标 (${outcomeCounts.ok})` },
+        ] as const)" :key="item.id" type="button" class="rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors"
+          :class="outcomeFilter === item.id ? 'border-primary bg-[var(--coral-soft)] text-primary' : 'border-border text-muted-foreground hover:bg-muted'"
+          @click="outcomeFilter = item.id">{{ item.label }}</button>
+      </div>
+
       <div class="overflow-x-auto rounded-lg border border-border" tabindex="0" aria-label="逐笔结果，可横向滚动">
         <table class="w-full min-w-[38rem] text-left text-sm" aria-label="逐笔回放">
           <thead class="border-b border-border bg-muted/70 text-xs text-muted-foreground">
@@ -193,7 +275,7 @@ const rerunDraft = computed(() => listing.value?.drafts.find(({ id }) => id === 
             </tr>
           </thead>
           <tbody>
-            <tr v-for="entry in run.result.rows" :key="entry.sampleId" class="border-b border-border/70 last:border-0"
+            <tr v-for="entry in filteredRows" :key="entry.sampleId" class="border-b border-border/70 last:border-0"
               :class="entry.sampleId === activeSample ? 'bg-[var(--coral-soft)]' : ''">
               <th scope="row" class="px-3 py-1 text-left font-medium">
                 <button type="button" :aria-pressed="entry.sampleId === activeSample"
@@ -203,7 +285,13 @@ const rerunDraft = computed(() => listing.value?.drafts.find(({ id }) => id === 
               <td class="px-2 tabular-nums">{{ money(entry.oldPayableFen) }} / {{ money(entry.oldCapFen) }}</td>
               <td class="px-2 tabular-nums">{{ money(entry.newPayableFen) }} / {{ money(entry.newCapFen) }}</td>
               <td class="px-2 tabular-nums">{{ moneyChange(entry.deltaFen) }}</td>
-              <td class="px-2 text-xs">{{ entry.newExceeded && !entry.oldExceeded ? '新增超标' : entry.newExceeded ? '仍超标' : entry.oldExceeded ? '恢复合规' : '均未超标' }}</td>
+              <td class="px-2 text-xs">
+                <span class="rounded px-1.5 py-0.5 font-medium"
+                  :class="entry.newExceeded && !entry.oldExceeded ? 'bg-[var(--coral-soft)] text-primary'
+                    : entry.newExceeded ? 'bg-[#fef2f2] text-[var(--risk)]' : 'bg-muted text-muted-foreground'">
+                  {{ entry.newExceeded && !entry.oldExceeded ? '新增超标' : entry.newExceeded ? '仍超标' : entry.oldExceeded ? '恢复合规' : '均未超标' }}
+                </span>
+              </td>
             </tr>
           </tbody>
         </table>

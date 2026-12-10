@@ -4,7 +4,8 @@ import { policyHash } from '@travelflow/ai-core/policy/rules';
 import { tripRuleEngineVersion, type CachedTripCalculation, type TripBaseline, type TripCalculation,
   type TripConstraints, type TripNode, type TripPolicyInput } from '@travelflow/ai-core/trip/calculate';
 import type { TripTrial } from '@travelflow/ai-core/trip/harness';
-import { RunSnapshotSchema, type AgentUIBlock, type Identity, type RunSnapshot } from '@travelflow/shared/protocol';
+import { AppEventSchema, RunSnapshotSchema, type AgentUIBlock, type Identity, type RunSnapshot, type RunTrajectoryView,
+  type TrajectoryStep } from '@travelflow/shared/protocol';
 import type { PolicySource } from '@travelflow/shared/policy';
 import type { TripCalculationView, TripOverview, TripSavedCalculation } from '@travelflow/shared/trip';
 import { listSessions, readRun, tripDetail } from './demo-repository';
@@ -276,5 +277,139 @@ export function readTripOverview(db: DatabaseSync, identity: Identity, tripId: s
     calculations,
     sessions,
     changeRequests,
+  };
+}
+
+const stageTitles: Record<string, string> = {
+  filter: '适用范围过滤', lexical: '词法检索', vector: '向量检索',
+  fusion: '候选融合', rerank: '精排重排序', retry: '缺口补检', coverage: '证据覆盖判定',
+};
+const toolTitles: Record<string, string> = {
+  propose_trip_change: '差旅变更试算工具',
+};
+
+export function readRunTrajectory(db: DatabaseSync, identity: Identity, runId: string): RunTrajectoryView {
+  const { snapshot } = readRun(db, identity, runId);
+  const meta = db.prepare(`SELECT s.kind FROM demo_runs r JOIN demo_sessions s ON s.id = r.session_id AND s.branch_id = r.branch_id
+    WHERE r.id = ? AND s.tenant_id = ? AND s.actor_id = ?`).get(runId, identity.tenantId, identity.actorId) as
+    { kind: 'travel' | 'policy' } | undefined;
+  const kind = meta?.kind ?? 'travel';
+
+  const eventRows = db.prepare(`SELECT e.event_json FROM demo_trace_events e JOIN demo_runs r ON r.id = e.run_id
+    JOIN demo_sessions s ON s.id = r.session_id AND s.branch_id = r.branch_id
+    WHERE s.tenant_id = ? AND s.actor_id = ? AND e.run_id = ? ORDER BY e.seq`).all(identity.tenantId, identity.actorId, runId);
+  const steps: TrajectoryStep[] = [];
+  const toolIdx = new Map<string, number>();
+  const retrievalFunnel: RunTrajectoryView['retrievalFunnel'] = [];
+
+  for (const row of eventRows) {
+    const parsed = AppEventSchema.safeParse(JSON.parse(String(row.event_json)));
+    if (!parsed.success) continue;
+    const event = parsed.data;
+    if (event.type === 'run.started' || event.type === 'revision.changed') {
+      if (event.type === 'revision.changed') {
+        for (const step of steps) if (step.revision < event.revision && step.status === 'running') step.status = 'superseded';
+      }
+      steps.push({
+        id: `${event.runId}:rev:${event.revision}`,
+        revision: event.revision,
+        kind: event.revision > 1 ? 'steering' : 'run',
+        label: event.revision > 1 ? `第 ${event.revision} 次修订试算（Steering）` : (kind === 'policy' ? '制度检索启动' : '差旅助手启动'),
+        status: 'running',
+        startAt: event.at,
+        durationMs: null,
+      });
+    } else if (event.type === 'run.status') {
+      const root = steps.findLast((item) => (item.kind === 'run' || item.kind === 'steering') && item.revision === event.revision);
+      if (root) {
+        root.status = event.payload.status === 'waiting_approval' ? 'succeeded' : event.payload.status;
+        root.endAt = event.payload.status === 'running' ? undefined : event.at;
+        root.durationMs = root.endAt ? Math.max(0, Date.parse(root.endAt) - Date.parse(root.startAt)) : null;
+        if (event.payload.errorCode) root.errorCode = event.payload.errorCode;
+      }
+    } else if (event.type === 'tool.status') {
+      const key = `${event.revision}:${event.payload.toolCallId}`;
+      const existingIndex = toolIdx.get(key);
+      const label = toolTitles[event.payload.name] ?? event.payload.name;
+      if (existingIndex !== undefined) {
+        const current = steps[existingIndex]!;
+        current.status = event.payload.status;
+        current.endAt = event.payload.status === 'running' ? undefined : event.at;
+        current.durationMs = current.endAt ? Math.max(0, Date.parse(current.endAt) - Date.parse(current.startAt)) : null;
+        if (event.payload.errorCode) current.errorCode = event.payload.errorCode;
+      } else {
+        toolIdx.set(key, steps.length);
+        steps.push({
+          id: `${event.runId}:tool:${key}`,
+          revision: event.revision,
+          kind: 'tool',
+          label,
+          status: event.payload.status,
+          startAt: event.at,
+          ...(event.payload.status !== 'running' ? { endAt: event.at, durationMs: 0 } : { durationMs: null }),
+          detail: event.payload.name,
+          ...(event.payload.errorCode ? { errorCode: event.payload.errorCode } : {}),
+        });
+      }
+    } else if (event.type === 'retrieval.stage') {
+      const stage = event.payload.stage;
+      const startAt = event.payload.startedAt ?? event.at;
+      const durationMs = Math.max(0, Date.parse(event.at) - Date.parse(startAt));
+      const label = stageTitles[stage] ?? stage;
+      steps.push({
+        id: `${event.runId}:rag:${event.seq}`,
+        revision: event.revision,
+        kind: 'retrieval',
+        label,
+        status: event.payload.errorCode ? 'failed' : 'succeeded',
+        startAt,
+        endAt: event.at,
+        durationMs,
+        count: event.payload.count,
+        ...(event.payload.errorCode ? { errorCode: event.payload.errorCode } : {}),
+      });
+      retrievalFunnel.push({
+        stage,
+        label,
+        count: event.payload.count,
+        ...(event.payload.errorCode ? { errorCode: event.payload.errorCode } : {}),
+        sources: event.payload.candidates ?? [],
+      });
+    }
+  }
+
+  let recomputedNodes: TripNode[] = [];
+  let evidenceCount = 0;
+  if (kind === 'travel') {
+    const calcRows = db.prepare(`SELECT c.id, c.calculation_json FROM demo_trip_calculations c
+      JOIN demo_trip_drafts d ON d.id = c.draft_id AND d.run_id = c.run_id
+      WHERE c.run_id = ? AND d.revision = ? ORDER BY d.scenario DESC LIMIT 2`).all(runId, snapshot.revision);
+    const nodeSet = new Set<TripNode>();
+    for (const calcRow of calcRows) {
+      const parsed = JSON.parse(String(calcRow.calculation_json)) as Calculation;
+      for (const node of parsed.recomputedNodes ?? []) nodeSet.add(node);
+      evidenceCount = Math.max(evidenceCount, parsed.evidenceIds.length);
+    }
+    if (!nodeSet.size && calcRows.length) {
+      for (const n of ['schedule', 'transport', 'hotel', 'incidentals', 'policy', 'budget'] as const) nodeSet.add(n);
+    }
+    recomputedNodes = [...nodeSet];
+  }
+
+  const ctx = db.prepare(`SELECT history_before, history_after FROM demo_trace_context WHERE run_id = ? AND revision = ?`)
+    .get(runId, snapshot.revision) as { history_before: number; history_after: number } | undefined;
+  const contextCompressed = Boolean(ctx && ctx.history_before > ctx.history_after);
+
+  return {
+    runId,
+    kind,
+    revision: snapshot.revision,
+    mode: snapshot.mode,
+    status: snapshot.status,
+    steps,
+    recomputedNodes,
+    evidenceCount,
+    contextCompressed,
+    retrievalFunnel,
   };
 }

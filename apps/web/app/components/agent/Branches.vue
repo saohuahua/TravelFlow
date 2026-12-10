@@ -17,6 +17,24 @@ const label = (id: string) => {
   const index = branches.value.findIndex(({ branchId }) => branchId === id);
   return index === 0 ? '主分支' : `分支 ${index}`;
 };
+const treeRows = computed(() => {
+  const byParent = new Map<string | null, typeof branches.value>();
+  for (const branch of branches.value) {
+    const list = byParent.get(branch.parentBranchId ?? null) ?? [];
+    list.push(branch);
+    byParent.set(branch.parentBranchId ?? null, list);
+  }
+  const rows: { branch: typeof branches.value[number]; depth: number }[] = [];
+  const walk = (parentId: string | null, depth: number) => {
+    for (const branch of byParent.get(parentId) ?? []) {
+      rows.push({ branch, depth });
+      walk(branch.branchId, depth + 1);
+    }
+  };
+  walk(null, 0);
+  return rows.length === branches.value.length ? rows : branches.value.map((branch) => ({ branch, depth: branch.parentBranchId ? 1 : 0 }));
+});
+
 watch(choices, (list) => {
   if (!list.some(({ nodeId }) => nodeId === checkpoint.value)) checkpoint.value = list[0]?.nodeId ?? '';
 }, { immediate: true });
@@ -59,37 +77,44 @@ async function fork() {
       <UiButton type="button" size="icon" variant="ghost" aria-label="打开会话分支"><GitBranch aria-hidden="true" /></UiButton>
     </template>
     <div class="grid gap-5 p-4 text-sm">
-      <ul class="grid gap-1" aria-label="分支列表">
-        <li v-for="branch in branches" :key="branch.branchId">
-          <button type="button" class="flex min-h-11 w-full items-center justify-between rounded-md border border-border px-3 text-left"
-            :aria-current="branch.branchId === session.branchId ? 'true' : undefined"
-            @click="open = false; emit('choose', branch.branchId)">
-            <span>{{ label(branch.branchId) }}
-              <span v-if="branch.parentBranchId" class="text-xs text-muted-foreground">· 来自{{ label(branch.parentBranchId) }}</span>
-            </span>
-            <span v-if="branch.branchId === session.branchId" class="text-xs text-muted-foreground">当前分支</span>
-          </button>
+      <ul class="grid gap-1.5" aria-label="分支列表">
+        <li v-for="{ branch, depth } in treeRows" :key="branch.branchId"
+          class="rounded-lg border px-3 py-2 transition-colors"
+          :class="[
+            branch.branchId === session.branchId ? 'border-primary/40 bg-[var(--coral-soft)]' : 'border-border hover:bg-muted/50',
+            depth > 0 ? 'ml-4' : '',
+          ]">
+          <div class="flex items-center justify-between gap-2">
+            <button type="button" class="flex min-h-8 flex-1 items-center gap-1.5 text-left font-medium"
+              :aria-current="branch.branchId === session.branchId ? 'true' : undefined"
+              @click="open = false; emit('choose', branch.branchId)">
+              <span v-if="depth > 0" class="text-xs text-muted-foreground" aria-hidden="true">└─</span>
+              <span>{{ label(branch.branchId) }}</span>
+            </button>
+            <span v-if="branch.branchId === session.branchId" class="rounded bg-background px-1.5 py-0.5 text-[11px] font-medium text-primary">当前分支</span>
+          </div>
+          <p v-if="branch.parentBranchId" class="mt-0.5 pl-4 text-xs text-muted-foreground">来自{{ label(branch.parentBranchId) }}</p>
         </li>
       </ul>
-      <form v-if="choices.length" class="grid gap-2" @submit.prevent="fork">
-        <label for="branch-checkpoint">分叉检查点</label>
+      <form v-if="choices.length" class="grid gap-2 border-t border-border pt-4" @submit.prevent="fork">
+        <label for="branch-checkpoint" class="text-xs font-semibold text-muted-foreground">分叉检查点</label>
         <select id="branch-checkpoint" v-model="checkpoint" class="min-h-11 w-full min-w-0 rounded-md border border-border bg-background px-2">
           <option v-for="choice in choices" :key="choice.nodeId" :value="choice.nodeId">{{ choice.label }}</option>
         </select>
         <UiButton type="submit" class="min-h-11" :disabled="busy || !checkpoint">从检查点创建分支</UiButton>
       </form>
-      <div v-if="branches.length > 1" class="grid gap-2">
-        <label for="branch-compare">对比其他分支</label>
+      <div v-if="branches.length > 1" class="grid gap-2 border-t border-border pt-4">
+        <label for="branch-compare" class="text-xs font-semibold text-muted-foreground">对比其他分支</label>
         <select id="branch-compare" v-model="compared" class="min-h-11 rounded-md border border-border bg-background px-2">
           <option value="">选择分支</option>
           <option v-for="branch in branches.filter(({ branchId }) => branchId !== session.branchId)" :key="branch.branchId"
             :value="branch.branchId">{{ label(branch.branchId) }}</option>
         </select>
         <div v-if="other" class="grid grid-cols-2 gap-2" aria-label="分支试算对比">
-          <div v-for="detail in [session, other]" :key="detail.branchId" class="rounded-md border border-border p-2">
+          <div v-for="detail in [session, other]" :key="detail.branchId" class="rounded-md border border-border bg-muted/25 p-2.5">
             <p class="font-medium">{{ label(detail.branchId) }}</p>
-            <p v-if="!totals(detail).length" class="text-muted-foreground">当前没有可对比的试算</p>
-            <p v-for="item in totals(detail)" :key="item.calculationId">{{ item.label }} {{ money(item.totalFen) }}</p>
+            <p v-if="!totals(detail).length" class="mt-1 text-xs text-muted-foreground">当前没有可对比的试算</p>
+            <p v-for="item in totals(detail)" :key="item.calculationId" class="mt-1 text-xs tabular-nums">{{ item.label }} {{ money(item.totalFen) }}</p>
           </div>
         </div>
       </div>

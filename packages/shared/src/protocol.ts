@@ -121,10 +121,21 @@ export const AppEventSchema = z.discriminatedUnion('type', [
   { message: '卡片版本须与事件版本相同' });
 
 const message = z.strictObject({ id, role: z.enum(['user', 'assistant']), text, complete: z.boolean() });
+const toolCallRecord = z.strictObject({
+  toolCallId: id, name: id, status: executionStatus, revision: version,
+  startedAt: timestamp.optional(), endedAt: timestamp.optional(), errorCode: id.optional(),
+});
+const retrievalStageRecord = z.strictObject({
+  stage: z.enum(['filter', 'lexical', 'vector', 'fusion', 'rerank', 'coverage', 'retry']),
+  count: z.int().nonnegative(), revision: version, errorCode: id.optional(),
+  candidates: z.array(policyRef).max(20).optional(), startedAt: timestamp.optional(),
+});
 export const RunSnapshotSchema = z.strictObject({
   runId: id, sessionId: id, branchId: id, revision: version, mode, status: runStatus,
   lastSeq: z.int().nonnegative(), messages: z.array(message), blocks: z.array(AgentUIBlockSchema),
   approvals: z.array(ApprovalProjectionSchema), errorCode: id.optional(), policySnapshotId: id.optional(),
+  toolCalls: z.array(toolCallRecord).optional(),
+  retrievalStages: z.array(retrievalStageRecord).optional(),
 });
 
 export const LoginSchema = z.strictObject({ accountId: id });
@@ -203,8 +214,41 @@ export type PendingAction = z.infer<typeof PendingActionSchema>;
 export type ApprovalProjection = z.infer<typeof ApprovalProjectionSchema>;
 export type PolicyRule = z.infer<typeof PolicyRuleSchema>;
 export type RunSnapshot = z.infer<typeof RunSnapshotSchema>;
-export type PolicyTurn = Pick<RunSnapshot, 'runId' | 'messages' | 'blocks'>;
-export type TravelTurn = Pick<RunSnapshot, 'runId' | 'messages' | 'blocks' | 'status' | 'mode' | 'revision' | 'errorCode'>;
+export type PolicyTurn = Pick<RunSnapshot, 'runId' | 'messages' | 'blocks' | 'retrievalStages'>;
+export type TravelTurn = Pick<RunSnapshot, 'runId' | 'messages' | 'blocks' | 'status' | 'mode' | 'revision' | 'errorCode' | 'toolCalls'>;
+
+export interface TrajectoryStep {
+  id: string;
+  revision: number;
+  kind: 'run' | 'steering' | 'tool' | 'retrieval';
+  label: string;
+  status: 'pending' | 'running' | 'succeeded' | 'failed' | 'skipped' | 'superseded' | 'interrupted' | 'cancelled';
+  startAt: string;
+  endAt?: string;
+  durationMs: number | null;
+  detail?: string;
+  count?: number;
+  errorCode?: string;
+}
+
+export interface RunTrajectoryView {
+  runId: string;
+  kind: 'travel' | 'policy';
+  revision: number;
+  mode: RunSnapshot['mode'];
+  status: RunSnapshot['status'];
+  steps: TrajectoryStep[];
+  recomputedNodes: ('schedule' | 'transport' | 'hotel' | 'incidentals' | 'policy' | 'budget')[];
+  evidenceCount: number;
+  contextCompressed: boolean;
+  retrievalFunnel: {
+    stage: 'filter' | 'lexical' | 'vector' | 'fusion' | 'rerank' | 'retry' | 'coverage';
+    label: string;
+    count: number;
+    errorCode?: string;
+    sources: { versionId: string; anchorId: string; applicableOn: string; title?: string; versionLabel?: string }[];
+  }[];
+}
 export interface SessionBranch {
   branchId: string;
   parentBranchId: string | null;
