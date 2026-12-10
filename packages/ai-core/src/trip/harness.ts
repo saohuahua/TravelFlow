@@ -206,6 +206,7 @@ export async function runTripHarness(input: string, port: TripTools, signal: Abo
     };
   }
 
+  let modelDeadline: AbortSignal | undefined;
   const liveStreamFn: StreamFn | undefined = liveConfig
     ? (current, transcriptContext, streamOptions) => {
         const turn = ++turns;
@@ -222,7 +223,8 @@ export async function runTripHarness(input: string, port: TripTools, signal: Abo
           return stream;
         }
         if (liveConfig.streamFn) return liveConfig.streamFn(current, transcriptContext, streamOptions);
-        const callSignal = AbortSignal.any([signal, ...(streamOptions?.signal ? [streamOptions.signal] : []), AbortSignal.timeout(15_000)]);
+        modelDeadline = AbortSignal.timeout(15_000);
+        const callSignal = AbortSignal.any([signal, ...(streamOptions?.signal ? [streamOptions.signal] : []), modelDeadline]);
         return streamSimple(current as Model<'openai-completions'>, transcriptContext, {
           ...streamOptions,
           apiKey: liveConfig.apiKey,
@@ -305,7 +307,9 @@ export async function runTripHarness(input: string, port: TripTools, signal: Abo
     await agent.prompt([...history, userMessage(promptInput)]);
     signal.throwIfAborted();
     if (liveConfig) {
-      if (lastAssistant?.stopReason === 'error' && (outcome.kind === 'unavailable' || outcome.kind === 'overview')) {
+      if (modelDeadline?.aborted || lastAssistant?.stopReason === 'aborted') {
+        outcome = { kind: 'unavailable', errorCode: 'MODEL_TIMEOUT' };
+      } else if (lastAssistant?.stopReason === 'error') {
         outcome = { kind: 'unavailable', errorCode: classifyModelError(lastAssistant.errorMessage) };
       } else if (lastAssistant?.stopReason === 'stop' && outcome.kind === 'unavailable' && assistantText) {
         outcome = { kind: 'missing', assistantText };

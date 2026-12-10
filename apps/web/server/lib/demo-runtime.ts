@@ -94,12 +94,14 @@ function scheduleRun(db: DatabaseSync, identity: Identity, runId: string, failur
   const controller = new AbortController();
   const taskId = `${runId}:${expectedRevision ?? 1}`;
   activeRuns.set(taskId, controller);
-  const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(60_000)]);
+  const deadline = AbortSignal.timeout(60_000);
+  const signal = AbortSignal.any([controller.signal, deadline]);
   const mappedErrors = new Set(['TRIP_BASE_CHANGED', 'MODEL_UNCONFIGURED', 'MODEL_TIMEOUT', 'MODEL_RATE_LIMIT', 'MODEL_UNAVAILABLE', 'MODEL_OUTPUT_INVALID']);
   setImmediate(() => void work(signal, controller.signal).catch((cause) => {
     if (controller.signal.aborted) return;
     try {
-      const errorCode = cause instanceof Error && mappedErrors.has(cause.message) ? cause.message : failureCode;
+      const reason = cause instanceof Error && mappedErrors.has(cause.message) ? cause.message : failureCode;
+      const errorCode = deadline.aborted ? 'RUN_DEADLINE_EXCEEDED' : reason;
       advanceRun(db, identity, runId, [{ type: 'run.status', payload: { status: 'failed', errorCode } }], { expectedRevision });
       notifications.emit(runId);
     } catch { console.error('TravelFlow could not persist Run failure'); }
@@ -170,6 +172,7 @@ export function queueTripRun(db: DatabaseSync, identity: Identity, runId: string
 
     // Keep the Mock progress visible long enough to exercise the same SSE path as a delayed provider.
     if (!isLive && revision === 1) await delay(500, undefined, { signal });
+    signal.throwIfAborted();
     const { outcome, skill, model, tokenEstimates, providerUsage } = result;
     saveTraceContext(db, identity, runId, revision, { ...tokenEstimates,
       historyBefore: history.length ? estimateContextTokens(JSON.stringify(history.map(({ role, text }) => ({ role, text })))) : 0 },
@@ -245,11 +248,12 @@ export function queuePolicyRun(db: DatabaseSync, identity: Identity, runId: stri
       }
     }
     const answer = await answerPolicy(db, identity, question, snapshot.policySnapshotId, config, signal, (stage) => {
-      if (shutdown.aborted) return;
+      if (signal.aborted) return;
       advanceRun(db, identity, runId, [{ type: 'retrieval.stage', payload: stage }]);
       notifications.emit(runId);
     });
     if (shutdown.aborted) return;
+    signal.throwIfAborted();
     advanceRun(db, identity, runId, [
       { type: 'message.completed', payload: { messageId, text: answer.text } },
       { type: 'ui.block.upsert', payload: { block: { id: 'policy-evidence', kind: 'policy_evidence', schemaVersion: 1,

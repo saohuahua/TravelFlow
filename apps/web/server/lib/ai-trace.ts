@@ -17,7 +17,7 @@ const receiptSql = `SELECT a.id, x.attempt, x.status, x.started_at, x.finished_a
   json_extract(x.result_json, '$.source.provider') AS provider, json_extract(x.result_json, '$.source.fallbackFrom') AS fallback,
   json_extract(x.result_json, '$.errorCode') AS error
   FROM demo_attachments a JOIN demo_attachment_attempts x ON a.id = x.attachment_id WHERE a.tenant_id = ?`;
-const knownErrors = new Set(['TRIP_RUN_FAILED', 'TRIP_BASE_CHANGED', 'POLICY_RUN_FAILED', 'SERVER_RESTART',
+const knownErrors = new Set(['TRIP_RUN_FAILED', 'TRIP_BASE_CHANGED', 'POLICY_RUN_FAILED', 'SERVER_RESTART', 'RUN_DEADLINE_EXCEEDED',
   'MODEL_UNCONFIGURED', 'MODEL_TIMEOUT', 'MODEL_UNAVAILABLE', 'MODEL_RATE_LIMIT', 'MODEL_OUTPUT_INVALID',
   'ATTACHMENT_UNAVAILABLE', 'RECEIPT_INTERRUPTED', 'PDF_IMAGE_PAGE', 'PDF_PAGE_LIMIT', 'PDF_TEXT_LIMIT', 'PDF_UNREADABLE',
   'VISION_MANUAL_REVIEW', 'VISION_NOT_CONFIGURED', 'VISION_OUTPUT_INVALID', 'VISION_RATE_LIMIT', 'VISION_TIMEOUT', 'VISION_UNAVAILABLE']);

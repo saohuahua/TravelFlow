@@ -149,6 +149,7 @@ test('Live text adapter disables DeepSeek thinking, executes tool call, and reco
   assert.match(live.outcome.assistantText ?? '', /¥3,460/);
   assert.deepEqual(live.providerUsage, { provider: 'deepseek', totalTokens: 355, measuredRequests: 2, unmeasuredRequests: 0 });
 
+  let attempts = 0;
   const rateLimited = await runTripHarness('会议延期两天', {
     readTrip: () => baseline,
     hotelPolicy: () => policy,
@@ -156,8 +157,14 @@ test('Live text adapter disables DeepSeek thinking, executes tool call, and reco
     modelConfig: {
       mode: 'live',
       apiKey: 'test-key',
-      fetch: async () => new Response(JSON.stringify({ error: { message: '429 rate limit' } }), { status: 429, headers: { 'content-type': 'application/json' } }),
+      fetch: async () => {
+        attempts++;
+        return new Response(JSON.stringify({ error: { message: '429 rate limit' } }), {
+          status: 429, headers: { 'content-type': 'application/json', 'retry-after-ms': '1' },
+        });
+      },
     },
   });
   assert.deepEqual(rateLimited.outcome, { kind: 'unavailable', errorCode: 'MODEL_RATE_LIMIT' });
+  assert.equal(attempts, 2);
 });
