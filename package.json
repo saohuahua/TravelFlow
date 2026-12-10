@@ -6,8 +6,9 @@
   "engines": { "node": "24.19.0", "pnpm": "12.8.1" },
   "scripts": {
     "build": "pnpm --filter @travelflow/web build",
+    "eval": "node packages/eval/run.mjs",
     "typecheck": "pnpm -r --if-present typecheck",
-    "test": "node --test packages/shared/test/*.test.mjs packages/ai-core/test/*.test.mjs apps/web/test/*.test.mjs",
+    "test": "node --test packages/shared/test/*.test.mjs packages/ai-core/test/*.test.mjs packages/eval/test/*.test.mjs apps/web/test/*.test.mjs",
     "test:e2e": "playwright test"
   },
   "devDependencies": {

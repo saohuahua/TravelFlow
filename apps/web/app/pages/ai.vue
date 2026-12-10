@@ -70,10 +70,7 @@ async function logout() {
         <UiCard v-if="!allowed(active)" class="p-5"><h2 class="font-semibold">当前账号没有此功能的读取权限</h2></UiCard>
         <AiTrace v-else-if="active === 'trace'" />
         <AiSandbox v-else-if="active === 'sandbox'" :can-run="access.capabilities.includes('sandbox.run')" />
-        <UiCard v-else class="p-5">
-          <h2 class="font-semibold">Eval</h2>
-          <p class="mt-2 text-sm text-muted-foreground">评测执行与报告将在切片 6 接入。</p>
-        </UiCard>
+        <AiEval v-else :can-run="access.capabilities.includes('eval.run')" />
       </template>
     </main>
   </div>

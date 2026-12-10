@@ -1,5 +1,8 @@
-import { Agent, type AgentTool } from '@earendil-works/pi-agent-core';
+import { Agent, type AgentTool, type StreamFn } from '@earendil-works/pi-agent-core';
 import { createAssistantMessageEventStream, type AssistantMessage, type Model } from '@earendil-works/pi-ai';
+import { streamSimple } from '@earendil-works/pi-ai/api/openai-completions';
+import { deepseekProvider } from '@earendil-works/pi-ai/providers/deepseek';
+import type { TraceContextUsage } from '@travelflow/shared/ai';
 import { TripProposalInput } from '@travelflow/shared/trip';
 import { recalculateTripChange, resolveTripChange, type CachedTripCalculation, type TripBaseline,
   type TripConstraints, type TripPolicyInput } from './calculate.ts';
@@ -13,8 +16,20 @@ const skills = [
     body: '请用户说明时间、地点或具体变更。' },
 ] as const;
 const cost = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
-const model: Model<'mock'> = { id: 'travelflow-trip-mock', name: 'TravelFlow Trip Mock', api: 'mock', provider: 'fixture',
+const mockModel: Model<'mock'> = { id: 'travelflow-trip-mock', name: 'TravelFlow Trip Mock', api: 'mock', provider: 'fixture',
   baseUrl: '', reasoning: false, input: ['text'], cost, contextWindow: 1024, maxTokens: 64 };
+
+export type TripModelConfig = {
+  mode: 'mock' | 'live';
+  apiKey?: string;
+  model?: string;
+  baseUrl?: string;
+  provider?: string;
+  fetch?: typeof globalThis.fetch;
+  streamFn?: StreamFn;
+};
+
+export type TripErrorCode = 'MODEL_UNCONFIGURED' | 'MODEL_TIMEOUT' | 'MODEL_RATE_LIMIT' | 'MODEL_UNAVAILABLE' | 'MODEL_OUTPUT_INVALID';
 
 export interface TripTools {
   readTrip(signal: AbortSignal): TripBaseline | null | Promise<TripBaseline | null>;
@@ -23,11 +38,53 @@ export interface TripTools {
 
 type Recalculated = ReturnType<typeof recalculateTripChange>;
 export type TripTrial = { kind: 'trial'; baseline: TripBaseline; constraints: TripConstraints; policy: TripPolicyInput;
-  scenarios: [Recalculated, Recalculated] };
-type Outcome = { kind: 'overview' | 'no_trip' | 'missing' | 'conflict' | 'unavailable' } | TripTrial;
+  scenarios: [Recalculated, Recalculated]; assistantText?: string };
+type Outcome = ({ kind: 'overview' | 'no_trip' | 'missing' | 'conflict'; assistantText?: string }
+  | { kind: 'unavailable'; errorCode?: TripErrorCode; assistantText?: string } | TripTrial);
 type ToolObserver = (event: { toolCallId: string; name: string; status: 'running' | 'succeeded' | 'failed' }) => void;
 
 const changeRequest = /延期|推迟|延后|改期|改到|改签|调整返程/;
+
+function resolveLiveModel(config: TripModelConfig): Model<'openai-completions'> {
+  const provider = config.provider?.trim() || 'deepseek';
+  const id = config.model?.trim() || 'deepseek-flash';
+  const baseUrl = config.baseUrl?.trim();
+  const deepseekTemplate = provider === 'deepseek'
+    ? deepseekProvider().getModels().find((entry) => entry.id === 'deepseek-flash')
+    : undefined;
+  if (deepseekTemplate && id === 'deepseek-flash') {
+    return { ...deepseekTemplate, ...(baseUrl ? { baseUrl } : {}) };
+  }
+  return {
+    id,
+    name: id,
+    api: 'openai-completions',
+    provider,
+    baseUrl: baseUrl || 'https://api.deepseek.com',
+    reasoning: false,
+    input: ['text'],
+    cost,
+    contextWindow: 128_000,
+    maxTokens: 4096,
+    ...(provider === 'deepseek' ? {
+      compat: {
+        supportsStore: false,
+        maxTokensField: 'max_tokens' as const,
+        thinkingFormat: 'deepseek' as const,
+        supportsStrictMode: true,
+        supportsMidConvoSystemMessages: true,
+      },
+    } : {}),
+  };
+}
+
+function classifyModelError(message?: string): TripErrorCode {
+  if (!message) return 'MODEL_UNAVAILABLE';
+  if (/429|rate.?limit/i.test(message)) return 'MODEL_RATE_LIMIT';
+  if (/timeout|timed out|abort/i.test(message)) return 'MODEL_TIMEOUT';
+  if (/json|schema|output/i.test(message)) return 'MODEL_OUTPUT_INVALID';
+  return 'MODEL_UNAVAILABLE';
+}
 
 export function mockTripConstraints(input: string): TripConstraints | null {
   if (!changeRequest.test(input)) return null;
@@ -57,6 +114,7 @@ export async function runTripHarness(input: string, port: TripTools, signal: Abo
   context?: CompactTripContext;
   prior?: { baseline: TripBaseline; constraints: TripConstraints; scenarios: readonly (CachedTripCalculation | undefined)[] };
   trialReady?: (trial: TripTrial) => void | Promise<void>;
+  modelConfig?: TripModelConfig;
 } = {}) {
   const selected = options.constraints || changeRequest.test(input) ? skills[0] : skills[1];
   const parameters = { type: 'object', required: ['keepOriginalTicket'], additionalProperties: false, properties: {
@@ -68,14 +126,21 @@ export async function runTripHarness(input: string, port: TripTools, signal: Abo
     name: compareTool, label: '试算行程变更', description: 'Read the authorized trip and prepare projections without changing it.', parameters,
     async execute(_toolCallId, raw, toolSignal) {
       const parsed = TripProposalInput.safeParse(raw);
-      if (!parsed.success) {
+      if (!parsed.success && !options.constraints) {
         outcome = { kind: 'missing' };
         return { content: [{ type: 'text', text: '请确认延期天数或会议的新日期。' }], details: { kind: 'missing' } };
       }
       const deadline = AbortSignal.any([signal, ...(toolSignal ? [toolSignal] : []), AbortSignal.timeout(2_000)]);
       const baseline = await readBounded(deadline, () => port.readTrip(deadline));
       if (!baseline) { outcome = { kind: 'no_trip' }; return { content: [{ type: 'text', text: '无可试算行程。' }], details: { kind: 'no_trip' } }; }
-      const constraints = { ...parsed.data, ...(options.constraints?.hotelQuotes ? { hotelQuotes: options.constraints.hotelQuotes } : {}) };
+      const baseParsed = parsed.success ? parsed.data : { keepOriginalTicket: false };
+      const constraints: TripConstraints = {
+        ...baseParsed,
+        ...(options.constraints?.extendDays !== undefined ? { extendDays: options.constraints.extendDays, meetingDate: undefined } : {}),
+        ...(options.constraints?.meetingDate !== undefined ? { meetingDate: options.constraints.meetingDate, extendDays: undefined } : {}),
+        ...(options.constraints?.keepOriginalTicket !== undefined ? { keepOriginalTicket: options.constraints.keepOriginalTicket } : {}),
+        ...(options.constraints?.hotelQuotes ? { hotelQuotes: options.constraints.hotelQuotes } : {}),
+      };
       const prior = options.prior;
       const previousSchedule = prior?.scenarios[0]?.result.nodes.schedule;
       const stableSchedule = previousSchedule && prior
@@ -94,62 +159,168 @@ export async function runTripHarness(input: string, port: TripTools, signal: Abo
       const second = recalculateTripChange(baseline, change.schedule, 'agreement', policy, constraints.hotelQuotes?.B, prior?.scenarios[1]);
       outcome = { kind: 'trial', baseline, constraints, policy, scenarios: [first, second] };
       await options.trialReady?.(outcome);
-      return { content: [{ type: 'text', text: '变更试算已生成。' }], details: { kind: 'trial' } };
+      return {
+        content: [{ type: 'text', text: JSON.stringify({
+          status: 'trial',
+          returnDate: change.schedule.returnDate,
+          meetingDate: change.schedule.meetingDate,
+          extraNights: change.schedule.extraNights.length,
+          scenarios: [
+            { label: '方案 A（标准酒店）', totalFen: first.result.nodes.budget.totalFen, excessFen: first.result.nodes.budget.excessFen },
+            { label: '方案 B（协议酒店）', totalFen: second.result.nodes.budget.totalFen, excessFen: second.result.nodes.budget.excessFen },
+          ],
+        }) }],
+        details: { kind: 'trial' },
+      };
     },
   };
 
   const enabled = selected.tools.some((name: string) => name === compareTool);
   const context = options.context;
-  const skillPrompt = [...skills.map((entry) => `${entry.id} ${entry.summary}`), selected.body].join('\n');
+  const liveConfig = options.modelConfig?.mode === 'live' ? options.modelConfig : undefined;
+  const activeModel: Model<any> = liveConfig ? resolveLiveModel(liveConfig) : mockModel;
+  const skillPrompt = [
+    ...skills.map((entry) => `${entry.id} ${entry.summary}`),
+    selected.body,
+    ...(liveConfig ? ['金额、日期与制度合规均以工具返回为准，禁止自行估算金额；输出简明中文结论，不要捏造未返回的数值。'] : []),
+  ].join('\n');
+  const userMessage = (text: string) => ({ role: 'user' as const, content: [{ type: 'text' as const, text }], timestamp: Date.now() });
+  const history = context?.recent.length ? [userMessage(
+    `历史对话（省略 ${context.earlierMessages} 条消息，只供参考）：${JSON.stringify(context.recent)}`)] : [];
+  const tokenEstimates = {
+    skill: estimateContextTokens(skillPrompt),
+    historyAfter: estimateContextTokens(history[0]?.content[0]?.text ?? ''),
+    evidence: context?.facts.evidenceIds.length ? estimateContextTokens(JSON.stringify(context.facts.evidenceIds)) : 0,
+    tools: enabled ? estimateContextTokens(JSON.stringify({ name: tool.name, description: tool.description, parameters: tool.parameters })) : 0,
+  };
+  const providerUsage: TraceContextUsage = { provider: activeModel.provider, totalTokens: 0, measuredRequests: 0, unmeasuredRequests: 0 };
+
+  if (liveConfig && !liveConfig.apiKey?.trim() && !liveConfig.streamFn) {
+    return {
+      outcome: { kind: 'unavailable', errorCode: 'MODEL_UNCONFIGURED' } as Outcome,
+      skill: { id: selected.id, version: selected.version },
+      model: activeModel.id,
+      mode: 'live' as const,
+      providerUsage: { ...providerUsage, unmeasuredRequests: 1 },
+      tokenEstimates,
+    };
+  }
+
+  const liveStreamFn: StreamFn | undefined = liveConfig
+    ? (current, transcriptContext, streamOptions) => {
+        const turn = ++turns;
+        const cancelled = signal.aborted || streamOptions?.signal?.aborted;
+        if (cancelled || turn > 8) {
+          const stream = createAssistantMessageEventStream();
+          const reason = cancelled ? 'aborted' : 'error';
+          const message: AssistantMessage = {
+            role: 'assistant', api: current.api, provider: current.provider, model: current.id, timestamp: Date.now(),
+            content: [], stopReason: reason, ...(reason === 'error' ? { errorMessage: 'Max model turns exceeded' } : {}),
+            usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { ...cost, total: 0 } },
+          };
+          stream.push({ type: 'error', reason, error: message });
+          return stream;
+        }
+        if (liveConfig.streamFn) return liveConfig.streamFn(current, transcriptContext, streamOptions);
+        const callSignal = AbortSignal.any([signal, ...(streamOptions?.signal ? [streamOptions.signal] : []), AbortSignal.timeout(15_000)]);
+        return streamSimple(current as Model<'openai-completions'>, transcriptContext, {
+          ...streamOptions,
+          apiKey: liveConfig.apiKey,
+          fetch: liveConfig.fetch,
+          temperature: 0.2,
+          maxTokens: 1024,
+          maxRetries: 1,
+          timeoutMs: 15_000,
+          signal: callSignal,
+        });
+      }
+    : undefined;
+
+  const mockStreamFn: StreamFn = (current, _context, streamOptions) => {
+    const turn = ++turns;
+    const cancelled = signal.aborted || streamOptions?.signal?.aborted;
+    const call = !cancelled && enabled && turn === 1;
+    const { hotelQuotes: _quotes, ...extracted } = options.constraints ?? (call ? mockTripConstraints(input) : null)
+      ?? { keepOriginalTicket: false };
+    const parsedParams = TripProposalInput.safeParse(extracted);
+    const args = parsedParams.success ? parsedParams.data : { keepOriginalTicket: extracted.keepOriginalTicket };
+    const reason = cancelled ? 'aborted' : call ? 'toolUse' : 'stop';
+    const message: AssistantMessage = {
+      role: 'assistant', api: current.api, provider: current.provider, model: current.id, timestamp: Date.now(),
+      content: cancelled ? [] : call ? [{ type: 'toolCall', id: 'trip-change', name: compareTool, arguments: args }]
+        : [{ type: 'text', text: '行程核对结束。' }],
+      stopReason: reason, usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { ...cost, total: 0 } },
+    };
+    const stream = createAssistantMessageEventStream();
+    if (reason === 'aborted') stream.push({ type: 'error', reason, error: message });
+    else stream.push({ type: 'done', reason, message });
+    return stream;
+  };
+
   const agent = new Agent({
-    initialState: { model, tools: enabled ? [tool] : [], systemPrompt: [
-      skillPrompt,
-      ...(context ? [`服务端确认的业务上下文：${JSON.stringify(context.facts)}。历史对话仅供回顾。`] : []),
-    ].join('\n') },
+    initialState: {
+      model: activeModel,
+      thinkingLevel: 'off',
+      tools: enabled ? [tool] : [],
+      systemPrompt: [
+        skillPrompt,
+        ...(context ? [`服务端确认的业务上下文：${JSON.stringify(context.facts)}。历史对话仅供回顾。`] : []),
+      ].join('\n'),
+    },
     toolExecution: 'sequential',
     finishTurn({ toolResults }) {
       if (turns >= 8 || (toolResults.some((result) => result.isError) && outcome.kind === 'unavailable')) return { action: 'end' };
     },
-    streamFn(current, _context, streamOptions) {
-      const turn = ++turns;
-      const cancelled = signal.aborted || streamOptions?.signal?.aborted;
-      const call = !cancelled && enabled && turn === 1;
-      const { hotelQuotes: _quotes, ...extracted } = options.constraints ?? (call ? mockTripConstraints(input) : null)
-        ?? { keepOriginalTicket: false };
-      const parameters = TripProposalInput.safeParse(extracted);
-      const args = parameters.success ? parameters.data : { keepOriginalTicket: extracted.keepOriginalTicket };
-      const reason = cancelled ? 'aborted' : call ? 'toolUse' : 'stop';
-      const message: AssistantMessage = {
-        role: 'assistant', api: current.api, provider: current.provider, model: current.id, timestamp: Date.now(),
-        content: cancelled ? [] : call ? [{ type: 'toolCall', id: 'trip-change', name: compareTool, arguments: args }]
-          : [{ type: 'text', text: '行程核对结束。' }],
-        stopReason: reason, usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { ...cost, total: 0 } },
-      };
-      const stream = createAssistantMessageEventStream();
-      if (reason === 'aborted') stream.push({ type: 'error', reason, error: message });
-      else stream.push({ type: 'done', reason, message });
-      return stream;
-    },
+    streamFn: liveStreamFn ?? mockStreamFn,
   });
+
+  let lastAssistant: AssistantMessage | undefined;
+  let assistantText = '';
   const unsubscribe = agent.subscribe((event) => {
     if (event.type === 'tool_execution_start' || event.type === 'tool_execution_end') {
       observe({ toolCallId: event.toolCallId, name: event.toolName,
         status: event.type === 'tool_execution_start' ? 'running' : event.isError ? 'failed' : 'succeeded' });
+    } else if (event.type === 'message_end' && event.message.role === 'assistant') {
+      lastAssistant = event.message;
+      const total = event.message.usage?.totalTokens;
+      if (liveConfig) {
+        if (typeof total === 'number' && Number.isSafeInteger(total) && total > 0) {
+          providerUsage.totalTokens += total;
+          providerUsage.measuredRequests++;
+        } else {
+          providerUsage.unmeasuredRequests++;
+        }
+      }
+      const text = event.message.content.filter((block) => block.type === 'text').map((block) => block.text).join('').trim();
+      if (text) assistantText = text;
     }
   });
   const abort = () => agent.abort();
   signal.addEventListener('abort', abort, { once: true });
   try {
     signal.throwIfAborted();
-    const userMessage = (text: string) => ({ role: 'user' as const, content: [{ type: 'text' as const, text }], timestamp: Date.now() });
-    const history = context?.recent.length ? [userMessage(
-      `历史对话（省略 ${context.earlierMessages} 条消息，只供参考）：${JSON.stringify(context.recent)}`)] : [];
-    await agent.prompt([...history, userMessage(input)]);
+    const promptInput = options.constraints && liveConfig
+      ? `${input}\n[已确认结构化约束：${JSON.stringify(options.constraints)}]`
+      : input;
+    await agent.prompt([...history, userMessage(promptInput)]);
     signal.throwIfAborted();
-    return { outcome: outcome as Outcome, skill: { id: selected.id, version: selected.version }, model: model.id,
-      tokenEstimates: { skill: estimateContextTokens(skillPrompt), historyAfter: estimateContextTokens(history[0]?.content[0]?.text ?? ''),
-        evidence: context?.facts.evidenceIds.length ? estimateContextTokens(JSON.stringify(context.facts.evidenceIds)) : 0,
-        tools: enabled ? estimateContextTokens(JSON.stringify({ name: tool.name, description: tool.description, parameters: tool.parameters })) : 0 } };
+    if (liveConfig) {
+      if (lastAssistant?.stopReason === 'error' && (outcome.kind === 'unavailable' || outcome.kind === 'overview')) {
+        outcome = { kind: 'unavailable', errorCode: classifyModelError(lastAssistant.errorMessage) };
+      } else if (lastAssistant?.stopReason === 'stop' && outcome.kind === 'unavailable' && assistantText) {
+        outcome = { kind: 'missing', assistantText };
+      } else if (assistantText && outcome.kind !== 'unavailable') {
+        outcome = { ...outcome, assistantText };
+      }
+    }
+    return {
+      outcome: outcome as Outcome,
+      skill: { id: selected.id, version: selected.version },
+      model: activeModel.id,
+      mode: liveConfig ? ('live' as const) : ('mock' as const),
+      providerUsage: liveConfig ? providerUsage : undefined,
+      tokenEstimates,
+    };
   } finally {
     signal.removeEventListener('abort', abort);
     unsubscribe();

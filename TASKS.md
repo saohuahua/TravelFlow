@@ -172,17 +172,23 @@ pnpm test:e2e
 - Token 卡分别显示字符估算与模型服务回传。用隔离响应验证 Model Studio 的 `usage.total_tokens`，Mock 页面显示实测不可用。本轮未配置 Live 凭据，没有实际外部计量。 [Embedding 回传字段](https://www.alibabacloud.com/help/en/model-studio/text-embedding-synchronous-api) · [Rerank 回传字段](https://www.alibabacloud.com/help/en/model-studio/text-rerank-api)
 - `lodging-replay-v1` 重放 20 笔一晚住宿。V3 的 ¥500/晚与 V4 草案的 ¥450/晚分别超标 5/20 和 10/20，新增 5 笔，理论可报从 ¥9,350 降至 ¥8,950。逐样本模型调用 0 次。制度、行程、预算、会话和报销等正式表重放前后哈希一致。测试覆盖重复键、并发重放、草案哈希不符、跨租户拒绝、同输入同结果哈希与重启后读取。
 - Node 24.19.0、pnpm 12.8.1、Nuxt 4.7.1、Pi 1.8.0。通过 `pnpm build`、`pnpm typecheck`、`pnpm test`（51 项）和 `pnpm test:e2e --workers=4`（Chrome 桌面和 390px 手机共 24 项）。首页验收用独立数据库验证无待办种子。正式 Eval 执行和报告随切片 6 接入。
-- 2026-12-10 全端可视化与 Agent 轨迹重构验收：通过 `pnpm typecheck`、`pnpm build`、`pnpm test`（52/52）与 `pnpm exec playwright test --workers=4`（24/24，覆盖 1440×900 与 390×844）。新增运行态轨迹投影 `GET /api/runs/:id/trajectory`、对话内可折叠轨迹条、6 节点依赖计算图、RAG 7 步检索漏斗、红绿灯合规标尺、全周期旅程条与报销六态步进器，并强化 `/ai` Trace 时间标尺、排名变化与沙盒价位分布柱图。[轨迹接口](apps/web/server/api/runs/[id]/trajectory.get.ts) · [计算依赖图](apps/web/app/components/trip/DependencyGraph.vue) · [Trace 工作台](apps/web/app/components/ai/Trace.vue)
+- 2026-12-10 全端可视化与 Agent 轨迹重构验收：通过 `pnpm typecheck`、`pnpm build`、`pnpm test`（53/53）与 `pnpm exec playwright test --workers=4`（24/24，覆盖 1440×900 与 390×844）。新增运行态轨迹投影 `GET /api/runs/:id/trajectory`、对话内可折叠轨迹条、6 节点依赖计算图、RAG 7 步检索漏斗、红绿灯合规标尺、全周期旅程条与报销六态步进器，并强化 `/ai` Trace 时间标尺、排名变化与沙盒价位分布柱图。[轨迹接口](apps/web/server/api/runs/[id]/trajectory.get.ts) · [计算依赖图](apps/web/app/components/trip/DependencyGraph.vue) · [Trace 工作台](apps/web/app/components/ai/Trace.vue)
 
 ## 6. Eval 接入与发布门槛
 
 **入口与出口**。`pnpm eval` 和 `/ai?tab=eval` 都能跑固定实验，报告包含来源、版本、失败样本与只读回放。`packages/eval/src` 拥有 runner、provider、grader、汇总，夹具在该 workspace 的测试数据目录。控制台只通过受控子进程启动白名单脚本，`apps/web` 禁止静态 `import` `promptfoo` 或 Eval 内部实现。MVP 同时运行一个实验，服务重启把未完成评测标为中断并可重跑。
 
-- [ ] 录入并核对 72 条金标，开发集与留出集按场景家族分开。开发期间逐片增加，冻结留出并记录版本，避免用留出结果调提示词或筛案例。
-- [ ] 集成 E1–E4 与 Grader。确定性测试覆盖 Oracle 的分差、错引用、越权、副作用及三次全过逻辑。执行全部开发回归与冻结留出，真实 API 运行报告区分 `live` 与失败、降级。对照表注明固定项、样本数、成本与时延口径。有效凭据缺失时保留可核验的 Mock 结果并记录未过的 Live 门槛。[Agent 评测与稳定性指标](https://www.anthropic.com/research/demystifying-evals-for-ai-agents)
-- [ ] 运行全链路 E2E，核对 11 个路由、PC/手机个人中心、两种独立会话、全部授权分支、SSE 与业务写入一致性。记录角色/数据/模式，检查权限和脱敏输出，并重做切片 0 的 Promptfoo 与 Nitro 构建隔离检查。
+- [x] 录入并核对 72 条金标，开发集与留出集按场景家族分开。开发期间逐片增加，冻结留出并记录版本，避免用留出结果调提示词或筛案例。
+- [x] 集成 E1–E4 与 Grader。确定性测试覆盖 Oracle 的分差、错引用、越权、副作用及三次全过逻辑。执行全部开发回归与冻结留出，真实 API 运行报告区分 `live` 与失败、降级。对照表注明固定项、样本数、成本与时延口径。有效凭据缺失时保留可核验的 Mock 结果并记录未过的 Live 门槛。[Agent 评测与稳定性指标](https://www.anthropic.com/research/demystifying-evals-for-ai-agents)
+- [x] 运行全链路 E2E，核对 11 个路由、PC/手机个人中心、两种独立会话、全部授权分支、SSE 与业务写入一致性。记录角色/数据/模式，检查权限和脱敏输出，并重做切片 0 的 Promptfoo 与 Nitro 构建隔离检查。
 
 **验收。** 72 条金标和 4 个独立报告可审核。所有确定性关键验收通过，未授权写入、重复写入、跨租户/分支污染、错版本计费为 0。每个 Live 必需能力有真实调用证据。实验效果阈值在首轮实测后由用户或项目负责人定，报告保留负结果和失败样本。移动端安全区、输入、错误恢复与 PC 导航/三栏布局已验；企微和飞书分别记录实测或尚待验证状态。
+
+### 切片 6 本机验收记录 · 2026-12-10
+
+- 沿用锁定本机工具链（Node `24.19.0`、pnpm `12.8.1`、Nuxt `4.7.1`、Pi `1.8.0`、Promptfoo `0.127.0`）完成 `packages/ai-core/src/trip/harness.ts` 真实文本模型适配器（基于 `pi-ai` `streamSimple` 与 `deepseek-flash` 非思考模式配置，支持 `NUXT_TRIP_MODE=live`、`NUXT_TRIP_API_KEY` 等参数，并通过本地 SSE `fetch` stub 实测工具调用、非思考参数、usage 计量与 429 分类）。
+- 在 `packages/eval` 落地 `golden-v1` 72 条金标（52 开发回归 + 20 冻结留出，留出指纹 `ae6b3d39c678644e863006890de5cd4b3be0f96172156650e6704904cbe9fbd6`）、Promptfoo 隔离执行器与 E1–E4 确定性 Grader。`pnpm eval` 全量 `72/72` 通过（E1 按需 1,228 vs 全量 4,868 token；E2 规则引擎 0 分差 vs 口算基线均差 ¥28.32；E3 Hybrid MRR 0.971 vs 纯向量 0.941；E4 3 次无缓存 `pass@1=100%`、`pass^3=100%`，分母 108）。无凭据运行 `live` 明确标记 `liveGateStatus: unconfigured` 与降级样本数。
+- 控制台 `/ai?tab=eval` 及 `/api/ai/eval*` 通过受控子进程启动 `packages/eval/run.mjs`，强制并发上限 1、幂等键与重启恢复（`running → interrupted`）。通过 `pnpm typecheck`、`pnpm build`、`pnpm test`（57/57，含 Nitro 与浏览器产物隔离扫描）与 `pnpm exec playwright test --workers=4`（24/24，覆盖 1440×900 与 390×844）。真实外部模型凭据、目标 Linux 部署与企微/飞书容器仍按第 0 节待验项保留待测。
 
 ## 开发边界与后置项
 

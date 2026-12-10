@@ -3,7 +3,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import type { DatabaseSync } from 'node:sqlite';
 import type { Identity } from '@travelflow/shared/protocol';
 import { planQuestion } from '@travelflow/ai-core/policy/retrieval';
-import { runTripHarness, type TripTrial } from '@travelflow/ai-core/trip/harness';
+import { runTripHarness, type TripModelConfig, type TripTrial } from '@travelflow/ai-core/trip/harness';
 import { compactTripContext, estimateContextTokens } from '@travelflow/ai-core/trip/context';
 import { policyHash } from '@travelflow/ai-core/policy/rules';
 import { getRouterParam, type H3Event } from 'h3';
@@ -15,6 +15,7 @@ import { answerPolicy } from './policy-answer';
 import { lastBranchTrial, prepareComparison, readHotelPolicy, readTripCheckpoint, readTripFixture, saveTripComparison, type TripFixture } from './trip-store';
 import { loadSteering } from './trip-steering';
 import { restoreReceiptProcessing } from './receipt-files';
+import { restoreEvalRuns, stopEvalProcesses } from './ai-eval';
 import { saveTraceContext } from './ai-trace';
 
 let database: Promise<DatabaseSync> | undefined;
@@ -26,12 +27,13 @@ export function getDemoDatabase(event?: H3Event) {
   const config = useRuntimeConfig(event);
   if (!config.demoEnabled) fail(404, 'DEMO_DISABLED', '演示入口未启用');
   database ??= openDemoDatabase(config.demoDatabase, config.demoTestAccounts).then((db) => {
-    try { restoreRuns(db); restoreReceiptProcessing(db); return db; } catch (error) { db.close(); throw error; }
+    try { restoreRuns(db); restoreReceiptProcessing(db); restoreEvalRuns(db); return db; } catch (error) { db.close(); throw error; }
   }).catch((error) => { database = undefined; throw error; });
   return database;
 }
 
 export async function closeDemoDatabase() {
+  stopEvalProcesses();
   for (const run of activeRuns.values()) run.abort();
   activeRuns.clear();
   readyTrials.clear();
@@ -77,16 +79,27 @@ export function resourceId(event: H3Event) {
   return id;
 }
 
+export function tripRuntimeConfig(config: ReturnType<typeof useRuntimeConfig>): TripModelConfig {
+  return {
+    mode: config.tripMode === 'live' ? 'live' : 'mock',
+    apiKey: String(config.tripApiKey ?? ''),
+    model: String(config.tripModel ?? 'deepseek-flash'),
+    baseUrl: String(config.tripBaseUrl ?? ''),
+    provider: String(config.tripProvider ?? 'deepseek'),
+  };
+}
+
 function scheduleRun(db: DatabaseSync, identity: Identity, runId: string, failureCode: string,
   work: (signal: AbortSignal, shutdown: AbortSignal) => Promise<void>, expectedRevision?: number) {
   const controller = new AbortController();
   const taskId = `${runId}:${expectedRevision ?? 1}`;
   activeRuns.set(taskId, controller);
   const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(60_000)]);
+  const mappedErrors = new Set(['TRIP_BASE_CHANGED', 'MODEL_UNCONFIGURED', 'MODEL_TIMEOUT', 'MODEL_RATE_LIMIT', 'MODEL_UNAVAILABLE', 'MODEL_OUTPUT_INVALID']);
   setImmediate(() => void work(signal, controller.signal).catch((cause) => {
     if (controller.signal.aborted) return;
     try {
-      const errorCode = cause instanceof Error && cause.message === 'TRIP_BASE_CHANGED' ? 'TRIP_BASE_CHANGED' : failureCode;
+      const errorCode = cause instanceof Error && mappedErrors.has(cause.message) ? cause.message : failureCode;
       advanceRun(db, identity, runId, [{ type: 'run.status', payload: { status: 'failed', errorCode } }], { expectedRevision });
       notifications.emit(runId);
     } catch { console.error('TravelFlow could not persist Run failure'); }
@@ -96,9 +109,13 @@ function scheduleRun(db: DatabaseSync, identity: Identity, runId: string, failur
   }));
 }
 
-export function queueTripRun(db: DatabaseSync, identity: Identity, runId: string, revision = 1) {
+export function queueTripRun(db: DatabaseSync, identity: Identity, runId: string, revision = 1, modelConfig?: TripModelConfig) {
   const previousReady = readyTrials.get(runId);
   const previousTrial = previousReady?.revision === revision - 1 ? previousReady.trial : undefined;
+  const isLive = modelConfig?.mode === 'live' && Boolean(modelConfig.apiKey?.trim());
+  const resolvedModelConfig: TripModelConfig | undefined = modelConfig?.mode === 'live'
+    ? (isLive ? modelConfig : { mode: 'mock' })
+    : modelConfig;
   if (revision > 1) notifications.emit(runId);
   scheduleRun(db, identity, runId, 'TRIP_RUN_FAILED', async (signal) => {
     signal.throwIfAborted();
@@ -142,20 +159,21 @@ export function queueTripRun(db: DatabaseSync, identity: Identity, runId: string
         notifications.emit(runId);
       }
     }, {
-      constraints, prior: previousTrial ?? checkpoint?.prior, context,
+      constraints, prior: previousTrial ?? checkpoint?.prior, context, modelConfig: resolvedModelConfig,
       async trialReady(trial) {
         if (readRun(db, identity, runId).snapshot.revision !== revision || signal.aborted) return;
         readyTrials.set(runId, { trial, revision });
         // The Mock tool keeps its result in flight to exercise a revision arriving during a read.
-        if (revision === 1) await delay(300, undefined, { signal });
+        if (!isLive && revision === 1) await delay(300, undefined, { signal });
       },
     });
 
     // Keep the Mock progress visible long enough to exercise the same SSE path as a delayed provider.
-    if (revision === 1) await delay(500, undefined, { signal });
-    const { outcome, skill, model, tokenEstimates } = result;
+    if (!isLive && revision === 1) await delay(500, undefined, { signal });
+    const { outcome, skill, model, tokenEstimates, providerUsage } = result;
     saveTraceContext(db, identity, runId, revision, { ...tokenEstimates,
-      historyBefore: history.length ? estimateContextTokens(JSON.stringify(history.map(({ role, text }) => ({ role, text })))) : 0 });
+      historyBefore: history.length ? estimateContextTokens(JSON.stringify(history.map(({ role, text }) => ({ role, text })))) : 0 },
+      providerUsage);
     const blocks: EventBody[] = [progress('succeeded')];
     let text: string;
     let save: (() => void) | undefined;
@@ -180,7 +198,7 @@ export function queueTripRun(db: DatabaseSync, identity: Identity, runId: string
         { type: 'ui.block.upsert', payload: { block: { id: 'trip-policy-evidence', kind: 'policy_evidence', schemaVersion: 1, revision,
           data: { level: coverage, refs: comparison.sources, snapshotId: outcome.policy.snapshotId } } } },
       );
-      text = `会议延期后，需要重新核对返程交通、住宿日期和预算。已试算两个方案，返程调整至 ${schedule.returnDate}。`;
+      text = outcome.assistantText?.trim() || `会议延期后，需要重新核对返程交通、住宿日期和预算。已试算两个方案，返程调整至 ${schedule.returnDate}。`;
       save = () => {
         if (readTripFixture(db, identity, outcome.baseline.tripId)?.version !== outcome.baseline.version
           || (checkpoint && policyHash(checkpoint.baseline) !== policyHash(outcome.baseline))
@@ -190,16 +208,16 @@ export function queueTripRun(db: DatabaseSync, identity: Identity, runId: string
         saveTripComparison(db, comparison);
       };
     } else if (outcome.kind === 'conflict' || outcome.kind === 'missing' || outcome.kind === 'no_trip') {
-      text = outcome.kind === 'conflict' ? '保留原机票与调整后的返程日期冲突。请确认是否允许改签，或提供新的时间要求。'
-        : outcome.kind === 'missing' ? '请告诉我会议延期几天，或提供明确的新会议日期。' : '当前没有可试算的演示行程，请先选择行程。';
+      text = outcome.assistantText?.trim() || (outcome.kind === 'conflict' ? '保留原机票与调整后的返程日期冲突。请确认是否允许改签，或提供新的时间要求。'
+        : outcome.kind === 'missing' ? '请告诉我会议延期几天，或提供明确的新会议日期。' : '当前没有可试算的演示行程，请先选择行程。');
       const fields = outcome.kind === 'conflict' ? ['return_ticket'] : outcome.kind === 'missing' ? ['meeting_date'] : ['trip'];
       blocks.push({ type: 'ui.block.upsert', payload: { block: { id: 'trip-clarification', kind: 'missing_information', schemaVersion: 1, revision,
         data: { fields, message: text } } } });
     } else if (outcome.kind === 'unavailable') {
-      throw new Error('Trip tool unavailable');
+      throw new Error(outcome.errorCode ?? 'Trip tool unavailable');
     } else {
       const first = trip ? `已核对当前演示行程「${trip.title}」。` : '当前没有可核对的演示行程。';
-      text = `${first}请告诉我差旅地点、日期或具体变更，我可以帮你梳理要核对的信息。`;
+      text = outcome.assistantText?.trim() || `${first}请告诉我差旅地点、日期或具体变更，我可以帮你梳理要核对的信息。`;
     }
     advanceRun(db, identity, runId, [
       { type: 'message.completed', payload: { messageId: revision === 1 ? `${runId}:reply` : `${runId}:reply:${revision}`, text } },

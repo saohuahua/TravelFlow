@@ -75,11 +75,74 @@ test('Trace, Eval, and sandbox check separate read and run grants on direct requ
     db.prepare('DELETE FROM demo_ai_grants WHERE actor_id = ? AND capability = ?').run('ai-admin', 'eval.read');
     db.prepare('INSERT INTO demo_ai_grants VALUES (?, ?, ?)').run('lanxu', 'ai-admin', 'eval.run');
     assert.equal((await request('/api/ai/eval', { cookie: admin })).status, 403);
-    assert.equal((await request('/api/ai/eval/runs', { cookie: admin, method: 'POST' })).status, 501);
+    assert.equal((await request('/api/ai/eval/runs', {
+      cookie: admin, method: 'POST', key: 'grant-check-1', body: { experiment: 'E1', split: 'holdout', mode: 'mock' },
+    })).status, 201);
   } finally {
     db.prepare('INSERT OR IGNORE INTO demo_ai_grants VALUES (?, ?, ?)').run('lanxu', 'ai-admin', 'eval.read');
     db.close();
   }
+});
+
+test('Eval runs 72 golden cases via controlled subprocess and recovers interrupted runs on restart', async () => {
+  const admin = await login('test-ai-admin');
+  // Wait for any run started in grant test to finish cleanly before launching full suite.
+  for (let i = 0; i < 40; i++) {
+    const list = await (await request('/api/ai/eval', { cookie: admin })).json();
+    if (!list.activeRunId) break;
+    await new Promise((r) => setTimeout(r, 250));
+  }
+
+  assert.equal((await request('/api/ai/eval/runs', {
+    cookie: admin, method: 'POST', key: 'bad-script', body: { script: 'evil.mjs' },
+  })).status, 422);
+
+  const started = await request('/api/ai/eval/runs', {
+    cookie: admin, method: 'POST', key: 'full-run-1', body: { experiment: 'all', split: 'all', mode: 'mock' },
+  });
+  assert.equal(started.status, 201);
+  const { run } = await started.json();
+  assert.equal(run.experiment, 'all');
+
+  const replayed = await request('/api/ai/eval/runs', {
+    cookie: admin, method: 'POST', key: 'full-run-1', body: { experiment: 'all', split: 'all', mode: 'mock' },
+  });
+  assert.equal(replayed.status, 200);
+  assert.equal((await replayed.json()).run.id, run.id);
+
+  assert.equal((await request('/api/ai/eval/runs', {
+    cookie: admin, method: 'POST', key: 'full-run-1', body: { experiment: 'E1', split: 'dev', mode: 'mock' },
+  })).status, 409);
+
+  let detail;
+  for (let i = 0; i < 60; i++) {
+    const res = await request('/api/ai/eval/runs/' + run.id, { cookie: admin });
+    assert.equal(res.status, 200);
+    detail = await res.json();
+    if (detail.status === 'succeeded' || detail.status === 'failed') break;
+    await new Promise((r) => setTimeout(r, 250));
+  }
+  assert.equal(detail.status, 'succeeded');
+  assert.equal(detail.totalCases, 72);
+  assert.equal(detail.passedCases, 72);
+  assert.equal(detail.failedCases, 0);
+  assert.ok(detail.e1 && detail.e2 && detail.e3 && detail.e4);
+  assert.equal(detail.e4.passPower3, 1);
+
+  const db = new DatabaseSync(database);
+  try {
+    db.prepare(`INSERT INTO demo_eval_runs VALUES ('lanxu', 'interrupted-test', 'ai-admin', 'E1', 'dev', 'mock', 'running', 'golden-v1', ?, '2026-12-10T00:00:00Z', '2026-12-10T00:00:00Z', NULL, NULL, NULL)`)
+      .run(detail.holdoutHash);
+  } finally { db.close(); }
+
+  await stop();
+  stop = await launchBuiltServer(origin, {
+    NUXT_DEMO_ENABLED: 'true', NUXT_DEMO_TEST_ACCOUNTS: 'true', NUXT_DEMO_DATABASE: database,
+  });
+  const restartedAdmin = await login('test-ai-admin');
+  const interrupted = await (await request('/api/ai/eval/runs/interrupted-test', { cookie: restartedAdmin })).json();
+  assert.equal(interrupted.status, 'interrupted');
+  assert.equal(interrupted.errorCode, 'SERVER_RESTART');
 });
 
 test('Trace shows scoped timeline, ranked anchors and estimates without private contents', async () => {

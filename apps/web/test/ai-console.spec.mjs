@@ -46,7 +46,13 @@ test('console routes enforce permissions and the authorized account can rerun V3
     await page.goto(origin + '/auth?next=/ai');
     await login('AI 工程管理员');
     await page.getByRole('link', { name: 'Eval' }).click();
-    await expect(page.getByText('评测执行与报告将在切片 6 接入。')).toBeVisible();
+    const evalSection = page.getByRole('region', { name: 'Eval 评测控制台' });
+    await expect(evalSection.getByText('金标数据集 · golden-v1')).toBeVisible();
+    await evalSection.getByRole('button', { name: '运行评测' }).click();
+    await expect(evalSection.getByRole('region', { name: 'E1 对照结果' })).toBeVisible({ timeout: 25_000 });
+    await expect(evalSection.getByRole('region', { name: 'E4 稳定性结果' })).toContainText('pass^3');
+    await expect(evalSection.getByText('通过 72 / 72')).toBeVisible();
+    await expect(evalSection.getByText('只读回放 · 禁用写入')).toBeVisible();
     await page.getByRole('link', { name: '规则沙盒' }).click();
     const compare = page.getByRole('region', { name: '规则沙盒' });
     await compare.getByRole('button', { name: '预览改动' }).click();

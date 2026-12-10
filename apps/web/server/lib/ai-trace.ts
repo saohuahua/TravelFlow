@@ -1,6 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { AppEventSchema, type RunSnapshot } from '@travelflow/shared/protocol';
-import type { TraceContext, TraceDetail, TraceFilter, TraceRun, TraceSpan } from '@travelflow/shared/ai';
+import type { TraceContext, TraceContextUsage, TraceDetail, TraceFilter, TraceRun, TraceSpan } from '@travelflow/shared/ai';
 import type { Scope } from './demo-identity';
 import { fail } from './demo-http';
 
@@ -135,12 +135,13 @@ export function traceDetail(db: DatabaseSync, scope: Scope, id: string): TraceDe
       span.endAt = parent.endAt;
     }
   }
-  const rows = db.prepare(`SELECT c.revision, c.skill_tokens, c.history_before, c.history_after, c.evidence_tokens, c.tool_tokens
+  const rows = db.prepare(`SELECT c.revision, c.skill_tokens, c.history_before, c.history_after, c.evidence_tokens, c.tool_tokens, c.provider_json
     FROM demo_trace_context c JOIN demo_runs r ON r.id = c.run_id JOIN demo_sessions s ON s.id = r.session_id AND s.branch_id = r.branch_id
     WHERE s.tenant_id = ? AND c.run_id = ? ORDER BY c.revision`).all(scope.tenantId, id);
   const contexts: TraceContext[] = rows.map((entry) => ({ revision: Number(entry.revision),
     estimates: { skill: Number(entry.skill_tokens), historyBefore: Number(entry.history_before), historyAfter: Number(entry.history_after),
-      evidence: Number(entry.evidence_tokens), tools: Number(entry.tool_tokens) }, provider: null }));
+      evidence: Number(entry.evidence_tokens), tools: Number(entry.tool_tokens) },
+    provider: entry.provider_json ? JSON.parse(String(entry.provider_json)) as TraceContextUsage : null }));
   const branch = row.kind === 'travel' ? new URLSearchParams({ session: row.session_id, branch: row.branch_id, run: id }) : null;
   // The destination resolves the branch against the employee's session after sign-in.
   const workbenchSignInUrl = branch ? '/auth?next=' + encodeURIComponent('/agent?' + branch.toString()) : null;
@@ -157,9 +158,11 @@ export function traceDetail(db: DatabaseSync, scope: Scope, id: string): TraceDe
   return { run, spans, contexts, workbenchSignInUrl };
 }
 
-export function saveTraceContext(db: DatabaseSync, scope: Scope, runId: string, revision: number, usage: NonNullable<TraceContext['estimates']>) {
+export function saveTraceContext(db: DatabaseSync, scope: Scope, runId: string, revision: number,
+  usage: NonNullable<TraceContext['estimates']>, provider?: TraceContextUsage | null) {
   db.prepare(`INSERT INTO demo_trace_context
-    SELECT r.id, r.revision, ?, ?, ?, ?, ? FROM demo_runs r JOIN demo_sessions s ON s.id = r.session_id AND s.branch_id = r.branch_id
+    SELECT r.id, r.revision, ?, ?, ?, ?, ?, ? FROM demo_runs r JOIN demo_sessions s ON s.id = r.session_id AND s.branch_id = r.branch_id
     WHERE r.id = ? AND r.revision = ? AND s.tenant_id = ? AND s.actor_id = ? ON CONFLICT DO NOTHING`)
-    .run(usage.skill, usage.historyBefore, usage.historyAfter, usage.evidence, usage.tools, runId, revision, scope.tenantId, scope.actorId);
+    .run(usage.skill, usage.historyBefore, usage.historyAfter, usage.evidence, usage.tools,
+      provider ? JSON.stringify(provider) : null, runId, revision, scope.tenantId, scope.actorId);
 }

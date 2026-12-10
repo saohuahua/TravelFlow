@@ -14,9 +14,10 @@ export default defineNuxtConfig({
     ],
   },
   runtimeConfig: {
-    probeEnabled: false, probeEvalToken: '', demoEnabled: false, demoTestAccounts: false,
+    probeEnabled: false, probeEvalToken: '', demoEnabled: false, demoTestAccounts: false, demoShowcase: false,
     demoDatabase: '.data/demo.sqlite', demoOrigin: '',
     demoAttachments: '', receiptMode: 'mock', receiptDeepseekKey: '', receiptStudioKey: '', receiptStudioWorkspace: '',
     policyMode: 'mock', policyApiKey: '', policyWorkspace: '',
+    tripMode: 'mock', tripApiKey: '', tripModel: 'deepseek-flash', tripBaseUrl: '', tripProvider: 'deepseek',
   },
 });

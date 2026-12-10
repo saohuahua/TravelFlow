@@ -27,8 +27,9 @@ export type TraceSpan = {
   candidateCount?: number; candidates?: (Anchor & { rank: number })[]; usage?: RetrievalUsage;
   coverage?: 'supported' | 'partial' | 'unsupported' | 'conflicted';
 };
+export type TraceContextUsage = { provider: string; totalTokens: number; measuredRequests: number; unmeasuredRequests: number };
 export type TraceContext = {
   revision: number; estimates: { skill: number; historyBefore: number; historyAfter: number; evidence: number; tools: number } | null;
-  provider: RetrievalUsage | null;
+  provider: TraceContextUsage | null;
 };
 export type TraceDetail = { run: TraceRun; spans: TraceSpan[]; contexts: TraceContext[]; workbenchSignInUrl: string | null };

@@ -103,3 +103,61 @@ test('Pi respects a read refusal, conflicting dates and a timed-out tool', async
     assert.equal(stalled.outcome.kind, 'unavailable');
   } finally { clearTimeout(deadline); }
 });
+
+function sseResponse(events) {
+  const body = events.map((chunk) => `data: ${typeof chunk === 'string' ? chunk : JSON.stringify(chunk)}\n\n`).join('');
+  return new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+}
+
+test('Live text adapter disables DeepSeek thinking, executes tool call, and records provider usage', async () => {
+  const unconfigured = await runTripHarness('会议延期两天', {
+    readTrip: () => assert.fail('must not read without key'),
+    hotelPolicy: () => assert.fail('must not read policy without key'),
+  }, AbortSignal.timeout(3_000), () => {}, { modelConfig: { mode: 'live', apiKey: '' } });
+  assert.deepEqual(unconfigured.outcome, { kind: 'unavailable', errorCode: 'MODEL_UNCONFIGURED' });
+
+  const requests = [];
+  const fetchStub = async (_url, init) => {
+    const payload = JSON.parse(String(init.body));
+    requests.push(payload);
+    if (requests.length === 1) {
+      return sseResponse([
+        { id: 'c1', model: 'deepseek-flash', choices: [{ index: 0, delta: { role: 'assistant', tool_calls: [{ index: 0, id: 'tc_1', type: 'function', function: { name: 'propose_trip_change', arguments: '{"extendDays":2,"keepOriginalTicket":false}' } }] }, finish_reason: null }] },
+        { id: 'c1', model: 'deepseek-flash', choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }], usage: { prompt_tokens: 120, completion_tokens: 25, total_tokens: 145 } },
+        '[DONE]',
+      ]);
+    }
+    return sseResponse([
+      { id: 'c2', model: 'deepseek-flash', choices: [{ index: 0, delta: { role: 'assistant', content: '已核对延期两天方案：协议酒店合计 ¥3,460，超预算 ¥460。' }, finish_reason: null }] },
+      { id: 'c2', model: 'deepseek-flash', choices: [{ index: 0, delta: {}, finish_reason: 'stop' }], usage: { prompt_tokens: 180, completion_tokens: 30, total_tokens: 210 } },
+      '[DONE]',
+    ]);
+  };
+
+  const live = await runTripHarness('会议延期两天，帮我试算', {
+    readTrip: () => baseline,
+    hotelPolicy: () => policy,
+  }, AbortSignal.timeout(3_000), () => {}, {
+    modelConfig: { mode: 'live', apiKey: 'test-key', model: 'deepseek-flash', provider: 'deepseek', fetch: fetchStub },
+  });
+
+  assert.equal(requests.length, 2);
+  assert.deepEqual(requests[0].thinking, { type: 'disabled' });
+  assert.equal(live.mode, 'live');
+  assert.equal(live.outcome.kind, 'trial');
+  assert.equal(live.outcome.scenarios[1].result.nodes.budget.totalFen, 346_000);
+  assert.match(live.outcome.assistantText ?? '', /¥3,460/);
+  assert.deepEqual(live.providerUsage, { provider: 'deepseek', totalTokens: 355, measuredRequests: 2, unmeasuredRequests: 0 });
+
+  const rateLimited = await runTripHarness('会议延期两天', {
+    readTrip: () => baseline,
+    hotelPolicy: () => policy,
+  }, AbortSignal.timeout(3_000), () => {}, {
+    modelConfig: {
+      mode: 'live',
+      apiKey: 'test-key',
+      fetch: async () => new Response(JSON.stringify({ error: { message: '429 rate limit' } }), { status: 429, headers: { 'content-type': 'application/json' } }),
+    },
+  });
+  assert.deepEqual(rateLimited.outcome, { kind: 'unavailable', errorCode: 'MODEL_RATE_LIMIT' });
+});
