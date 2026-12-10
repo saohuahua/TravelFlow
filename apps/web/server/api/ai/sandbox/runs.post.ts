@@ -1,4 +1,10 @@
+import { SandboxRunSchema } from '@travelflow/shared/sandbox';
 import { aiApi } from '../../../lib/ai-access';
-import { fail } from '../../../lib/demo-http';
+import { idempotencyKey, input } from '../../../lib/demo-http';
+import { runSandbox } from '../../../lib/policy-sandbox';
 
-export default aiApi('sandbox.run', () => fail(501, 'SANDBOX_PENDING', '规则回放尚未接入'));
+export default aiApi('sandbox.run', async (event, db, scope) => {
+  const run = runSandbox(db, scope, await input(event, SandboxRunSchema), idempotencyKey(event));
+  setResponseStatus(event, 201);
+  return run;
+});

@@ -5,6 +5,7 @@
   "exports": {
     "./probe": "./src/probe.ts",
     "./policy/rules": "./src/policy/rules.ts",
+    "./policy/sandbox": "./src/policy/sandbox.ts",
     "./policy/retrieval": "./src/policy/retrieval.ts",
     "./policy/model-studio": "./src/policy/model-studio.ts",
     "./trip/calculate": "./src/trip/calculate.ts",
