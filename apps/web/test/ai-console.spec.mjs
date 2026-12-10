@@ -12,7 +12,8 @@ test('console routes enforce permissions and the authorized account can rerun V3
   let stop;
   try {
     stop = await launchBuiltServer(origin, { NUXT_DEMO_ENABLED: 'true', NUXT_DEMO_TEST_ACCOUNTS: 'true',
-      NUXT_DEMO_DATABASE: join(directory, 'demo.sqlite') });
+      NUXT_DEMO_DATABASE: join(directory, 'demo.sqlite'), NUXT_TRIP_API_KEY: '', NUXT_POLICY_API_KEY: '',
+      NUXT_POLICY_WORKSPACE: '', NUXT_TRIP_MODE: 'mock', NUXT_POLICY_MODE: 'mock' });
     const login = (name) => page.getByRole('button', { name: '以 ' + name + ' 登录演示' }).click();
     await page.goto(origin + '/ai?tab=trace');
     await login('陈宇');
@@ -53,6 +54,21 @@ test('console routes enforce permissions and the authorized account can rerun V3
     await expect(evalSection.getByRole('region', { name: 'E4 稳定性结果' })).toContainText('pass^3');
     await expect(evalSection.getByText('通过 72 / 72')).toBeVisible();
     await expect(evalSection.getByText('只读回放 · 禁用写入')).toBeVisible();
+    await evalSection.getByRole('button', { name: '运行评测', exact: true }).click();
+    await expect(evalSection.getByText('版本回归对比')).toBeVisible({ timeout: 25_000 });
+    await expect(evalSection.getByText('通过数 +0', { exact: false })).toBeVisible();
+    await evalSection.getByLabel('对比基线').selectOption('');
+    await expect(evalSection.getByText('版本回归对比')).toBeHidden();
+    await evalSection.getByLabel('选择实验').selectOption('E1');
+    await evalSection.getByLabel('选择数据集划分').selectOption('holdout');
+    await evalSection.getByLabel('选择运行模式').selectOption('live');
+    await evalSection.getByRole('button', { name: '运行评测' }).click();
+    await expect(evalSection.getByText('通过 0 / 2')).toBeVisible({ timeout: 25_000 });
+    await expect(evalSection.getByText('Live 门槛未通过', { exact: false })).toBeVisible();
+    await expect(evalSection.getByLabel('对比基线')).toBeHidden();
+    await expect(evalSection.getByText('版本回归对比')).toBeHidden();
+    await evalSection.getByRole('button', { name: '仅失败', exact: true }).click();
+    await expect(evalSection.getByText(/LIVE_UNCONFIGURED: 缺少 NUXT_TRIP_API_KEY$/)).toBeVisible();
     await page.getByRole('link', { name: '规则沙盒' }).click();
     const compare = page.getByRole('region', { name: '规则沙盒' });
     await compare.getByRole('button', { name: '预览改动' }).click();

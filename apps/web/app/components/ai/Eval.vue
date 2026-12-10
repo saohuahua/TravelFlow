@@ -36,6 +36,45 @@ const { data: detailData, error: detailError, refresh: refreshDetail } = await u
 const activeRun = computed(() => detailData.value?.run ?? listing.value?.latest ?? null);
 const isRunning = computed(() => Boolean(listing.value?.activeRunId) || activeRun.value?.status === 'running');
 
+const baselineSelection = ref<string | null>(null);
+const candidateBaselines = computed(() => {
+  const current = activeRun.value;
+  if (current?.status !== 'succeeded' || (current.mode === 'live' && current.liveGateStatus !== 'verified')) return [];
+  return (listing.value?.runs ?? []).filter((run) => run.status === 'succeeded' && run.id !== current.id
+    && run.datasetVersion === current.datasetVersion && run.holdoutHash === current.holdoutHash
+    && run.experiment === current.experiment && run.split === current.split && run.mode === current.mode
+    && run.totalCases === current.totalCases && (run.mode !== 'live' || run.liveGateStatus === 'verified'));
+});
+const compareRunId = computed({
+  get() {
+    const choice = baselineSelection.value;
+    if (choice === '' || candidateBaselines.value.some(({ id }) => id === choice)) return choice ?? '';
+    return candidateBaselines.value[0]?.id ?? '';
+  },
+  set(id) { baselineSelection.value = id; },
+});
+
+watch(() => activeRun.value?.id, () => { baselineSelection.value = null; });
+
+const { data: compareData } = await useAsyncData(
+  () => 'eval-compare-' + (compareRunId.value || 'none'),
+  async () => compareRunId.value
+    ? request<EvalRunDetail>('/api/ai/eval/runs/' + encodeURIComponent(compareRunId.value))
+    : null,
+);
+
+const regressionDiff = computed(() => {
+  const current = activeRun.value;
+  const base = compareData.value;
+  if (!current || !base || base.id !== compareRunId.value
+    || !candidateBaselines.value.some(({ id }) => id === base.id)) return null;
+  const baseById = new Map(base.cases.map(({ caseId, pass }) => [caseId, pass]));
+  if (baseById.size !== current.cases.length || current.cases.some(({ caseId }) => !baseById.has(caseId))) return null;
+  const fixed = current.cases.filter(({ caseId, pass }) => pass && !baseById.get(caseId)).length;
+  const regressed = current.cases.filter(({ caseId, pass }) => !pass && baseById.get(caseId)).length;
+  return { passDelta: current.passedCases - base.passedCases, fixed, regressed };
+});
+
 let pollTimer: ReturnType<typeof setInterval> | undefined;
 function stopPolling() {
   if (pollTimer) {
@@ -225,6 +264,22 @@ async function launchEval(override?: { experiment: EvalExperiment; split: EvalSp
               >
                 <RotateCcw class="size-3.5" aria-hidden="true" />重跑实验
               </UiButton>
+            </div>
+          </div>
+          <div v-if="candidateBaselines.length" class="mt-3 flex flex-wrap items-center gap-3 border-t border-border pt-3 text-xs">
+            <label class="flex items-center gap-2">
+              <span>对比基线</span>
+              <select v-model="compareRunId" class="min-h-8 rounded-lg border border-border bg-background px-2">
+                <option value="">不对比</option>
+                <option v-for="candidate in candidateBaselines" :key="candidate.id" :value="candidate.id">
+                  {{ time.format(new Date(candidate.createdAt)) }} · {{ candidate.passedCases }}/{{ candidate.totalCases }}
+                </option>
+              </select>
+            </label>
+            <div v-if="regressionDiff" class="flex flex-wrap items-center gap-2 tabular-nums">
+              <strong>版本回归对比</strong>
+              <span>通过数 {{ regressionDiff.passDelta >= 0 ? '+' : '' }}{{ regressionDiff.passDelta }}</span>
+              <span>修复 {{ regressionDiff.fixed }} 项 · 退化 {{ regressionDiff.regressed }} 项</span>
             </div>
           </div>
           <p v-if="detailError" class="mt-2 text-xs text-[var(--risk)]">加载评测详情失败</p>
