@@ -109,7 +109,10 @@ URL 是 MVP 对接面。除上传格式和事件流外使用 JSON。API 错误�
 | `GET/POST /api/trips/:id/attachments`；`GET /api/trips/:id/attachments/:attachmentId`；`POST /api/trips/:id/attachments/:attachmentId/retry` | 本人列表和 multipart 批量上传（重复文件按内容归并）、授权下载、使用 `expectedAttempt` 重试识别。上传字段为 `files` |
 | `GET /api/trips/:id/receipt-precheck`；`PATCH /api/trips/:id/evidence-links`；`POST /api/trips/:id/reimbursements` | 预检返回时间线、待处理项、确认金额、规则和版本。草稿或待补件中的确认和订正须带 `expectedVersion`；历史保留原字段和人工值。冻结确认后的凭证集合并创建报销草稿。行程变更与报销/稽核状态命令由上述待审动作提交 |
 | `GET /api/policies`；`GET /api/policies/:versionId` | 按权限读取政策版本、原文及稳定锚点 |
-| `/api/ai/trace`、`/api/ai/eval`、`/api/ai/sandbox` | 权限分开。各前缀提供列表/详情读取。Eval 用 `POST /api/ai/eval/runs` 启动固定实验与数据集；沙盒用 `POST /api/ai/sandbox/runs` 启动已确认草案的冻结样本回放 |
+| `GET /api/ai/access`；`GET /api/ai/trace`；`GET /api/ai/trace/:id` | 读取当前控制台能力、同租户已脱敏的运行列表和时序详情。差旅原会话由员工身份和分支资源权限另行校验 |
+| `/api/ai/eval` | 分开校验 `eval.read` 和 `eval.run`。固定实验执行、结果和报告按切片 6 接入 |
+| `GET /api/ai/sandbox`、`GET /api/ai/sandbox/drafts/:id`、`GET /api/ai/sandbox/runs/:id` | 按 `sandbox.read` 读取样本版本、同租户草案和回放结果 |
+| `POST /api/ai/sandbox/proposals`、`POST /api/ai/sandbox/drafts`、`POST /api/ai/sandbox/runs` | 按 `sandbox.run` 校验。预览返回基线和提案哈希，确认写入独立草案，回放提交草案 ID 与期望草案哈希 |
 
 **SSE。** 事件最小信封 `{ schemaVersion: 1, type, runId, sessionId, branchId, revision, seq, at, payload }`。`seq` 每 Run 单调连续，SSE `id` 直接使用 `seq`。快照读取和 `lastSeq` 取同一事务水位，事件在发送前持久化。订阅端按游标从库继续读取，并用通知唤醒后再次依据游标查询，心跳用注释且不占序号。游标过旧发送无序号 `stream.reset` 并结束连接，客户端取新快照。客户端丢弃重复 seq、缺序时重新同步；对版本陈旧的事件只消费游标，绝不让旧卡片覆盖新 revision。事务内写入运行状态和对应事件。跨会话切换关闭旧订阅并核对身份元组。用短间隔合并文本增量，终态以已持久化的完整消息为准。
 

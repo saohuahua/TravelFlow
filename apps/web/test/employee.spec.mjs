@@ -1,4 +1,23 @@
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { expect, test } from '@playwright/test';
+import { launchBuiltServer } from './built-server.mjs';
+
+const freshEmployee = test.extend({
+  baseURL: async ({}, use, info) => {
+    const origin = 'http://127.0.0.1:' + (info.project.name === 'mobile' ? 4214 : 4213);
+    const directory = await mkdtemp(join(tmpdir(), 'travelflow-home-browser-'));
+    let stop;
+    try {
+      stop = await launchBuiltServer(origin, { NUXT_DEMO_ENABLED: 'true', NUXT_DEMO_DATABASE: join(directory, 'demo.sqlite') });
+      await use(origin);
+    } finally {
+      await stop?.();
+      await rm(directory, { recursive: true, force: true });
+    }
+  },
+});
 
 async function signIn(page, target = '/home') {
   await page.goto(target);
@@ -7,7 +26,7 @@ async function signIn(page, target = '/home') {
   await expect(page).toHaveURL(new RegExp(`${target}$`));
 }
 
-test('employee signs in, sees seeded trip, uses both entrances and opens profile', async ({ page }, testInfo) => {
+freshEmployee('employee signs in, sees seeded trip, uses both entrances and opens profile', async ({ page }, testInfo) => {
   const hydration = [];
   page.on('console', (message) => { if (/hydration|hydrating/i.test(message.text())) hydration.push(message.text()); });
   await signIn(page);

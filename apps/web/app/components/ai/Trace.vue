@@ -171,11 +171,12 @@ async function selectRun(id: string) {
           <p class="mt-2 text-xs text-muted-foreground">估算按字符折算，实际值由模型服务回传。</p>
           <dl class="mt-2 space-y-1.5 text-sm">
             <div v-for="(label, key) in tokenLabels" :key="key" class="flex justify-between gap-2">
-              <dt>{{ label }}</dt><dd class="tabular-nums">{{ context?.estimates[key] ?? '不可用' }}</dd>
+              <dt>{{ label }}</dt><dd class="tabular-nums">{{ context?.estimates?.[key] ?? '不可用' }}</dd>
             </div>
           </dl>
           <p class="mt-3 border-t border-border pt-2 text-xs text-muted-foreground">
-            模型实测 {{ context?.provider ? `输入 ${context.provider.input} · 输出 ${context.provider.output}` : '不可用' }}
+            模型实测 {{ context?.provider ? `${context.provider.totalTokens.toLocaleString()} · ${context.provider.measuredRequests} 次检索` : '不可用' }}
+            <span v-if="context?.provider?.unmeasuredRequests"> · {{ context.provider.unmeasuredRequests }} 次未回传用量</span>
           </p>
         </UiCard>
       </div>

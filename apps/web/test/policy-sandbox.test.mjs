@@ -7,7 +7,7 @@ import { after, before, test } from 'node:test';
 import { policyHash } from '../../../packages/ai-core/src/policy/rules.ts';
 import { launchBuiltServer } from './built-server.mjs';
 
-const origin = 'http://127.0.0.1:4192';
+const origin = 'http://127.0.0.1:4210';
 const base = '/api/ai/sandbox';
 const instruction = '把深圳一线城市 P5–P6 的住宿限额从 500 元降到 450 元/晚';
 let directory;

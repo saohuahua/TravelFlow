@@ -100,7 +100,7 @@ export function cosine(left: number[], right: number[]) {
 
 export interface Chunk { source: PolicySource; title: string; text: string; topics: string[]; keywords: string[] }
 type Stage = 'filter' | 'lexical' | 'vector' | 'fusion' | 'rerank' | 'coverage' | 'retry';
-export interface RetrievalStage { stage: Stage; count: number; candidates?: PolicySource[]; errorCode?: string; startedAt?: string }
+export interface RetrievalStage { usage?: import('@travelflow/shared/protocol').RetrievalUsage; stage: Stage; count: number; candidates?: PolicySource[]; errorCode?: string; startedAt?: string }
 export interface RetrievalPort {
   lexical(query: string, allowed: readonly Chunk[]): Chunk[];
   vectors(query: string, chunks: readonly Chunk[]): Promise<{ query: number[]; documents: number[][] }>;

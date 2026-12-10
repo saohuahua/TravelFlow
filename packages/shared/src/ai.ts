@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import type { RunSnapshot } from './protocol.ts';
+import type { RetrievalUsage, RunSnapshot } from './protocol.ts';
 
 export const aiCapabilities = ['trace.read', 'eval.read', 'eval.run', 'sandbox.read', 'sandbox.run'] as const;
 export type AiCapability = typeof aiCapabilities[number];
@@ -24,11 +24,11 @@ export type TraceSpan = {
     | 'filter' | 'lexical' | 'vector' | 'fusion' | 'rerank' | 'coverage' | 'retry';
   status: TraceRun['status'] | 'superseded' | 'pending' | 'skipped'; startAt: string; endAt?: string; errorCode?: string;
   mode: TraceRun['mode']; provider?: string; fallbackFrom?: string; artifactRefs: Anchor[];
-  candidateCount?: number; candidates?: (Anchor & { rank: number })[];
+  candidateCount?: number; candidates?: (Anchor & { rank: number })[]; usage?: RetrievalUsage;
   coverage?: 'supported' | 'partial' | 'unsupported' | 'conflicted';
 };
 export type TraceContext = {
-  revision: number; estimates: { skill: number; historyBefore: number; historyAfter: number; evidence: number; tools: number };
-  provider: { input: number; output: number } | null;
+  revision: number; estimates: { skill: number; historyBefore: number; historyAfter: number; evidence: number; tools: number } | null;
+  provider: RetrievalUsage | null;
 };
 export type TraceDetail = { run: TraceRun; spans: TraceSpan[]; contexts: TraceContext[]; workbenchSignInUrl: string | null };

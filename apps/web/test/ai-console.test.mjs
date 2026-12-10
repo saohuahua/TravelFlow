@@ -101,6 +101,8 @@ test('Trace shows scoped timeline, ranked anchors and estimates without private 
   const travel = await get(listPath + '/' + trip);
   assert.ok(travel.spans.some(({ kind, startAt, endAt }) => kind === 'trip_calculation' && endAt >= startAt));
   assert.ok(travel.contexts[0].estimates.skill > 0);
+  assert.ok(travel.spans.some(({ kind, revision }) => kind === 'steering' && revision === 2));
+  assert.equal(travel.contexts.at(-1).revision, 2);
   assert.equal(travel.contexts[0].provider, null);
   assert.match(travel.workbenchSignInUrl, /^\/auth\?next=/);
   const workbench = new URL(new URL(travel.workbenchSignInUrl, origin).searchParams.get('next'), origin);
@@ -112,10 +114,16 @@ test('Trace shows scoped timeline, ranked anchors and estimates without private 
   assert.ok(rag.spans.some(({ kind, candidates }) => kind === 'rerank' && candidates[0]?.rank === 1));
   assert.ok(rag.spans.some(({ kind, coverage }) => kind === 'coverage' && coverage));
   const extraction = await get(listPath + '/' + receipt.runId);
-  assert.ok(extraction.spans.some(({ kind, provider }) => kind === 'receipt_extraction' && provider === 'text'));
+  assert.equal(extraction.spans.length, 2);
+  assert.ok(extraction.spans.every(({ kind, provider }) => kind === 'receipt_extraction' && provider === 'text'));
 
   const db = new DatabaseSync(database);
   try {
+    const observed = db.prepare('SELECT event_json FROM demo_trace_events WHERE run_id = ? ORDER BY seq').all(policy).map((row) => row.event_json);
+    assert.ok(observed.length > 4);
+    assert.doesNotMatch(observed.join('\n'), /XC-1792|message\.completed|ui\.block\.upsert|差旅凭证要求/);
+    db.prepare('DELETE FROM demo_run_events WHERE run_id = ?').run(policy);
+    assert.deepEqual((await get(listPath + '/' + policy)).spans, rag.spans);
     db.prepare('INSERT INTO demo_ai_engineers VALUES (?, ?)').run('other-tenant', 'employee-chen');
     db.prepare('INSERT INTO demo_ai_grants VALUES (?, ?, ?)').run('other-tenant', 'employee-chen', 'trace.read');
   } finally { db.close(); }

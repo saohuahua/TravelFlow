@@ -91,6 +91,12 @@ export const AgentUIBlockSchema = z.discriminatedUnion('kind', [
   }) }),
 ]);
 
+export const RetrievalUsageSchema = z.strictObject({
+  provider: z.literal('model-studio'), totalTokens: z.int().nonnegative(), measuredRequests: z.int().positive(),
+  unmeasuredRequests: z.int().nonnegative(),
+});
+export type RetrievalUsage = z.infer<typeof RetrievalUsageSchema>;
+
 const envelope = { schemaVersion: z.literal(1), runId: id, sessionId: id, branchId: id, revision: version, seq: version, at: timestamp };
 export const EventEnvelopeSchema = z.strictObject({ ...envelope, type: id, payload: z.unknown() });
 
@@ -102,7 +108,7 @@ export const AppEventSchema = z.discriminatedUnion('type', [
   z.strictObject({ ...envelope, type: z.literal('tool.status'), payload: z.strictObject({ toolCallId: id, name: id, status: executionStatus, errorCode: id.optional() }) }),
   z.strictObject({ ...envelope, type: z.literal('retrieval.stage'), payload: z.strictObject({
     stage: z.enum(['filter', 'lexical', 'vector', 'fusion', 'rerank', 'coverage', 'retry']),
-    count: z.int().nonnegative(), candidates: z.array(policyRef).max(20).optional(), errorCode: id.optional(), startedAt: timestamp.optional(),
+    count: z.int().nonnegative(), candidates: z.array(policyRef).max(20).optional(), errorCode: id.optional(), startedAt: timestamp.optional(), usage: RetrievalUsageSchema.optional(),
   }) }),
   z.strictObject({ ...envelope, type: z.literal('ui.block.upsert'), payload: z.strictObject({ block: AgentUIBlockSchema }) }),
   z.strictObject({ ...envelope, type: z.literal('approval.requested'), payload: ApprovalProjectionSchema }),

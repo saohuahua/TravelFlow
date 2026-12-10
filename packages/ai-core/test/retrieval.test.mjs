@@ -32,17 +32,19 @@ test('retrieval drops out-of-scope candidates and returns partial evidence on de
 
 test('Model Studio checks returned index order and retries a transient 429 at most once', async () => {
   const vector = (amount) => Array(modelStudioIndex.dimension).fill(amount);
-  const config = { apiKey: 'fake-key', workspace: 'llm-test' };
+  const usages = [];
+  const config = { apiKey: 'fake-key', workspace: 'llm-test', onUsage: (usage) => usages.push(usage) };
   let calls = 0;
   const studio = createModelStudio(config, AbortSignal.timeout(5_000), async (url, init) => {
     calls++;
     assert.match(url, /^https:\/\/llm-test\.cn-beijing\.maas\.aliyuncs\.com\//);
     assert.equal(init.redirect, 'error');
     if (calls === 1) return new Response(null, { status: 429 });
-    return Response.json({ output: { embeddings: [{ text_index: 1, embedding: vector(2) }, { text_index: 0, embedding: vector(1) }] } });
+    return Response.json({ output: { embeddings: [{ text_index: 1, embedding: vector(2) }, { text_index: 0, embedding: vector(1) }] }, usage: { total_tokens: 19 } });
   });
   assert.deepEqual((await studio.embed(['第一段', '第二段'])).map((item) => item[0]), [1, 2]);
   assert.equal(calls, 2);
+  assert.deepEqual(usages, [{ stage: 'vector', totalTokens: 19 }]);
   const rejected = createModelStudio({ ...config, workspace: 'bad/site' }, AbortSignal.timeout(1_000), () => assert.fail('Unexpected provider call'));
   await assert.rejects(rejected.embed(['样例']), /MODEL_UNCONFIGURED/);
 });

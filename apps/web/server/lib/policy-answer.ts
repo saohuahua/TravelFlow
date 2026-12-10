@@ -1,8 +1,8 @@
 import type { DatabaseSync } from 'node:sqlite';
-import type { Identity, PolicyRule } from '@travelflow/shared/protocol';
+import type { Identity, PolicyRule, RetrievalUsage } from '@travelflow/shared/protocol';
 import type { PolicySnapshot, PolicySource } from '@travelflow/shared/policy';
 import { applicableVersion, decideStay, type Decision, type RuleContext } from '@travelflow/ai-core/policy/rules';
-import { createModelStudio, modelStudioIndex } from '@travelflow/ai-core/policy/model-studio';
+import { createModelStudio, modelStudioIndex, type StudioUsage } from '@travelflow/ai-core/policy/model-studio';
 import { hashEmbedding, planQuestion, retrievePolicy, topicQuery, type Chunk, type RetrievalPort,
   type RetrievalStage } from '@travelflow/ai-core/policy/retrieval';
 import { createPolicyResolver, mockIndex, policyChunks, policyScope, readIndexVectors, saveIndexVectors, searchPolicyText } from './policy-store';
@@ -22,8 +22,8 @@ function ruleText(rule: PolicyRule, label: string) {
 }
 
 function port(db: DatabaseSync, scope: ReturnType<typeof policyScope>, snapshot: PolicySnapshot | null,
-  config: Config, providerQuery: string, signal: AbortSignal): RetrievalPort {
-  const studio = createModelStudio(config, signal);
+  config: Config, providerQuery: string, signal: AbortSignal, onUsage: (usage: StudioUsage) => void): RetrievalPort {
+  const studio = createModelStudio({ ...config, onUsage }, signal);
   const revision = snapshot?.indexRevision ?? 'none';
   const documentText = (chunk: Chunk) => `${chunk.keywords.join(' ')} ${chunk.title} ${chunk.text}`;
   return {
@@ -56,6 +56,18 @@ export async function answerPolicy(db: DatabaseSync, identity: Pick<Identity, 't
   const scope = policyScope(identity);
   const plan = planQuestion(question);
   const model = createPolicyResolver(db, scope, snapshotId);
+  const usage = new Map<string, RetrievalUsage>();
+  const recordUsage = ({ stage, totalTokens }: StudioUsage) => {
+    const entry = usage.get(stage) ?? { provider: 'model-studio', totalTokens: 0, measuredRequests: 0, unmeasuredRequests: 0 };
+    if (totalTokens === null) entry.unmeasuredRequests++;
+    else { entry.totalTokens += totalTokens; entry.measuredRequests++; }
+    usage.set(stage, entry);
+  };
+  const reportStage = (stage: RetrievalStage) => {
+    const measured = usage.get(stage.stage);
+    usage.delete(stage.stage);
+    trace(measured?.measuredRequests ? { ...stage, usage: measured } : stage);
+  };
   const refs = new Map<string, PolicySource>();
   const lines: string[] = [];
   const missing = new Map<string, string>();
@@ -100,7 +112,7 @@ export async function answerPolicy(db: DatabaseSync, identity: Pick<Identity, 't
     if (plan.topics.length) {
       const chunks = policyChunks(db, scope, versions, plan.date);
       const result = await retrievePolicy(question, plan.topics, chunks,
-        port(db, scope, model.snapshot, config, topicQuery(plan.topics), signal), trace);
+        port(db, scope, model.snapshot, config, topicQuery(plan.topics), signal, recordUsage), reportStage);
       for (const chunk of result.supported) { confirmed++; addSource(chunk.source); lines.push(chunk.text); }
       gaps += result.missing.length;
       if (result.missing.length) lines.push('其余问题未找到能支持结论的制度条款。');

@@ -4,6 +4,7 @@ import type { AiAccess, AiTab } from '@travelflow/shared/ai';
 import { errorStatus } from '~/lib/ui';
 
 definePageMeta({ layout: false });
+if (import.meta.server) useResponseHeader('Cache-Control').value = 'no-store';
 useHead({ title: 'AI 控制台' });
 const route = useRoute();
 const request = useRequestFetch();
@@ -23,7 +24,8 @@ async function logout() {
   signingOut.value = true;
   try {
     await $fetch('/api/auth/logout', { method: 'POST' });
-    clearNuxtData('ai-console-access');
+    clearNuxtData();
+    clearNuxtState('identity');
     await navigateTo('/auth');
   } catch { logoutError.value = '退出失败，请重试。'; }
   finally { signingOut.value = false; }
@@ -67,9 +69,10 @@ async function logout() {
         </nav>
         <UiCard v-if="!allowed(active)" class="p-5"><h2 class="font-semibold">当前账号没有此功能的读取权限</h2></UiCard>
         <AiTrace v-else-if="active === 'trace'" />
+        <AiSandbox v-else-if="active === 'sandbox'" :can-run="access.capabilities.includes('sandbox.run')" />
         <UiCard v-else class="p-5">
-          <h2 class="font-semibold">{{ tabs.find(({ id }) => id === active)?.label }}</h2>
-          <p class="mt-2 text-sm text-muted-foreground">{{ active === 'eval' ? '评测执行与报告将在切片 6 接入。' : '暂无记录。' }}</p>
+          <h2 class="font-semibold">Eval</h2>
+          <p class="mt-2 text-sm text-muted-foreground">评测执行与报告将在切片 6 接入。</p>
         </UiCard>
       </template>
     </main>

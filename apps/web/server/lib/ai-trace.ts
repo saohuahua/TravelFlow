@@ -74,7 +74,7 @@ export function traceDetail(db: DatabaseSync, scope: Scope, id: string): TraceDe
   const row = db.prepare(runSql + ' AND r.id = ?').get(scope.tenantId, id) as RunRow | undefined;
   if (!row) fail(404, 'TRACE_NOT_FOUND', '未找到该运行');
   const run = asRun(row);
-  const stored = db.prepare(`SELECT e.event_json FROM demo_run_events e JOIN demo_runs r ON r.id = e.run_id
+  const stored = db.prepare(`SELECT e.event_json FROM demo_trace_events e JOIN demo_runs r ON r.id = e.run_id
     JOIN demo_sessions s ON s.id = r.session_id AND s.branch_id = r.branch_id
     WHERE s.tenant_id = ? AND e.run_id = ? AND json_extract(e.event_json, '$.type') IN
       ('run.started', 'run.status', 'tool.status', 'retrieval.stage', 'revision.changed') ORDER BY e.seq`).all(scope.tenantId, id);
@@ -120,7 +120,7 @@ export function traceDetail(db: DatabaseSync, scope: Scope, id: string): TraceDe
         safeRef(versionId) && safeRef(anchorId) ? [{ versionId, anchorId, rank: index + 1 }] : []) ?? [];
       spans.push({ ...base, spanId: `${id}:${event.seq}`, parentSpanId: root?.spanId, kind: payload.stage,
         status: payload.errorCode ? 'failed' : 'succeeded', startAt: payload.startedAt ?? phaseAt, endAt: event.at,
-        errorCode: safeError(payload.errorCode), candidateCount: payload.count, candidates, artifactRefs: candidates,
+        errorCode: safeError(payload.errorCode), candidateCount: payload.count, candidates, artifactRefs: candidates, usage: payload.usage,
         coverage: payload.stage === 'coverage' && ['supported', 'partial', 'unsupported', 'conflicted'].includes(row.coverage ?? '')
           ? row.coverage : undefined });
       phaseAt = event.at;
@@ -144,10 +144,20 @@ export function traceDetail(db: DatabaseSync, scope: Scope, id: string): TraceDe
   const branch = row.kind === 'travel' ? new URLSearchParams({ session: row.session_id, branch: row.branch_id, run: id }) : null;
   // The destination resolves the branch against the employee's session after sign-in.
   const workbenchSignInUrl = branch ? '/auth?next=' + encodeURIComponent('/agent?' + branch.toString()) : null;
+  const measurements = spans.filter((span) => span.usage !== undefined);
+  for (const { revision, usage } of measurements) {
+    if (!usage) continue;
+    const context = contexts.find((entry) => entry.revision === revision);
+    if (!context) { contexts.push({ revision, estimates: null, provider: { ...usage } }); continue; }
+    if (!context.provider) { context.provider = { ...usage }; continue; }
+    context.provider.totalTokens += usage.totalTokens;
+    context.provider.measuredRequests += usage.measuredRequests;
+    context.provider.unmeasuredRequests += usage.unmeasuredRequests;
+  }
   return { run, spans, contexts, workbenchSignInUrl };
 }
 
-export function saveTraceContext(db: DatabaseSync, scope: Scope, runId: string, revision: number, usage: TraceContext['estimates']) {
+export function saveTraceContext(db: DatabaseSync, scope: Scope, runId: string, revision: number, usage: NonNullable<TraceContext['estimates']>) {
   db.prepare(`INSERT INTO demo_trace_context
     SELECT r.id, r.revision, ?, ?, ?, ?, ? FROM demo_runs r JOIN demo_sessions s ON s.id = r.session_id AND s.branch_id = r.branch_id
     WHERE r.id = ? AND r.revision = ? AND s.tenant_id = ? AND s.actor_id = ? ON CONFLICT DO NOTHING`)

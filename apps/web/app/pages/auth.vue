@@ -30,6 +30,8 @@ async function signIn(accountId: string) {
   error.value = '';
   try {
     await $fetch('/api/auth/demo', { method: 'POST', body: { accountId } });
+    clearNuxtData();
+    clearNuxtState('identity');
     await navigateTo(returnPath(accountId), { replace: true });
   } catch { error.value = '无法登录，请重试。'; }
   finally { pending.value = false; }

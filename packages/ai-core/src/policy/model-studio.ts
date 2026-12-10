@@ -2,11 +2,14 @@ const embeddingModel = 'text-embedding-v4';
 const rerankModel = 'gte-rerank-v2';
 export const modelStudioIndex = { provider: 'model-studio', model: embeddingModel, dimension: 1024 };
 
-export function createModelStudio(config: { apiKey: string; workspace: string }, deadline: AbortSignal, request = fetch) {
+export type StudioUsage = { stage: 'vector' | 'rerank'; totalTokens: number | null };
+type StudioConfig = { apiKey: string; workspace: string; onUsage?: (usage: StudioUsage) => void };
+
+export function createModelStudio(config: StudioConfig, deadline: AbortSignal, request = fetch) {
   const configured = Boolean(config.apiKey.trim()) && /^[a-z0-9][a-z0-9-]{0,62}$/i.test(config.workspace);
   const base = `https://${config.workspace}.cn-beijing.maas.aliyuncs.com/api/v1/services`;
 
-  async function call(path: string, body: object): Promise<Record<string, unknown>> {
+  async function call(stage: StudioUsage['stage'], path: string, body: object): Promise<Record<string, unknown>> {
     if (!configured) throw new Error('MODEL_UNCONFIGURED');
     for (let attempt = 0; attempt < 2; attempt++) {
       if (deadline.aborted) throw new Error('MODEL_TIMEOUT');
@@ -27,8 +30,13 @@ export function createModelStudio(config: { apiKey: string; workspace: string },
         throw new Error(response.status === 429 ? 'MODEL_RATE_LIMIT' : 'MODEL_UNAVAILABLE');
       }
       try {
-        const payload = await response.json() as { output?: Record<string, unknown> };
-        if (payload?.output && typeof payload.output === 'object') return payload.output;
+        const payload = await response.json() as { output?: Record<string, unknown>; usage?: { total_tokens?: unknown } };
+        if (payload?.output && typeof payload.output === 'object') {
+          const total = payload.usage?.total_tokens;
+          const measured = typeof total === 'number' && Number.isSafeInteger(total) && total >= 0 && total <= 1_000_000_000;
+          config.onUsage?.({ stage, totalTokens: measured ? total : null });
+          return payload.output;
+        }
       } catch {
         if (timeout.aborted || deadline.aborted) throw new Error('MODEL_TIMEOUT');
       }
@@ -43,7 +51,7 @@ export function createModelStudio(config: { apiKey: string; workspace: string },
       const vectors: number[][] = [];
       for (let offset = 0; offset < texts.length; offset += 10) {
         const batch = texts.slice(offset, offset + 10);
-        const output = await call('embeddings/text-embedding/text-embedding', {
+        const output = await call('vector', 'embeddings/text-embedding/text-embedding', {
           model: embeddingModel, input: { texts: batch }, parameters: { dimension: modelStudioIndex.dimension, output_type: 'dense' },
         });
         if (!Array.isArray(output.embeddings) || output.embeddings.length !== batch.length) throw new Error('MODEL_OUTPUT_INVALID');
@@ -62,7 +70,7 @@ export function createModelStudio(config: { apiKey: string; workspace: string },
       return vectors;
     },
     async rerank(query: string, documents: readonly string[]) {
-      const output = await call('rerank/text-rerank/text-rerank', {
+      const output = await call('rerank', 'rerank/text-rerank/text-rerank', {
         model: rerankModel, input: { query, documents }, parameters: { return_documents: false, top_n: documents.length },
       });
       if (!Array.isArray(output.results)) throw new Error('MODEL_OUTPUT_INVALID');
