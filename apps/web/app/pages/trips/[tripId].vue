@@ -14,6 +14,7 @@ const { data, error, refresh } = await useAsyncData(
 );
 const trip = computed(() => data.value?.trip);
 const terms = computed(() => data.value?.terms);
+const precheck = useTemplateRef('precheck');
 const days = computed(() => trip.value ? tripDaysCount(trip.value.startDate, trip.value.endDate) : 0);
 const breakdown = computed(() => terms.value ? {
   transportFen: terms.value.transportFen,
@@ -165,7 +166,8 @@ const tierLabel = computed(() => terms.value?.cityTier === 1 ? '一线城市' : 
           </ul>
         </UiCard>
 
-        <TripAttachments :trip-id="trip.id" />
+        <TripAttachments :trip-id="trip.id" @changed="precheck?.refresh()" />
+        <TripReceiptPrecheck ref="precheck" :trip-id="trip.id" />
       </div>
 
       <aside class="grid gap-4 lg:sticky lg:top-[5.25rem]">

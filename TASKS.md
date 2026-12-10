@@ -152,6 +152,7 @@ pnpm test:e2e
 
 - 上传批次通过锁定安装、类型检查、生产构建、3 项提取单测、1 项生产服务联测及 2 项双端上传测试。使用私有附件目录，文本和 PDF 保留字段页码/行号，图片在 Mock 下提示人工核对。联测验证伪造 MIME 拒收、同文件去重、重试留记录、本人可下载及未授权账号无法下载。[提取测试](packages/ai-core/test/receipt.test.mjs) · [附件联测](apps/web/test/receipts.test.mjs)
 - Live 适配器优先 DeepSeek Flash，可在两套凭据均配置时降级至北京区 Model Studio Qwen3-VL-Plus。图片原件仅在显式启用 `NUXT_RECEIPT_MODE=live` 后发送。凭据为 `NUXT_RECEIPT_DEEPSEEK_KEY` 或 `NUXT_RECEIPT_STUDIO_KEY`、`NUXT_RECEIPT_STUDIO_WORKSPACE`。本机无凭据和授权票面，模拟响应已验证协议与字段位置，真实识图仍待验收。[DeepSeek 视觉接口](https://api-docs.deepseek.com/guides/vision/) · [Model Studio 视觉接口](https://www.alibabacloud.com/help/en/model-studio/qwen-vl-compatible-with-openai)
+- 时间线批次通过类型检查、生产构建、2 项领域测试和 1 项生产服务联测。8 份夹具归为机票、酒店、打车和一份孤件。机票缺行程单，孤件 ¥128，两者均未计入；确认酒店和打车后可报 ¥960。酒店三份证据并聚合，V3 两晚限额 ¥1,000。重复、金额不一致、旧版本订正和原抽取保留均有断言。[时间线测试](packages/ai-core/test/receipt-ledger.test.mjs) · [预检联测](apps/web/test/receipt-precheck.test.mjs)
 
 ## 5. AI 控制台与政策回放
 

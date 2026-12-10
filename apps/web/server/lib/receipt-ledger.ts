@@ -1,0 +1,108 @@
+import { randomUUID } from 'node:crypto';
+import type { DatabaseSync } from 'node:sqlite';
+import { buildReceiptLedger } from '@travelflow/ai-core/receipt/ledger';
+import { policyHash } from '@travelflow/ai-core/policy/rules';
+import type { Identity } from '@travelflow/shared/protocol';
+import type { EvidenceChange, ReceiptCorrection, ReceiptPrecheck } from '@travelflow/shared/receipt';
+import { fail } from './demo-http';
+import { tripDetail } from './demo-repository';
+import { policyScope, policySnapshot } from './policy-store';
+import { listReceiptAttachments } from './receipt-files';
+import { readHotelPolicy, readTripFixture } from './trip-store';
+
+type Decision = ReceiptCorrection | { eventId: string; fingerprint: string };
+const dayMs = 86_400_000;
+
+function readDecisions(db: DatabaseSync, identity: Identity, tripId: string) {
+  const corrections = new Map<string, ReceiptCorrection>();
+  const confirmations: Record<string, string> = Object.create(null);
+  for (const row of db.prepare(`SELECT change_json FROM demo_receipt_decisions
+    WHERE tenant_id = ? AND actor_id = ? AND trip_id = ? ORDER BY rowid`).all(identity.tenantId, identity.actorId, tripId)) {
+    const decision = JSON.parse(String(row.change_json)) as Decision;
+    if ('attachmentId' in decision) corrections.set(decision.attachmentId, { ...corrections.get(decision.attachmentId), ...decision });
+    else confirmations[decision.eventId] = decision.fingerprint;
+  }
+  return { corrections, confirmations };
+}
+
+function serviceNights(start: string | null, end: string | undefined) {
+  if (!start || !end) return [];
+  const first = Date.parse(`${start}T00:00:00Z`);
+  const count = (Date.parse(`${end}T00:00:00Z`) - first) / dayMs;
+  if (!Number.isInteger(count) || count < 1 || count > 366) return [];
+  return Array.from({ length: count }, (_, index) => new Date(first + index * dayMs).toISOString().slice(0, 10));
+}
+
+function computePrecheck(db: DatabaseSync, identity: Identity, tripId: string) {
+  const trip = tripDetail(db, identity, tripId);
+  const tripVersion = Number(db.prepare('SELECT version FROM demo_trips WHERE tenant_id = ? AND actor_id = ? AND id = ?')
+    .get(identity.tenantId, identity.actorId, tripId)?.version);
+  const terms = readTripFixture(db, identity, tripId);
+  const snapshotId = policySnapshot(db, policyScope(identity))?.id ?? null;
+  const attachments = listReceiptAttachments(db, identity, tripId);
+  const { corrections, confirmations } = readDecisions(db, identity, tripId);
+  const ledger = buildReceiptLedger(attachments, [...corrections.values()], confirmations);
+  const warnings: ReceiptPrecheck['warnings'] = [];
+  const policy: ReceiptPrecheck['policy'] = [];
+  const additionalNeededFen = Math.max(0, ledger.totalFen - trip.estimatedFen);
+  const budget = { tripBudgetFen: trip.budgetFen, projectAvailableFen: terms?.projectAvailableFen ?? null, additionalNeededFen };
+  if (ledger.totalFen > trip.budgetFen) warnings.push({ code: 'trip_budget_exceeded', amountFen: ledger.totalFen - trip.budgetFen });
+  if (budget.projectAvailableFen !== null && additionalNeededFen > budget.projectAvailableFen) {
+    warnings.push({ code: 'project_budget_insufficient', amountFen: additionalNeededFen - budget.projectAvailableFen });
+  }
+  const hasApprovedChange = db.prepare(`SELECT 1 FROM demo_trip_change_requests c JOIN demo_trip_actions a ON a.id = c.submitted_action_id
+    WHERE c.tenant_id = ? AND c.trip_id = ? AND a.actor_id = ? AND c.status = 'approved'`).get(identity.tenantId, tripId, identity.actorId);
+  for (const event of ledger.events) {
+    if (!hasApprovedChange && event.evidence.some(({ kind }) => kind === 'flight_change')) {
+      warnings.push({ code: 'change_approval_missing', eventId: event.id });
+    }
+    if (event.category !== 'hotel') continue;
+    const dates = serviceNights(event.date, event.endDate);
+    const nights = dates.length && snapshotId && terms ? readHotelPolicy(db, identity, snapshotId, terms.cityTier, dates).hotelNights : [];
+    const covered = nights.length && nights.every(({ capFen }) => capFen !== null);
+    const capFen = covered ? nights.reduce((total, { capFen }) => total + (capFen ?? 0), 0) : null;
+    const sources = new Map(nights.flatMap(({ source }) => source ? [[source.anchorId, source]] : []));
+    policy.push({ eventId: event.id, capFen, sources: [...sources.values()] });
+    if (capFen === null) warnings.push({ code: 'hotel_policy_incomplete', eventId: event.id });
+    else if (event.amountFen > capFen) warnings.push({ code: 'hotel_cap_exceeded', eventId: event.id, amountFen: event.amountFen - capFen });
+  }
+  const version = policyHash({ tripVersion, snapshotId, budget, attachments, corrections: [...corrections.values()], confirmations, warnings });
+  const precheck: ReceiptPrecheck = { ...ledger, attachments, version, tripVersion, policySnapshotId: snapshotId, budget, warnings, policy };
+  return { precheck, corrections, confirmations };
+}
+
+export function readReceiptPrecheck(db: DatabaseSync, identity: Identity, tripId: string) {
+  return computePrecheck(db, identity, tripId).precheck;
+}
+
+export function changeReceiptEvidence(db: DatabaseSync, identity: Identity, tripId: string, input: EvidenceChange) {
+  const { precheck, corrections, confirmations } = computePrecheck(db, identity, tripId);
+  if (precheck.version !== input.expectedVersion) fail(409, 'EVIDENCE_CHANGED', '凭证或预检已更新，请刷新后重试');
+  const { change } = input;
+  let next: Decision;
+  let previous: unknown;
+  if (change.kind === 'confirm') {
+    const event = precheck.events.find(({ id }) => id === change.eventId);
+    if (!event) fail(404, 'EVENT_NOT_FOUND', '未找到该费用事件');
+    if (event.status === 'blocked') fail(422, 'EVIDENCE_INCOMPLETE', '请先补全该费用的关键凭证');
+    previous = confirmations[event.id] ? { eventId: event.id, fingerprint: confirmations[event.id] } : null;
+    next = { eventId: event.id, fingerprint: event.fingerprint };
+  } else {
+    const attachment = precheck.attachments.find(({ id }) => id === change.attachmentId);
+    if (!attachment) fail(404, 'ATTACHMENT_NOT_FOUND', '未找到这份凭证');
+    if (attachment.status === 'processing') fail(409, 'ATTACHMENT_PROCESSING', '凭证正在识别，请稍后重试');
+    previous = corrections.get(attachment.id) ?? null;
+    if (change.kind === 'fields') next = { attachmentId: attachment.id, fields: change.fields, attempt: attachment.attempt };
+    else {
+      const event = precheck.events.find(({ id }) => id === change.eventId);
+      if (change.eventId && !event) fail(404, 'EVENT_NOT_FOUND', '未找到关联的费用事件');
+      if (event && precheck.events.some(({ id }) => id === attachment.id && id !== event.id)) {
+        fail(422, 'EVIDENCE_EVENT_ANCHOR', '请先订正凭证类型，再将原费用关联到其他事件');
+      }
+      next = { attachmentId: attachment.id, eventId: change.eventId };
+    }
+  }
+  db.prepare('INSERT INTO demo_receipt_decisions VALUES (?, ?, ?, ?, ?, ?, ?)')
+    .run(randomUUID(), identity.tenantId, identity.actorId, tripId, JSON.stringify(next), JSON.stringify(previous), new Date().toISOString());
+  return readReceiptPrecheck(db, identity, tripId);
+}

@@ -21,3 +21,26 @@ export function receiptPdf(lines) {
 
 export const receiptText = (kind, amount, date, refs = '') => `Type: ${kind}\nDate: ${date}\nAmount: ${amount}\n${refs}`;
 export const smallPng = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j0rcAAAAASUVORK5CYII=', 'base64');
+
+export function eightReceipts() {
+  return [
+    ['air.txt', 'flight order', '1200', '2026-12-02', 'Order: AIR-1\nRoute: Shanghai-Shenzhen'],
+    ['air-pay.txt', 'payment', '1200', '2026-12-02', 'Order: AIR-1\nPayment ref: PAY-1'],
+    ['air-change.txt', 'flight change', '350', '2026-12-02', 'Order: AIR-1\nDocument ref: EX-1'],
+    ['hotel.txt', 'hotel order', '900', '2026-12-01', 'Checkout: 2026-12-03\nOrder: HOTEL-1'],
+    ['hotel-invoice.pdf', 'hotel invoice', '900', '2026-12-03', 'Order: HOTEL-1\nDocument ref: INV-1'],
+    ['hotel-pay.txt', 'payment', '900', '2026-12-03', 'Order: HOTEL-1\nPayment ref: PAY-2'],
+    ['taxi.txt', 'taxi receipt', '60', '2026-12-02', 'Document ref: TX-1'],
+    ['orphan.txt', 'unknown', '128', '2026-12-08', 'Document ref: UNK-1'],
+  ].map(([name, ...parts]) => {
+    const text = receiptText(...parts);
+    const pdf = name.endsWith('.pdf');
+    return { name, mimeType: pdf ? 'application/pdf' : 'text/plain', buffer: pdf ? receiptPdf(text.split('\n')) : Buffer.from(text) };
+  });
+}
+
+export function receiptsForm(files) {
+  const form = new FormData();
+  for (const { name, mimeType, buffer } of files) form.append('files', new Blob([buffer], { type: mimeType }), name);
+  return form;
+}

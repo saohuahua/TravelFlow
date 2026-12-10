@@ -10,7 +10,8 @@
     "./trip/calculate": "./src/trip/calculate.ts",
     "./trip/harness": "./src/trip/harness.ts",
     "./trip/context": "./src/trip/context.ts",
-    "./receipt/extract": "./src/receipt/extract.ts"
+    "./receipt/extract": "./src/receipt/extract.ts",
+    "./receipt/ledger": "./src/receipt/ledger.ts"
   },
   "dependencies": {
     "@earendil-works/pi-agent-core": "1.8.0",

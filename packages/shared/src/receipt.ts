@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import type { PolicySource } from './policy.ts';
 
 export const receiptKinds = ['flight_order', 'flight_itinerary', 'flight_change', 'hotel_order', 'hotel_invoice',
   'payment', 'rail_ticket', 'taxi_receipt', 'meal_receipt', 'unknown'] as const;
@@ -15,13 +16,14 @@ const receiptLocation = z.strictObject({ page: z.int().min(1).max(12), line: z.i
 export const ReceiptFieldsSchema = z.strictObject({
   kind: z.enum(receiptKinds),
   serviceDate: z.iso.date().optional(),
-  amountFen: z.int().nonnegative().optional(),
+  endDate: z.iso.date().optional(),
+  amountFen: z.int().nonnegative().max(Math.floor(Number.MAX_SAFE_INTEGER / 64)).optional(),
   orderRef: reference.optional(),
   documentRef: reference.optional(),
   paymentRef: reference.optional(),
   route: reference.optional(),
   confidence: z.enum(['high', 'low']),
-  locations: z.partialRecord(z.enum(['kind', 'serviceDate', 'amountFen', 'orderRef', 'documentRef', 'paymentRef', 'route']), receiptLocation),
+  locations: z.partialRecord(z.enum(['kind', 'serviceDate', 'endDate', 'amountFen', 'orderRef', 'documentRef', 'paymentRef', 'route']), receiptLocation),
 });
 export type ReceiptFields = z.infer<typeof ReceiptFieldsSchema>;
 export type ReceiptFact = ReceiptFields & { issues: string[] };
@@ -41,3 +43,56 @@ export interface ReceiptAttachment {
 }
 
 export const ReceiptRetrySchema = z.strictObject({ expectedAttempt: z.int().positive() });
+const evidenceId = z.string().uuid();
+const evidenceVersion = z.string().regex(/^[a-f0-9]{64}$/);
+const manualFields = ReceiptFieldsSchema.omit({ confidence: true, locations: true });
+export const EvidenceChangeSchema = z.strictObject({
+  expectedVersion: evidenceVersion,
+  change: z.discriminatedUnion('kind', [
+    z.strictObject({ kind: z.literal('confirm'), eventId: evidenceId }),
+    z.strictObject({ kind: z.literal('link'), attachmentId: evidenceId, eventId: evidenceId.nullable() }),
+    z.strictObject({ kind: z.literal('fields'), attachmentId: evidenceId, fields: manualFields }),
+  ]),
+});
+export type EvidenceChange = z.infer<typeof EvidenceChangeSchema>;
+export interface ReceiptCorrection {
+  attachmentId: string;
+  eventId?: string | null;
+  fields?: z.infer<typeof manualFields>;
+  attempt?: number;
+}
+export interface ReceiptEvent {
+  id: string;
+  category: 'flight' | 'rail' | 'hotel' | 'taxi' | 'meal';
+  date: string | null;
+  endDate?: string;
+  amountFen: number;
+  eligibleFen: number;
+  status: 'confirmed' | 'ready' | 'blocked';
+  missing: string[];
+  conflicts: string[];
+  evidence: { attachmentId: string; kind: ReceiptFields['kind']; manual: boolean }[];
+  fingerprint: string;
+}
+export const receiptCategoryLabels = { flight: '机票', rail: '火车', hotel: '酒店', taxi: '打车', meal: '餐补与招待' } as const;
+export const receiptEvidenceLabels: Record<string, string> = {
+  flight_itinerary: '缺机票行程单', hotel_invoice: '缺酒店发票', service_date: '缺服务日期', amount: '缺有效金额', reference: '缺票据或订单号',
+  amount_mismatch: '金额不一致', date_mismatch: '日期不一致', route_mismatch: '线路不一致', duplicate_document: '疑似重复凭证',
+  needs_review: '字段待核对', type_mismatch: '凭证类型与事件不符', amount_out_of_range: '费用金额超出范围',
+  trip_budget_exceeded: '超行程预算', project_budget_insufficient: '项目余额不足', change_approval_missing: '未找到已通过的事前变更审批',
+  hotel_policy_incomplete: '住宿标准待核对', hotel_cap_exceeded: '超过住宿标准',
+};
+export interface ReceiptLedger {
+  events: ReceiptEvent[];
+  unlinked: { attachmentId: string; amountFen: number | null; reason: 'excluded' | 'unreadable' | 'ambiguous' | 'orphan' }[];
+  totalFen: number;
+}
+export interface ReceiptPrecheck extends ReceiptLedger {
+  version: string;
+  attachments: ReceiptAttachment[];
+  tripVersion: number;
+  policySnapshotId: string | null;
+  budget: { tripBudgetFen: number; projectAvailableFen: number | null; additionalNeededFen: number };
+  warnings: { code: string; eventId?: string; amountFen?: number }[];
+  policy: { eventId: string; capFen: number | null; sources: PolicySource[] }[];
+}
