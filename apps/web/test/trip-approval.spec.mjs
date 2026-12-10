@@ -12,7 +12,7 @@ test('employee submits an over-budget change and finance approves it after a ref
   let finance;
   try {
     stop = await launchBuiltServer(origin, { NUXT_DEMO_ENABLED: 'true', NUXT_DEMO_TEST_ACCOUNTS: 'true',
-      NUXT_DEMO_DATABASE: join(directory, 'demo.sqlite') });
+      NUXT_TRIP_MODE: 'mock', NUXT_DEMO_DATABASE: join(directory, 'demo.sqlite') });
     await page.goto(`${origin}/agent?trip=TRIP-001`);
     await page.getByRole('button', { name: '以 陈宇 登录演示' }).click();
     await page.getByRole('button', { name: '会议延期两天，帮我看下行程受哪些影响', exact: true }).click();

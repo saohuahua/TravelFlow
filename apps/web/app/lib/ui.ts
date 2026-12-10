@@ -59,3 +59,26 @@ export function policyStatusLabel(status: 'exceeds_limit' | 'within_limit' | 'un
 export function errorStatus(cause: unknown) {
   return (cause as { status?: number } | undefined)?.status;
 }
+
+export function errorPayload(cause: unknown) {
+  const data = (cause as { data?: { code?: string; message?: string; retryable?: boolean } } | undefined)?.data;
+  return data && typeof data === 'object' ? data : undefined;
+}
+
+export function runErrorMessage(code?: string) {
+  switch (code) {
+    case 'MODEL_UNCONFIGURED': return '未配置真实模型凭据（NUXT_TRIP_API_KEY），请联系管理员配置后重试。';
+    case 'MODEL_AUTH_FAILED': return '模型凭据鉴权失败（401/403），请检查密钥与服务地址配置。';
+    case 'MODEL_RATE_LIMIT': return '模型请求触发限流（429），请稍后重试。';
+    case 'MODEL_TIMEOUT': return '模型响应超时（15 秒），未生成不完整方案，请重试。';
+    case 'MODEL_STREAM_ABORTED': return '模型流式响应意外中断，请重新发送。';
+    case 'MODEL_OUTPUT_INVALID': return '模型返回格式无效，请重试或补充说明。';
+    case 'MODEL_UNAVAILABLE': return '模型服务暂不可用，请稍后重试。';
+    case 'RUN_DEADLINE_EXCEEDED': return '本次运行超出 60 秒总预算，未生成不完整方案。';
+    case 'TOOL_TIMEOUT': return '工具读取超时，请重试。';
+    case 'TOOL_FORBIDDEN': return '当前账号无权调用所需工具。';
+    case 'TOOL_VALIDATION_FAILED': return '工具参数校验未通过，请补充或核对输入。';
+    case 'TRIP_BASE_CHANGED': return '原行程已更新，请重新试算。';
+    default: return '本次运行失败。';
+  }
+}

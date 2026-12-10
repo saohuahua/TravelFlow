@@ -29,7 +29,53 @@ export type TripModelConfig = {
   streamFn?: StreamFn;
 };
 
-export type TripErrorCode = 'MODEL_UNCONFIGURED' | 'MODEL_TIMEOUT' | 'MODEL_RATE_LIMIT' | 'MODEL_UNAVAILABLE' | 'MODEL_OUTPUT_INVALID';
+export type TripErrorCode =
+  | 'MODEL_UNCONFIGURED'
+  | 'MODEL_AUTH_FAILED'
+  | 'MODEL_TIMEOUT'
+  | 'MODEL_RATE_LIMIT'
+  | 'MODEL_STREAM_ABORTED'
+  | 'MODEL_UNAVAILABLE'
+  | 'MODEL_OUTPUT_INVALID';
+
+export type TripModelDiagnostics = {
+  modelId: string;
+  provider: string;
+  requestCount: number;
+  retryCount: number;
+  statusCodes: number[];
+  durationsMs: number[];
+  tokenSource: 'provider' | 'unmeasured' | 'none';
+  errorCode?: TripErrorCode;
+};
+
+export type TripConfigValidation =
+  | { ok: true; modelId: string; provider: string; baseUrl: string }
+  | { ok: false; errorCode: 'MODEL_UNCONFIGURED'; message: string };
+
+export function validateTripModelConfig(config: TripModelConfig): TripConfigValidation {
+  const provider = config.provider?.trim() || 'deepseek';
+  const modelId = config.model?.trim() || '';
+  const rawBaseUrl = config.baseUrl?.trim() || 'https://api.deepseek.com';
+  if (config.mode === 'mock') {
+    return { ok: true, modelId: modelId || mockModel.id, provider: 'fixture', baseUrl: '' };
+  }
+  if (!config.apiKey?.trim() && !config.streamFn) {
+    return { ok: false, errorCode: 'MODEL_UNCONFIGURED', message: '未配置真实行程模型密钥（NUXT_TRIP_API_KEY）' };
+  }
+  if (config.model !== undefined && !modelId) {
+    return { ok: false, errorCode: 'MODEL_UNCONFIGURED', message: '未配置行程模型标识（NUXT_TRIP_MODEL）' };
+  }
+  try {
+    const parsed = new URL(rawBaseUrl);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return { ok: false, errorCode: 'MODEL_UNCONFIGURED', message: '行程模型服务地址（NUXT_TRIP_BASE_URL）协议无效' };
+    }
+  } catch {
+    return { ok: false, errorCode: 'MODEL_UNCONFIGURED', message: '行程模型服务地址（NUXT_TRIP_BASE_URL）格式无效' };
+  }
+  return { ok: true, modelId: modelId || 'deepseek-flash', provider, baseUrl: rawBaseUrl.replace(/\/+$/, '') };
+}
 
 export interface TripTools {
   readTrip(signal: AbortSignal): TripBaseline | null | Promise<TripBaseline | null>;
@@ -78,11 +124,23 @@ function resolveLiveModel(config: TripModelConfig): Model<'openai-completions'> 
   };
 }
 
-function classifyModelError(message?: string): TripErrorCode {
-  if (!message) return 'MODEL_UNAVAILABLE';
-  if (/429|rate.?limit/i.test(message)) return 'MODEL_RATE_LIMIT';
-  if (/timeout|timed out|abort/i.test(message)) return 'MODEL_TIMEOUT';
-  if (/json|schema|output/i.test(message)) return 'MODEL_OUTPUT_INVALID';
+function classifyModelError(message?: string, statusCode?: number, timedOut = false): TripErrorCode {
+  if (timedOut) return 'MODEL_TIMEOUT';
+  if (statusCode === 401 || statusCode === 403 || /\b(?:401|403)\b|unauthorized|forbidden|invalid.?api.?key|authentication/i.test(message ?? '')) {
+    return 'MODEL_AUTH_FAILED';
+  }
+  if (statusCode === 429 || /\b429\b|rate.?limit|too many requests/i.test(message ?? '')) {
+    return 'MODEL_RATE_LIMIT';
+  }
+  if (/timeout|timed out|etimedout/i.test(message ?? '')) {
+    return 'MODEL_TIMEOUT';
+  }
+  if (/stream ended without finish_reason|premature|econnreset|socket hang up|terminated|unexpected end|broken pipe|stream.*abort/i.test(message ?? '')) {
+    return 'MODEL_STREAM_ABORTED';
+  }
+  if (/json|schema|output/i.test(message ?? '')) {
+    return 'MODEL_OUTPUT_INVALID';
+  }
   return 'MODEL_UNAVAILABLE';
 }
 
@@ -124,6 +182,13 @@ export async function runTripHarness(input: string, port: TripTools, signal: Abo
   let turns = 0;
   const tool: AgentTool<typeof parameters> = {
     name: compareTool, label: '试算行程变更', description: 'Read the authorized trip and prepare projections without changing it.', parameters,
+    prepareArguments(raw) {
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return raw as { extendDays?: number; meetingDate?: string; keepOriginalTicket: boolean };
+      const cleaned = { ...(raw as Record<string, unknown>) };
+      if (cleaned.extendDays === null) delete cleaned.extendDays;
+      if (cleaned.meetingDate === null) delete cleaned.meetingDate;
+      return cleaned as { extendDays?: number; meetingDate?: string; keepOriginalTicket: boolean };
+    },
     async execute(_toolCallId, raw, toolSignal) {
       const parsed = TripProposalInput.safeParse(raw);
       if (!parsed.success && !options.constraints) {
@@ -194,22 +259,39 @@ export async function runTripHarness(input: string, port: TripTools, signal: Abo
     tools: enabled ? estimateContextTokens(JSON.stringify({ name: tool.name, description: tool.description, parameters: tool.parameters })) : 0,
   };
   const providerUsage: TraceContextUsage = { provider: activeModel.provider, totalTokens: 0, measuredRequests: 0, unmeasuredRequests: 0 };
+  const statusCodes: number[] = [];
+  const durationsMs: number[] = [];
+  let requestStartedAt = 0;
 
-  if (liveConfig && !liveConfig.apiKey?.trim() && !liveConfig.streamFn) {
-    return {
-      outcome: { kind: 'unavailable', errorCode: 'MODEL_UNCONFIGURED' } as Outcome,
-      skill: { id: selected.id, version: selected.version },
-      model: activeModel.id,
-      mode: 'live' as const,
-      providerUsage: { ...providerUsage, unmeasuredRequests: 1 },
-      tokenEstimates,
-    };
+  if (liveConfig) {
+    const validation = validateTripModelConfig(liveConfig);
+    if (!validation.ok) {
+      return {
+        outcome: { kind: 'unavailable', errorCode: validation.errorCode } as Outcome,
+        skill: { id: selected.id, version: selected.version },
+        model: activeModel.id,
+        mode: 'live' as const,
+        providerUsage: { ...providerUsage, unmeasuredRequests: 1 },
+        tokenEstimates,
+        diagnostics: {
+          modelId: activeModel.id,
+          provider: activeModel.provider,
+          requestCount: 0,
+          retryCount: 0,
+          statusCodes: [],
+          durationsMs: [],
+          tokenSource: 'none' as const,
+          errorCode: validation.errorCode,
+        } satisfies TripModelDiagnostics,
+      };
+    }
   }
 
   let modelDeadline: AbortSignal | undefined;
   const liveStreamFn: StreamFn | undefined = liveConfig
     ? (current, transcriptContext, streamOptions) => {
         const turn = ++turns;
+        requestStartedAt = Date.now();
         const cancelled = signal.aborted || streamOptions?.signal?.aborted;
         if (cancelled || turn > 8) {
           const stream = createAssistantMessageEventStream();
@@ -234,6 +316,9 @@ export async function runTripHarness(input: string, port: TripTools, signal: Abo
           maxRetries: 1,
           timeoutMs: 15_000,
           signal: callSignal,
+          onResponse: ({ status }) => {
+            statusCodes.push(status);
+          },
         });
       }
     : undefined;
@@ -284,6 +369,10 @@ export async function runTripHarness(input: string, port: TripTools, signal: Abo
         status: event.type === 'tool_execution_start' ? 'running' : event.isError ? 'failed' : 'succeeded' });
     } else if (event.type === 'message_end' && event.message.role === 'assistant') {
       lastAssistant = event.message;
+      if (liveConfig && requestStartedAt > 0) {
+        durationsMs.push(Math.max(0, Date.now() - requestStartedAt));
+        requestStartedAt = 0;
+      }
       const total = event.message.usage?.totalTokens;
       if (liveConfig) {
         if (typeof total === 'number' && Number.isSafeInteger(total) && total > 0) {
@@ -307,16 +396,35 @@ export async function runTripHarness(input: string, port: TripTools, signal: Abo
     await agent.prompt([...history, userMessage(promptInput)]);
     signal.throwIfAborted();
     if (liveConfig) {
+      const lastStatus = statusCodes.at(-1);
       if (modelDeadline?.aborted || lastAssistant?.stopReason === 'aborted') {
         outcome = { kind: 'unavailable', errorCode: 'MODEL_TIMEOUT' };
       } else if (lastAssistant?.stopReason === 'error') {
-        outcome = { kind: 'unavailable', errorCode: classifyModelError(lastAssistant.errorMessage) };
+        outcome = { kind: 'unavailable', errorCode: classifyModelError(lastAssistant.errorMessage, lastStatus, false) };
       } else if (lastAssistant?.stopReason === 'stop' && outcome.kind === 'unavailable' && assistantText) {
         outcome = { kind: 'missing', assistantText };
       } else if (assistantText && outcome.kind !== 'unavailable') {
         outcome = { ...outcome, assistantText };
       }
     }
+    const retryCount = Math.max(0, statusCodes.length - durationsMs.length);
+    const tokenSource: TripModelDiagnostics['tokenSource'] = !liveConfig
+      ? 'none'
+      : providerUsage.measuredRequests > 0
+        ? 'provider'
+        : 'unmeasured';
+    const diagnostics: TripModelDiagnostics | undefined = liveConfig
+      ? {
+          modelId: activeModel.id,
+          provider: activeModel.provider,
+          requestCount: Math.max(turns, statusCodes.length),
+          retryCount,
+          statusCodes,
+          durationsMs,
+          tokenSource,
+          ...(outcome.kind === 'unavailable' && outcome.errorCode ? { errorCode: outcome.errorCode } : {}),
+        }
+      : undefined;
     return {
       outcome: outcome as Outcome,
       skill: { id: selected.id, version: selected.version },
@@ -324,6 +432,7 @@ export async function runTripHarness(input: string, port: TripTools, signal: Abo
       mode: liveConfig ? ('live' as const) : ('mock' as const),
       providerUsage: liveConfig ? providerUsage : undefined,
       tokenEstimates,
+      diagnostics,
     };
   } finally {
     signal.removeEventListener('abort', abort);

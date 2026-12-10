@@ -4,7 +4,7 @@ import type { EmployeeAllowances, PolicySource } from '@travelflow/shared/policy
 import type { AgentUIBlock, DemoTrip, Identity, RunReference, RunSnapshot, RunTrajectoryView, SessionDetail, SessionSummary } from '@travelflow/shared/protocol';
 import type { TripOverview, TripSteering } from '@travelflow/shared/trip';
 import { isRunActive } from '@travelflow/shared/run-state';
-import { errorStatus, money, moneyChange } from '~/lib/ui';
+import { errorPayload, errorStatus, money, moneyChange, runErrorMessage } from '~/lib/ui';
 
 const props = defineProps<{ kind: 'travel' | 'policy' }>();
 const policy = props.kind === 'policy';
@@ -82,8 +82,11 @@ async function adjustTrial(intent: TripSteering['intent']) {
   } catch (cause) {
     if (snapshot.value?.runId !== current.runId) return;
     const status = errorStatus(cause);
+    const payload = errorPayload(cause);
     submitError.value = status === 422 ? '请先提供有效的会议延期日期。'
-      : status === 409 ? '行程或试算已更新，请核对最新状态后再调整。' : '调整暂未送达，请重试。';
+      : status === 409 ? '行程或试算已更新，请核对最新状态后再调整。'
+      : payload?.code === 'MODEL_UNCONFIGURED' ? (payload.message || runErrorMessage('MODEL_UNCONFIGURED'))
+      : '调整暂未送达，请重试。';
     if (status === 409) retry();
   } finally { steering.value = false; }
 }
@@ -302,7 +305,15 @@ async function send() {
       attempt = undefined;
       await loadSelection();
       submitError.value = '会话已经更新，请查看最新状态后再发送。';
-    } else { submitError.value = '消息暂未发送，请重试。'; }
+    } else {
+      const payload = errorPayload(cause);
+      if (payload?.code === 'MODEL_UNCONFIGURED') {
+        attempt = undefined;
+        submitError.value = payload.message || runErrorMessage('MODEL_UNCONFIGURED');
+      } else {
+        submitError.value = payload?.message || '消息暂未发送，请重试。';
+      }
+    }
   } finally { sending.value = false; }
 }
 
@@ -468,7 +479,7 @@ function useSuggestion() {
           </template>
           <p v-if="unsupported" class="text-sm text-muted-foreground" role="status">当前无法显示部分卡片。</p>
           <p v-if="snapshot.status === 'interrupted' || snapshot.status === 'failed'" class="text-sm text-[var(--risk)]" role="status">
-            {{ snapshot.status === 'interrupted' ? '服务重启使本次运行中断。' : snapshot.errorCode === 'TRIP_BASE_CHANGED' ? '原行程已更新，请重新试算。' : '本次运行失败。' }} 已保留会话，可以重新发送。
+            {{ snapshot.status === 'interrupted' ? '服务重启使本次运行中断。' : runErrorMessage(snapshot.errorCode) }} 已保留会话，可以重新发送。
           </p>
           <p v-if="snapshot.status === 'cancelled'" class="text-sm text-muted-foreground" role="status">本轮试算已取消。</p>
         </div>

@@ -1,6 +1,6 @@
 # 行智 · TravelFlow · 开发切片与验收
 
-从切片 0 开始。每片交付一条走得通的用户路径及相应失败分支，并记录执行命令、版本、证据和结果。默认先以 Mock 跑通闭环，切片 0 同步验证 Live 和部署依赖。Mock 通过可以推进独立开发，Live 相关门槛单独维护。业务与接口以 [SPEC.md](SPEC.md) 为准，路由/交互以 [DESIGN.md](DESIGN.md) 为准，项目约束见 [AGENTS.md](AGENTS.md)。
+从切片 0 开始。开发环境行程助手已切换为默认 `NUXT_TRIP_MODE=live`，缺失模型配置时明确返回 `MODEL_UNCONFIGURED`（确定性 Mock 桩仅限独立测试进程使用）。历史切片验收记录保留于下表。业务与接口以 [SPEC.md](SPEC.md) 为准，路由/交互以 [DESIGN.md](DESIGN.md) 为准，项目约束见 [AGENTS.md](AGENTS.md)。
 
 ## 0. 开工探针与锁版本
 
@@ -51,11 +51,11 @@ pnpm test:e2e
 
 ### 仍待验证
 
-- [ ] **目标部署与生产代理。** 尚无已指定的目标主机与持久卷。本机 Docker daemon 未监听，沙箱内 WSL 返回 `E_ACCESSDENIED`。如采用 Linux，在目标环境复跑冻结安装、构建、Pi、SQLite 重启持久化及代理检查。生产代理另验 HTTPS、安全 Cookie、缓存和缓冲，以及真实移动浏览器。
-- [ ] **Live 文本与视觉。** 尚无 DeepSeek 凭据或授权票面样本。官方资料列出 `deepseek-flash` 的非思考工具调用及同模型图像输入。待实测流式文本、参数校验、工具结果回传、超时/断流、usage 和真实票面字段。[工具调用](https://api-docs.deepseek.com/guides/tool_calls/) · [视觉输入](https://api-docs.deepseek.com/guides/vision/)
+- [ ] **目标部署与生产代理。** 已准备[目标验证手册](docs/deployment-verification.md)与[入口验收脚本](apps/web/test/deployment-smoke.mjs)。提交 `2cfb437` 的独立 Windows 构建经回环 HTTPS 代理验证，首帧 16 ms、无编号心跳 15,024 ms、游标补发序号 13；进程重启后待审快照和附件哈希一致，关闭演示后健康检查、匿名授权与探针关闭通过。待指定目标主机、持久卷及 HTTPS 验收域名，在实际代理配置上复跑并验真机。
+- [ ] **Live 文本与视觉。** 尚无 DeepSeek 凭据或授权票面样本。官方资料列出 `deepseek-flash` 的非思考工具调用及同模型图像输入。开发环境已切换为默认 `NUXT_TRIP_MODE=live` 并移除自动模拟回退，缺密钥返回 `MODEL_UNCONFIGURED`；401、429、超时、断流与回环 SSE 联测已通过，待补充真实账号 API 请求、usage 与真实票面字段实测。[工具调用](https://api-docs.deepseek.com/guides/tool_calls/) · [视觉输入](https://api-docs.deepseek.com/guides/vision/) · [真实模式联测](apps/web/test/live-harness.test.mjs)
 - [ ] **Live 检索。** 尚无 Model Studio 账号区域、工作区及凭据。资料列出 `text-embedding-v4`，并将 `gte-rerank-v2` 列为北京区候选。待核对账号模型、向量维度、批量顺序、重排索引映射，以及 429/超时分类和降级。[Embedding](https://www.alibabacloud.com/help/en/model-studio/text-embedding-synchronous-api) · [Rerank](https://www.alibabacloud.com/help/en/model-studio/text-rerank-api)
 - [ ] **企微和飞书。** 两边均缺测试租户及应用配置。分别补验授权回跳、Cookie、安全区、软键盘和抽屉。普通浏览器 Mock 可以独立推进。
-- [ ] **业务运行预算与留存。** SSE fixture 以 200 ms 间隔放出下一帧来验证代理透传。切片 1 结合持久化 Run 复核 15 秒心跳、恢复和留存，待接入调用后实测 8 轮、60 秒、独立超时及一次重试。正式 `pnpm eval` 按切片 6 接入，本轮通过 `pnpm test` 执行进程探针。
+- [x] **本机业务运行预算与留存。** 用生产 Nitro、独立 SQLite 和回环 SSE 模型夹具运行 `node --test apps/web/test/run-budget.probe.mjs`。循环工具调用限在 8 轮，单次模型请求在 15,115 ms 停止，整次 Run 在 60,048 ms 停止，两种超时都有独立错误码且未发布部分试算。文本 429 共请求 2 次，业务读工具约 2 秒截止，RAG 回退最多重试一次。用终态记录模拟 7 天到期，旧游标触发 `stream.reset`，当前水位正常结束，服务重开清理 SSE 热事件并保留快照与脱敏 Trace。15 秒心跳和本机代理由 `pnpm test` 校验。回环夹具用于核对程序边界，真实模型和生产清理策略仍见本节待验项。[预算与留存探针](apps/web/test/run-budget.probe.mjs) · [文本及读工具测试](packages/ai-core/test/trip-change.test.mjs) · [检索测试](packages/ai-core/test/retrieval.test.mjs)
 
 ## 1. 员工壳、数据与可恢复流
 
@@ -189,6 +189,14 @@ pnpm test:e2e
 - 沿用锁定本机工具链（Node `24.19.0`、pnpm `12.8.1`、Nuxt `4.7.1`、Pi `1.8.0`、Promptfoo `0.127.0`）完成 `packages/ai-core/src/trip/harness.ts` 真实文本模型适配器（基于 `pi-ai` `streamSimple` 与 `deepseek-flash` 非思考模式配置，支持 `NUXT_TRIP_MODE=live`、`NUXT_TRIP_API_KEY` 等参数，并通过本地 SSE `fetch` stub 实测工具调用、非思考参数、usage 计量与 429 分类）。
 - 在 `packages/eval` 落地 `golden-v1` 72 条金标（52 开发回归 + 20 冻结留出，留出指纹 `ae6b3d39c678644e863006890de5cd4b3be0f96172156650e6704904cbe9fbd6`）、Promptfoo 隔离执行器与 E1–E4 确定性 Grader。`pnpm eval` 全量 `72/72` 通过（E1 按需 1,228 vs 全量 4,868 token；E2 规则引擎 0 分差 vs 口算基线均差 ¥28.32；E3 Hybrid MRR 0.971 vs 纯向量 0.941；E4 3 次无缓存 `pass@1=100%`、`pass^3=100%`，分母 108）。无凭据运行 `live` 明确标记 `liveGateStatus: unconfigured` 与降级样本数。
 - 控制台 `/ai?tab=eval` 及 `/api/ai/eval*` 通过受控子进程启动 `packages/eval/run.mjs`，强制并发上限 1、幂等键与重启恢复（`running → interrupted`）。通过 `pnpm typecheck`、`pnpm build`、`pnpm test`（57/57，含 Nitro 与浏览器产物隔离扫描）与 `pnpm exec playwright test --workers=4`（24/24，覆盖 1440×900 与 390×844）。真实外部模型凭据、目标 Linux 部署与企微/飞书容器仍按第 0 节待验项保留待测。
+- 2026-12-10 高密度 Swiss 工作台重构与 Showcase 剧本验收：新增 `015-showcase-and-readiness.sql`、`demo-showcase.ts`（支持按需一键加载 4 差旅、3 预算池、待补件与已归档报销、待审变更与双轮 Eval 基线，保持默认测试库洁净）、`/api/policies/matrix` 与实时确定性跨年模拟 `/api/policies/simulate`、`/api/ai/models` 脱敏三通道就绪矩阵、`/api/finance/overview`、全局 `⌘K` 命令面板及 6 套原生响应式 SVG/Grid 数据可视化原语；同步强化 `/home`、`/trips`、`/policies`、`/finance` Master-Detail 抽屉与 `/ai?tab=eval` 回归对比/热力图/四象限散点/3-Trial 轨迹。全仓通过 `pnpm typecheck`、`pnpm build`、`pnpm test`（60/60，含 Nitro 与浏览器 Bundle 隔离检查）、`pnpm eval`（72/72）及 Playwright 桌面/移动全套 `26/26`（含新增 [showcase-ui.spec.mjs](apps/web/test/showcase-ui.spec.mjs) 与 [showcase-matrix.test.mjs](apps/web/test/showcase-matrix.test.mjs)）。
+- 2026-12-10 文案正式化与可观测性/沙盒/评测真实化重构验收：按双口径规范清理业务工作台英文眉标与 AI 修辞（100% 正式中文企业术语），`ai` 工程台保留必要行业缩写并精简对照标签；新增 `016-trace-details.sql` 与脱敏执行摘要投影（展示节点入参、规则依据、执行结论及分段毫秒耗时），为规则沙盒新增结构化调参表单与只读库内真实样本集 `enterprise-mix-v1`，为 Eval 补充用例输入摘要与断言明细，并提供 `.env.example` 与 `POST /api/ai/models/probe` 服务端连通性自检。
+
+### 发布前本机复核 · 2026-12-10
+
+- 远程 `main` 核对至 `1e7b041`。在包含现有界面和 Showcase 工作的本机工作区复跑 `pnpm eval`，Mock 全量 72/72，E4 原始分母 108；`pnpm eval --experiment E1 --split holdout --mode live` 返回未配置，2/2 样本保留为失败与降级。实际启动和报告详情通过生产 Nitro 控制台读取。Node 24.19.0、pnpm 12.8.1 下，`pnpm build`、`pnpm typecheck`、`pnpm test`（61/61）和 `pnpm test:e2e --workers=4`（26/26）通过。
+- 版本回归对比使用相同实验、划分、模式、数据集版本和留出指纹的报告。缺凭据的 Live 样本可以查看失败明细，不能作为回归基线。[控制台浏览器测试](apps/web/test/ai-console.spec.mjs)
+- 发布仍需指定目标主机、持久卷与生产反向代理，补齐真实文本、视觉和检索凭据及获授权票面，并提供企微与飞书测试租户。当前 Windows 会话的 Docker 引擎未监听，WSL 列表请求返回 `E_ACCESSDENIED`。发布保留和清理参数在目标环境确认。
 
 ## 开发边界与后置项
 

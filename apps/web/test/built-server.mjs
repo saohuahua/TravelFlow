@@ -45,7 +45,7 @@ export default async function globalSetup(config) {
   const cleanup = () => rm(directory, { recursive: true, force: true });
   try {
     const stop = await launchBuiltServer(config.projects[0].use.baseURL, {
-      NUXT_PROBE_ENABLED: 'true', NUXT_DEMO_ENABLED: 'true', NUXT_DEMO_DATABASE: join(directory, 'demo.sqlite'),
+      NUXT_PROBE_ENABLED: 'true', NUXT_DEMO_ENABLED: 'true', NUXT_TRIP_MODE: 'mock', NUXT_DEMO_DATABASE: join(directory, 'demo.sqlite'),
     });
     return async () => { try { await stop(); } finally { await cleanup(); } };
   } catch (cause) { await cleanup(); throw cause; }

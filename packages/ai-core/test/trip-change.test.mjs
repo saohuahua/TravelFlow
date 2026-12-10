@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { calculateTripChange, invalidateTripResults, recalculateTripChange, resolveTripChange } from '../src/trip/calculate.ts';
-import { runTripHarness } from '../src/trip/harness.ts';
+import { runTripHarness, validateTripModelConfig } from '../src/trip/harness.ts';
 import { compactTripContext } from '../src/trip/context.ts';
 
 const baseline = {
@@ -167,4 +167,109 @@ test('Live text adapter disables DeepSeek thinking, executes tool call, and reco
   });
   assert.deepEqual(rateLimited.outcome, { kind: 'unavailable', errorCode: 'MODEL_RATE_LIMIT' });
   assert.equal(attempts, 2);
+});
+
+test('Live text adapter distinguishes 401 auth failure, premature stream abort, strict-mode nulls, and 429 recovery', async () => {
+  assert.equal(validateTripModelConfig({ mode: 'live', apiKey: '' }).ok, false);
+  assert.equal(validateTripModelConfig({ mode: 'live', apiKey: 'k', baseUrl: 'not-a-url' }).ok, false);
+  assert.equal(validateTripModelConfig({ mode: 'live', apiKey: 'k', baseUrl: 'https://api.deepseek.com' }).ok, true);
+
+  // 1. 401 auth failure must not retry and must classify as MODEL_AUTH_FAILED
+  let authAttempts = 0;
+  const unauthorized = await runTripHarness('会议延期两天', {
+    readTrip: () => baseline,
+    hotelPolicy: () => policy,
+  }, AbortSignal.timeout(3_000), () => {}, {
+    modelConfig: {
+      mode: 'live',
+      apiKey: 'secret-key-xyz',
+      fetch: async () => {
+        authAttempts++;
+        return new Response(JSON.stringify({ error: { message: 'Invalid API key' } }), {
+          status: 401, headers: { 'content-type': 'application/json' },
+        });
+      },
+    },
+  });
+  assert.equal(authAttempts, 1);
+  assert.deepEqual(unauthorized.outcome, { kind: 'unavailable', errorCode: 'MODEL_AUTH_FAILED' });
+  assert.deepEqual(unauthorized.diagnostics?.statusCodes, [401]);
+  assert.doesNotMatch(JSON.stringify(unauthorized), /secret-key-xyz/);
+
+  // 2. Premature SSE stream drop (no finish_reason) must classify as MODEL_STREAM_ABORTED
+  const streamAborted = await runTripHarness('会议延期两天', {
+    readTrip: () => baseline,
+    hotelPolicy: () => policy,
+  }, AbortSignal.timeout(3_000), () => {}, {
+    modelConfig: {
+      mode: 'live',
+      apiKey: 'secret-key-xyz',
+      fetch: async () => sseResponse([
+        { id: 'c1', model: 'deepseek-flash', choices: [{ index: 0, delta: { role: 'assistant', content: '正在核对' }, finish_reason: null }] },
+      ]),
+    },
+  });
+  assert.deepEqual(streamAborted.outcome, { kind: 'unavailable', errorCode: 'MODEL_STREAM_ABORTED' });
+
+  // 3. 429 followed by 200 recovers on single retry, and handles strict-mode null optional fields
+  let recoveryAttempts = 0;
+  const recovered = await runTripHarness('会议延期两天，帮我试算', {
+    readTrip: () => baseline,
+    hotelPolicy: () => policy,
+  }, AbortSignal.timeout(3_000), () => {}, {
+    modelConfig: {
+      mode: 'live',
+      apiKey: 'secret-key-xyz',
+      fetch: async () => {
+        recoveryAttempts++;
+        if (recoveryAttempts === 1) {
+          return new Response(JSON.stringify({ error: { message: 'Rate limited' } }), {
+            status: 429, headers: { 'content-type': 'application/json', 'retry-after-ms': '1' },
+          });
+        }
+        if (recoveryAttempts === 2) {
+          return sseResponse([
+            { id: 'r1', model: 'deepseek-flash', choices: [{ index: 0, delta: { role: 'assistant', tool_calls: [{ index: 0, id: 'tc_strict', type: 'function', function: { name: 'propose_trip_change', arguments: '{"extendDays":2,"meetingDate":null,"keepOriginalTicket":false}' } }] }, finish_reason: null }] },
+            { id: 'r1', model: 'deepseek-flash', choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }], usage: { prompt_tokens: 90, completion_tokens: 20, total_tokens: 110 } },
+            '[DONE]',
+          ]);
+        }
+        return sseResponse([
+          { id: 'r2', model: 'deepseek-flash', choices: [{ index: 0, delta: { role: 'assistant', content: '试算完成。' }, finish_reason: null }] },
+          { id: 'r2', model: 'deepseek-flash', choices: [{ index: 0, delta: {}, finish_reason: 'stop' }], usage: { prompt_tokens: 100, completion_tokens: 10, total_tokens: 110 } },
+          '[DONE]',
+        ]);
+      },
+    },
+  });
+  assert.equal(recoveryAttempts, 3);
+  assert.equal(recovered.outcome.kind, 'trial');
+  assert.equal(recovered.diagnostics?.tokenSource, 'provider');
+  assert.deepEqual(recovered.diagnostics?.statusCodes, [429, 200, 200]);
+
+  // 4. Tool completes on turn 1, turn 2 drops stream -> must not publish incomplete trial
+  let partialTurn = 0;
+  const incompleteAfterTool = await runTripHarness('会议延期两天', {
+    readTrip: () => baseline,
+    hotelPolicy: () => policy,
+  }, AbortSignal.timeout(3_000), () => {}, {
+    modelConfig: {
+      mode: 'live',
+      apiKey: 'secret-key-xyz',
+      fetch: async () => {
+        partialTurn++;
+        if (partialTurn === 1) {
+          return sseResponse([
+            { id: 'p1', model: 'deepseek-flash', choices: [{ index: 0, delta: { role: 'assistant', tool_calls: [{ index: 0, id: 'tc_p1', type: 'function', function: { name: 'propose_trip_change', arguments: '{"extendDays":2,"keepOriginalTicket":false}' } }] }, finish_reason: null }] },
+            { id: 'p1', model: 'deepseek-flash', choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }], usage: { prompt_tokens: 50, completion_tokens: 10, total_tokens: 60 } },
+            '[DONE]',
+          ]);
+        }
+        return sseResponse([
+          { id: 'p2', model: 'deepseek-flash', choices: [{ index: 0, delta: { role: 'assistant', content: '半截内容' }, finish_reason: null }] },
+        ]);
+      },
+    },
+  });
+  assert.deepEqual(incompleteAfterTool.outcome, { kind: 'unavailable', errorCode: 'MODEL_STREAM_ABORTED' });
 });

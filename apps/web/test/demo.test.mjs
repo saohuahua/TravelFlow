@@ -45,7 +45,9 @@ function run(cookie, { id, branchId, headId }, key, input = '会议延期两天'
     body: { sessionId: id, branchId, expectedHeadId: headId, input } });
 }
 
-const start = () => launchBuiltServer(origin, { NUXT_DEMO_ENABLED: 'true', NUXT_DEMO_TEST_ACCOUNTS: 'true', NUXT_DEMO_DATABASE: database });
+const start = () => launchBuiltServer(origin, {
+  NUXT_DEMO_ENABLED: 'true', NUXT_DEMO_TEST_ACCOUNTS: 'true', NUXT_TRIP_MODE: 'mock', NUXT_DEMO_DATABASE: database,
+});
 
 before(async () => {
   directory = await mkdtemp(join(tmpdir(), 'travelflow-demo-test-'));

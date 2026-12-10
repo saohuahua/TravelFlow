@@ -1,8 +1,8 @@
 import { RunStartSchema } from '@travelflow/shared/protocol';
 import { planQuestion } from '@travelflow/ai-core/policy/retrieval';
-import { idempotencyKey, input } from '../../lib/demo-http';
-import { insertRun, writeOnce } from '../../lib/demo-repository';
-import { employeeApi, publishRunChange, queueTripRun, queuePolicyRun, tripRuntimeConfig } from '../../lib/demo-runtime';
+import { fail, idempotencyKey, input } from '../../lib/demo-http';
+import { insertRun, readSessionBranch, writeOnce } from '../../lib/demo-repository';
+import { assertTripRuntimeReady, employeeApi, publishRunChange, queueTripRun, queuePolicyRun, tripRuntimeConfig } from '../../lib/demo-runtime';
 import { policyScope, policySnapshot } from '../../lib/policy-store';
 import { replaceWaitingTripAction } from '../../lib/trip-actions';
 
@@ -13,12 +13,16 @@ export default employeeApi(async (event, db, scope) => {
   const plan = policy ? planQuestion(body.input) : null;
   const live = config.policyMode === 'live' && Boolean(plan?.topics.length && !plan.invalidDate);
   const tripConfig = tripRuntimeConfig(config);
-  const tripLive = !policy && tripConfig.mode === 'live' && Boolean(tripConfig.apiKey?.trim());
+  if (!policy) {
+    const session = readSessionBranch(db, scope, body.sessionId, body.branchId);
+    if (session.branchId !== body.branchId || session.kind !== 'travel') fail(404, 'BRANCH_NOT_FOUND', '未找到该会话分支');
+    assertTripRuntimeReady(tripConfig);
+  }
   let replacedRunId: string | undefined;
   const result = writeOnce(db, scope, 'runs.start', idempotencyKey(event), body, () => {
     if (!policy) replacedRunId = replaceWaitingTripAction(db, scope, body.sessionId, body.branchId, body.expectedHeadId);
     return insertRun(db, scope, body, {
-      mode: policy ? (live && config.policyApiKey && config.policyWorkspace ? 'live' : 'mock') : (tripLive ? 'live' : 'mock'),
+      mode: policy ? (live && config.policyApiKey && config.policyWorkspace ? 'live' : 'mock') : tripConfig.mode,
       policySnapshotId: policySnapshot(db, policyScope(scope))?.id,
     });
   });

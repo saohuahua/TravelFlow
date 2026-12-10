@@ -10,7 +10,7 @@ const freshEmployee = test.extend({
     const directory = await mkdtemp(join(tmpdir(), 'travelflow-home-browser-'));
     let stop;
     try {
-      stop = await launchBuiltServer(origin, { NUXT_DEMO_ENABLED: 'true', NUXT_DEMO_DATABASE: join(directory, 'demo.sqlite') });
+      stop = await launchBuiltServer(origin, { NUXT_DEMO_ENABLED: 'true', NUXT_TRIP_MODE: 'mock', NUXT_DEMO_DATABASE: join(directory, 'demo.sqlite') });
       await use(origin);
     } finally {
       await stop?.();

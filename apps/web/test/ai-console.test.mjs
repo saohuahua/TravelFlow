@@ -35,7 +35,7 @@ before(async () => {
   directory = await mkdtemp(join(tmpdir(), 'travelflow-ai-test-'));
   database = join(directory, 'demo.sqlite');
   stop = await launchBuiltServer(origin, {
-    NUXT_DEMO_ENABLED: 'true', NUXT_DEMO_TEST_ACCOUNTS: 'true', NUXT_DEMO_DATABASE: database,
+    NUXT_DEMO_ENABLED: 'true', NUXT_DEMO_TEST_ACCOUNTS: 'true', NUXT_TRIP_MODE: 'mock', NUXT_DEMO_DATABASE: database,
   });
 });
 
@@ -87,7 +87,7 @@ test('Trace, Eval, and sandbox check separate read and run grants on direct requ
 test('Eval runs 72 golden cases via controlled subprocess and recovers interrupted runs on restart', async () => {
   const admin = await login('test-ai-admin');
   // Wait for any run started in grant test to finish cleanly before launching full suite.
-  for (let i = 0; i < 40; i++) {
+  for (let i = 0; i < 120; i++) {
     const list = await (await request('/api/ai/eval', { cookie: admin })).json();
     if (!list.activeRunId) break;
     await new Promise((r) => setTimeout(r, 250));
@@ -137,7 +137,7 @@ test('Eval runs 72 golden cases via controlled subprocess and recovers interrupt
 
   await stop();
   stop = await launchBuiltServer(origin, {
-    NUXT_DEMO_ENABLED: 'true', NUXT_DEMO_TEST_ACCOUNTS: 'true', NUXT_DEMO_DATABASE: database,
+    NUXT_DEMO_ENABLED: 'true', NUXT_DEMO_TEST_ACCOUNTS: 'true', NUXT_TRIP_MODE: 'mock', NUXT_DEMO_DATABASE: database,
   });
   const restartedAdmin = await login('test-ai-admin');
   const interrupted = await (await request('/api/ai/eval/runs/interrupted-test', { cookie: restartedAdmin })).json();

@@ -18,6 +18,6 @@ export default defineNuxtConfig({
     demoDatabase: '.data/demo.sqlite', demoOrigin: '',
     demoAttachments: '', receiptMode: 'mock', receiptDeepseekKey: '', receiptStudioKey: '', receiptStudioWorkspace: '',
     policyMode: 'mock', policyApiKey: '', policyWorkspace: '',
-    tripMode: 'mock', tripApiKey: '', tripModel: 'deepseek-flash', tripBaseUrl: '', tripProvider: 'deepseek',
+    tripMode: 'live', tripApiKey: '', tripModel: 'deepseek-flash', tripBaseUrl: 'https://api.deepseek.com', tripProvider: 'deepseek',
   },
 });

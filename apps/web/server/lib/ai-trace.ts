@@ -1,24 +1,29 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { AppEventSchema, type RunSnapshot } from '@travelflow/shared/protocol';
-import type { TraceContext, TraceContextUsage, TraceDetail, TraceFilter, TraceRun, TraceSpan } from '@travelflow/shared/ai';
+import type { TraceContext, TraceContextUsage, TraceDetail, TraceFilter, TraceRun, TraceSpan, TraceSpanSummary } from '@travelflow/shared/ai';
 import type { Scope } from './demo-identity';
 import { fail } from './demo-http';
 
-type RunRow = { id: string; session_id: string; kind: 'travel' | 'policy'; branch_id: string; revision: number; status: RunSnapshot['status'];
+type RunRow = { id: string; session_id: string; trip_id: string | null; kind: 'travel' | 'policy'; branch_id: string; revision: number; status: RunSnapshot['status'];
   mode: RunSnapshot['mode']; created_at: string; updated_at: string; coverage: TraceSpan['coverage'] };
 type Attempt = { id: string; attempt: number; status: 'processing' | 'ready' | 'needs_review' | 'failed'; started_at: string;
-  finished_at: string | null; mode: 'local' | 'mock' | 'live' | null; provider: string | null; fallback: string | null; error: string | null };
+  finished_at: string | null; mode: 'local' | 'mock' | 'live' | null; provider: string | null; fallback: string | null; error: string | null;
+  fact_kind: string | null; fact_date: string | null; fact_amount_fen: number | null };
 
-const runSql = `SELECT r.id, coalesce(s.root_session_id, s.id) AS session_id, s.kind, r.branch_id, r.revision, r.status, r.created_at, r.updated_at, json_extract(r.snapshot_json, '$.mode') AS mode,
+const runSql = `SELECT r.id, coalesce(s.root_session_id, s.id) AS session_id, s.trip_id, s.kind, r.branch_id, r.revision, r.status, r.created_at, r.updated_at, json_extract(r.snapshot_json, '$.mode') AS mode,
   (SELECT json_extract(block.value, '$.data.level') FROM json_each(r.snapshot_json, '$.blocks') AS block
     WHERE json_extract(block.value, '$.kind') = 'policy_evidence' LIMIT 1) AS coverage
   FROM demo_runs r JOIN demo_sessions s ON s.id = r.session_id AND s.branch_id = r.branch_id WHERE s.tenant_id = ?`;
 const receiptSql = `SELECT a.id, x.attempt, x.status, x.started_at, x.finished_at, json_extract(x.result_json, '$.source.mode') AS mode,
   json_extract(x.result_json, '$.source.provider') AS provider, json_extract(x.result_json, '$.source.fallbackFrom') AS fallback,
-  json_extract(x.result_json, '$.errorCode') AS error
+  json_extract(x.result_json, '$.errorCode') AS error,
+  json_extract(x.result_json, '$.fact.kind') AS fact_kind,
+  json_extract(x.result_json, '$.fact.serviceDate') AS fact_date,
+  json_extract(x.result_json, '$.fact.amountFen') AS fact_amount_fen
   FROM demo_attachments a JOIN demo_attachment_attempts x ON a.id = x.attachment_id WHERE a.tenant_id = ?`;
 const knownErrors = new Set(['TRIP_RUN_FAILED', 'TRIP_BASE_CHANGED', 'POLICY_RUN_FAILED', 'SERVER_RESTART', 'RUN_DEADLINE_EXCEEDED',
-  'MODEL_UNCONFIGURED', 'MODEL_TIMEOUT', 'MODEL_UNAVAILABLE', 'MODEL_RATE_LIMIT', 'MODEL_OUTPUT_INVALID',
+  'MODEL_UNCONFIGURED', 'MODEL_AUTH_FAILED', 'MODEL_TIMEOUT', 'MODEL_UNAVAILABLE', 'MODEL_RATE_LIMIT', 'MODEL_STREAM_ABORTED', 'MODEL_OUTPUT_INVALID',
+  'TOOL_UNKNOWN', 'TOOL_FORBIDDEN', 'TOOL_VALIDATION_FAILED', 'TOOL_TIMEOUT', 'TOOL_OUTPUT_INVALID', 'TOOL_STALE_REVISION', 'TOOL_EXECUTION_FAILED',
   'ATTACHMENT_UNAVAILABLE', 'RECEIPT_INTERRUPTED', 'PDF_IMAGE_PAGE', 'PDF_PAGE_LIMIT', 'PDF_TEXT_LIMIT', 'PDF_UNREADABLE',
   'VISION_MANUAL_REVIEW', 'VISION_NOT_CONFIGURED', 'VISION_OUTPUT_INVALID', 'VISION_RATE_LIMIT', 'VISION_TIMEOUT', 'VISION_UNAVAILABLE']);
 const providers = new Set(['text', 'pdf', 'manual', 'storage', 'model-studio', 'deepseek']);

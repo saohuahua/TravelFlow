@@ -3,7 +3,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import type { DatabaseSync } from 'node:sqlite';
 import type { Identity } from '@travelflow/shared/protocol';
 import { planQuestion } from '@travelflow/ai-core/policy/retrieval';
-import { runTripHarness, type TripModelConfig, type TripTrial } from '@travelflow/ai-core/trip/harness';
+import { runTripHarness, validateTripModelConfig, type TripModelConfig, type TripTrial } from '@travelflow/ai-core/trip/harness';
 import { compactTripContext, estimateContextTokens } from '@travelflow/ai-core/trip/context';
 import { policyHash } from '@travelflow/ai-core/policy/rules';
 import { getRouterParam, type H3Event } from 'h3';
@@ -89,6 +89,11 @@ export function tripRuntimeConfig(config: ReturnType<typeof useRuntimeConfig>): 
   };
 }
 
+export function assertTripRuntimeReady(config: TripModelConfig) {
+  const validation = validateTripModelConfig(config);
+  if (!validation.ok) fail(503, validation.errorCode, validation.message, false);
+}
+
 function scheduleRun(db: DatabaseSync, identity: Identity, runId: string, failureCode: string,
   work: (signal: AbortSignal, shutdown: AbortSignal) => Promise<void>, expectedRevision?: number) {
   const controller = new AbortController();
@@ -96,7 +101,16 @@ function scheduleRun(db: DatabaseSync, identity: Identity, runId: string, failur
   activeRuns.set(taskId, controller);
   const deadline = AbortSignal.timeout(60_000);
   const signal = AbortSignal.any([controller.signal, deadline]);
-  const mappedErrors = new Set(['TRIP_BASE_CHANGED', 'MODEL_UNCONFIGURED', 'MODEL_TIMEOUT', 'MODEL_RATE_LIMIT', 'MODEL_UNAVAILABLE', 'MODEL_OUTPUT_INVALID']);
+  const mappedErrors = new Set([
+    'TRIP_BASE_CHANGED',
+    'MODEL_UNCONFIGURED',
+    'MODEL_AUTH_FAILED',
+    'MODEL_TIMEOUT',
+    'MODEL_RATE_LIMIT',
+    'MODEL_STREAM_ABORTED',
+    'MODEL_UNAVAILABLE',
+    'MODEL_OUTPUT_INVALID',
+  ]);
   setImmediate(() => void work(signal, controller.signal).catch((cause) => {
     if (controller.signal.aborted) return;
     try {
@@ -114,13 +128,15 @@ function scheduleRun(db: DatabaseSync, identity: Identity, runId: string, failur
 export function queueTripRun(db: DatabaseSync, identity: Identity, runId: string, revision = 1, modelConfig?: TripModelConfig) {
   const previousReady = readyTrials.get(runId);
   const previousTrial = previousReady?.revision === revision - 1 ? previousReady.trial : undefined;
-  const isLive = modelConfig?.mode === 'live' && Boolean(modelConfig.apiKey?.trim());
-  const resolvedModelConfig: TripModelConfig | undefined = modelConfig?.mode === 'live'
-    ? (isLive ? modelConfig : { mode: 'mock' })
-    : modelConfig;
+  const resolvedModelConfig: TripModelConfig = modelConfig ?? { mode: 'live' };
+  const isLive = resolvedModelConfig.mode === 'live';
   if (revision > 1) notifications.emit(runId);
   scheduleRun(db, identity, runId, 'TRIP_RUN_FAILED', async (signal) => {
     signal.throwIfAborted();
+    if (isLive) {
+      const validation = validateTripModelConfig(resolvedModelConfig);
+      if (!validation.ok) throw new Error(validation.errorCode);
+    }
     const { snapshot } = readRun(db, identity, runId);
     if (snapshot.revision !== revision || snapshot.status !== 'running') return;
     const constraints = loadSteering(db, snapshot);
