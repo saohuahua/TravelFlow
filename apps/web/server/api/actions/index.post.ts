@@ -1,11 +1,11 @@
 import { UnifiedActionCreateSchema } from '@travelflow/shared/receipt';
 import { fail, idempotencyKey, input } from '../../lib/demo-http';
 import { writeOnce } from '../../lib/demo-repository';
-import { signedInApi, publishRunChange } from '../../lib/demo-runtime';
+import { businessApi, publishRunChange } from '../../lib/demo-runtime';
 import { proposeTripChange } from '../../lib/trip-actions';
 import { proposeReimbursementAction } from '../../lib/reimbursements';
 
-export default signedInApi(async (event, db, scope) => {
+export default businessApi(async (event, db, scope) => {
   const body = await input(event, UnifiedActionCreateSchema);
   const result = writeOnce(db, scope, 'actions.create', idempotencyKey(event), body, () => {
     if (body.kind !== 'trip.change') return proposeReimbursementAction(db, scope, body);

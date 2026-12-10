@@ -1,11 +1,11 @@
 import { TripActionResolveSchema } from '@travelflow/shared/trip';
 import { fail, idempotencyKey, input } from '../../../lib/demo-http';
 import { writeOnce } from '../../../lib/demo-repository';
-import { publishRunChange, resourceId, signedInApi } from '../../../lib/demo-runtime';
+import { publishRunChange, resourceId, businessApi } from '../../../lib/demo-runtime';
 import { resolveTripAction } from '../../../lib/trip-actions';
 import { resolveReimbursementAction } from '../../../lib/reimbursements';
 
-export default signedInApi(async (event, db, actor) => {
+export default businessApi(async (event, db, actor) => {
   const id = resourceId(event);
   const body = await input(event, TripActionResolveSchema);
   const { created, value } = writeOnce(db, actor, 'actions.resolve', idempotencyKey(event), { id, ...body },

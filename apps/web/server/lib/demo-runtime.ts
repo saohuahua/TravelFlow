@@ -8,7 +8,7 @@ import { compactTripContext } from '@travelflow/ai-core/trip/context';
 import { policyHash } from '@travelflow/ai-core/policy/rules';
 import { getRouterParam, type H3Event } from 'h3';
 import { openDemoDatabase } from './demo-db';
-import { currentIdentity } from './demo-identity';
+import { currentIdentity, type BusinessIdentity } from './demo-identity';
 import { advanceRun, branchConfirmations, branchHistory, listTrips, readRun, readSessionBranch, recentPolicyRuns, restoreRuns, tripDetail, type EventBody } from './demo-repository';
 import { api, fail } from './demo-http';
 import { answerPolicy } from './policy-answer';
@@ -44,6 +44,13 @@ export function signedInApi<T>(handler: (event: H3Event, db: DatabaseSync, scope
     if (!useRuntimeConfig(event).demoEnabled) fail(401, 'SIGN_IN_REQUIRED', '请先登录');
     const db = await getDemoDatabase(event);
     return handler(event, db, currentIdentity(event, db));
+  });
+}
+
+export function businessApi<T>(handler: (event: H3Event, db: DatabaseSync, scope: BusinessIdentity) => T) {
+  return signedInApi((event, db, identity) => {
+    if (identity.role === 'engineer') fail(403, 'BUSINESS_ROLE_REQUIRED', '当前身份无法操作业务单据');
+    return handler(event, db, identity);
   });
 }
 

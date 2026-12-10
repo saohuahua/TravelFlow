@@ -9,7 +9,9 @@ const sessionSeconds = 8 * 60 * 60;
 const tokenHash = (token: string) => createHash('sha256').update(token).digest('hex');
 export type Scope = Pick<Identity, 'tenantId' | 'actorId'>;
 export type FinanceIdentity = Omit<Identity, 'role'> & { role: 'finance' };
-export type SignedInIdentity = Identity | FinanceIdentity;
+export type BusinessIdentity = Identity | FinanceIdentity;
+export type EngineerIdentity = Omit<Identity, 'role'> & { role: 'engineer' };
+export type SignedInIdentity = BusinessIdentity | EngineerIdentity;
 
 function secureCookie(event: H3Event) {
   const configured = useRuntimeConfig(event).demoOrigin;
@@ -38,7 +40,9 @@ export function currentIdentity(event: H3Event, db: DatabaseSync): SignedInIdent
   const token = getCookie(event, loginCookie);
   if (!token || !/^[a-f0-9]{64}$/.test(token)) fail(401, 'SIGN_IN_REQUIRED', '请先登录');
   const row = db.prepare(`SELECT p.tenant_id AS tenantId, p.actor_id AS actorId, p.organization, p.name, p.department,
-    p.level, p.role, p.compact FROM demo_logins l JOIN demo_people p USING (tenant_id, actor_id)
+    p.level, CASE WHEN ai.actor_id IS NULL THEN p.role ELSE 'engineer' END AS role, p.compact
+    FROM demo_logins l JOIN demo_people p USING (tenant_id, actor_id)
+    LEFT JOIN demo_ai_engineers ai ON ai.tenant_id = p.tenant_id AND ai.actor_id = p.actor_id
     WHERE l.token_hash = ? AND l.expires_at > ?`).get(tokenHash(token), Date.now());
   if (!row) fail(401, 'SIGN_IN_REQUIRED', '登录已过期');
   const identity = row as unknown as Omit<SignedInIdentity, 'compact' | 'dataSource'> & { compact: number };

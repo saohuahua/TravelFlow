@@ -4,7 +4,7 @@ import { policyHash } from '@travelflow/ai-core/policy/rules';
 import type { ApprovalProjection, Identity, RunSnapshot } from '@travelflow/shared/protocol';
 import type { FinanceTripCase, TripActionCreate, TripActionReceipt, TripActionResolve, TripCalculationView } from '@travelflow/shared/trip';
 import { fail } from './demo-http';
-import type { FinanceIdentity, Scope, SignedInIdentity } from './demo-identity';
+import type { FinanceIdentity, Scope, BusinessIdentity } from './demo-identity';
 import { appendRunEvents, readRun, readSession, type EventBody } from './demo-repository';
 import { currentTripCalculation, readTripCalculation } from './trip-store';
 
@@ -156,7 +156,7 @@ function updateRequest(db: DatabaseSync, owner: Scope, id: string, status: 'appr
   if (result.changes !== 1) throw new Error('Concurrent trip change request update');
 }
 
-export function resolveTripAction(db: DatabaseSync, actor: SignedInIdentity, id: string, input: TripActionResolve) {
+export function resolveTripAction(db: DatabaseSync, actor: BusinessIdentity, id: string, input: TripActionResolve) {
   const action = db.prepare('SELECT * FROM demo_trip_actions WHERE id = ? AND tenant_id = ?').get(id, actor.tenantId) as Action | undefined;
   if (!action) fail(404, 'ACTION_NOT_FOUND', '未找到该待审动作');
   const payload = JSON.parse(action.payload_json) as Payload;

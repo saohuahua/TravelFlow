@@ -1,3 +1,4 @@
+import { aiCapabilities } from '@travelflow/shared/ai';
 import { mkdir } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -10,10 +11,14 @@ const demoAccounts = [
   ['lanxu', 'policy-test', 'test-policy-other-dept', '澜序科技', '其他部门测试员工', '客户服务部', 'P5', 'employee'],
   ['other-tenant', 'employee-chen', 'test-other-tenant', '隔离测试企业', '跨租户测试员工', '测试部', 'P5', 'employee'],
   ['lanxu', 'finance-test', 'test-finance', '澜序科技', '财务测试账号', '财务部', 'P5', 'finance'],
+  ['lanxu', 'ai-admin', 'test-ai-admin', '澜序科技', 'AI 工程管理员', '工程部', 'P5', 'employee'],
+  ['lanxu', 'ai-trace', 'test-ai-trace', '澜序科技', 'Trace 只读账号', '工程部', 'P5', 'employee'],
 ] as const;
 
 export const publicDemoAccount = { id: 'chen-yu', name: '陈宇', organization: '澜序科技' };
 export const demoFinanceAccount = { id: 'test-finance', name: '财务测试账号', organization: '澜序科技' };
+
+export const demoAiAccounts = demoAccounts.slice(5).map(([, , id, organization, name]) => ({ id, name, organization }));
 
 export async function openDemoDatabase(path: string, testAccounts: boolean) {
   const storage = useStorage<string>('assets:demo-migrations');
@@ -34,6 +39,15 @@ export async function openDemoDatabase(path: string, testAccounts: boolean) {
       const add = db.prepare(`INSERT INTO demo_people (tenant_id, actor_id, account_id, organization, name, department, level, role)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (tenant_id, actor_id) DO NOTHING`);
       for (const args of testAccounts ? demoAccounts : demoAccounts.slice(0, 1)) add.run(...args);
+      if (testAccounts) {
+        const engineer = db.prepare('INSERT INTO demo_ai_engineers VALUES (?, ?) ON CONFLICT DO NOTHING');
+        const grant = db.prepare('INSERT INTO demo_ai_grants VALUES (?, ?, ?) ON CONFLICT DO NOTHING');
+        for (const [actorId, capabilities] of [['ai-admin', aiCapabilities], ['ai-trace', ['trace.read']]] as const) {
+          if (engineer.run('lanxu', actorId).changes) {
+            for (const capability of capabilities) grant.run('lanxu', actorId, capability);
+          }
+        }
+      }
       db.prepare(`INSERT INTO demo_trips (tenant_id, actor_id, id, title, from_city, to_city, start_date, end_date, estimated_fen, budget_fen)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT (tenant_id, id) DO NOTHING`).run('lanxu', 'employee-chen', 'TRIP-001', '华南客户交付',

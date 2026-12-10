@@ -6,7 +6,7 @@ import type { DraftReimbursement, FinancePolicyAnchor, ReceiptPrecheck, Reimburs
   ReimbursementSnapshot, ReimbursementStatus, ReimbursementSummary } from '@travelflow/shared/receipt';
 import type { TripActionResolve } from '@travelflow/shared/trip';
 import { ApiFailure, fail } from './demo-http';
-import type { FinanceIdentity, Scope, SignedInIdentity } from './demo-identity';
+import type { FinanceIdentity, Scope, BusinessIdentity } from './demo-identity';
 import { tripDetail } from './demo-repository';
 import { readReceiptPrecheck } from './receipt-ledger';
 import { findPriorClaims, reimbursementProject } from './reimbursement-scope';
@@ -39,7 +39,7 @@ function ownerOf(record: Case): Scope {
   return { tenantId: record.tenant_id, actorId: record.actor_id };
 }
 
-function visibleCase(db: DatabaseSync, actor: SignedInIdentity, caseId: string) {
+function visibleCase(db: DatabaseSync, actor: BusinessIdentity, caseId: string) {
   const row = actor.role === 'employee'
     ? db.prepare(`${caseSelect} WHERE c.id = ? AND c.tenant_id = ? AND c.actor_id = ?`).get(caseId, actor.tenantId, actor.actorId)
     : db.prepare(`${caseSelect} JOIN demo_finance_project_access f ON f.tenant_id = c.tenant_id AND f.project_id = c.project_id
@@ -80,7 +80,7 @@ function projection(action: Action, payload: Payload): ApprovalProjection {
     requiredCapability: payload.kind, summary: `${label} · ${new Intl.NumberFormat('zh-CN', { style: 'currency', currency: 'CNY' }).format(payload.amountFen / 100)}` };
 }
 
-function detail(db: DatabaseSync, actor: SignedInIdentity, record: Case): ReimbursementDetail {
+function detail(db: DatabaseSync, actor: BusinessIdentity, record: Case): ReimbursementDetail {
   const current = snapshot(db, record);
   const pending = pendingFor(db, record.id);
   const older = db.prepare(`SELECT MAX(number) AS number FROM demo_reimbursement_snapshots
@@ -168,7 +168,7 @@ export function createReimbursementDraft(db: DatabaseSync, owner: Identity, trip
   return detail(db, owner, visibleCase(db, owner, id));
 }
 
-function checkTransition(row: Case, actor: SignedInIdentity, kind: ReimbursementAction['kind']) {
+function checkTransition(row: Case, actor: BusinessIdentity, kind: ReimbursementAction['kind']) {
   const rule = transitions[kind];
   if (actor.role !== rule.role) fail(403, 'CLAIM_CAPABILITY', '当前账号没有该操作权限');
   if (!(rule.from as readonly ReimbursementStatus[]).includes(row.status)) fail(409, 'CLAIM_STATE_CHANGED', '该报销单当前不支持此操作');
@@ -209,7 +209,7 @@ function closeAction(db: DatabaseSync, row: Action, result: ReimbursementReceipt
   db.prepare('INSERT INTO demo_reimbursement_audit VALUES (?, ?, ?, ?, ?, ?)').run(row.id, row.case_id, row.tenant_id, row.actor_id, result.status, now());
 }
 
-export function proposeReimbursementAction(db: DatabaseSync, actor: SignedInIdentity, input: ReimbursementAction) {
+export function proposeReimbursementAction(db: DatabaseSync, actor: BusinessIdentity, input: ReimbursementAction) {
   const row = visibleCase(db, actor, input.caseId);
   checkTransition(row, actor, input.kind);
   if (row.version !== input.expectedVersion) fail(409, 'CLAIM_STATE_CHANGED', '报销单版本已更新');
@@ -245,7 +245,7 @@ export function proposeReimbursementAction(db: DatabaseSync, actor: SignedInIden
   return projection({ ...action, payload_hash: payloadHash }, parsed);
 }
 
-export function resolveReimbursementAction(db: DatabaseSync, actor: SignedInIdentity, id: string, input: TripActionResolve) {
+export function resolveReimbursementAction(db: DatabaseSync, actor: BusinessIdentity, id: string, input: TripActionResolve) {
   const action = db.prepare('SELECT * FROM demo_reimbursement_actions WHERE id = ? AND tenant_id = ?').get(id, actor.tenantId) as Action | undefined;
   if (!action) return undefined;
   const row = visibleCase(db, actor, action.case_id);
