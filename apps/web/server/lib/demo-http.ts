@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { defineEventHandler, getRequestHeader, getRequestURL, setResponseHeader, setResponseStatus, type H3Event } from 'h3';
 
-class ApiFailure extends Error {
+export class ApiFailure extends Error {
   constructor(readonly status: number, readonly code: string, message: string, readonly retryable = false) {
     super(message);
   }

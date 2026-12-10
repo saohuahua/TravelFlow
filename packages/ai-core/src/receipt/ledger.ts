@@ -103,9 +103,10 @@ export function buildReceiptLedger(attachments: readonly ReceiptAttachment[], co
     const fingerprint = policyHash(unique.map(({ id, attempt, fact }) => ({ id, attempt, fact })));
     const blocked = missing.length > 0 || [...conflicts].some((reason) => reason !== 'duplicate_document');
     const status = blocked ? 'blocked' : confirmations[anchor.id] === fingerprint ? 'confirmed' : 'ready';
+    const claimKeys = [...new Set(unique.flatMap(({ fact }) => fact ? receiptClaimKeys(fact) : []))].map((key) => policyHash(key));
     return { id: anchor.id, category, date: fact.serviceDate ?? null, endDate: fact.endDate,
       amountFen: Number.isSafeInteger(amountFen) ? amountFen : 0, eligibleFen: status === 'confirmed' ? amountFen : 0, status,
-      missing, conflicts: [...conflicts], fingerprint,
+      missing, conflicts: [...conflicts], fingerprint, claimKeys,
       evidence: members.map(({ id, fact, manual }) => ({ attachmentId: id, kind: fact!.kind, manual })) };
   }).sort((a, b) => (a.date ?? '9999').localeCompare(b.date ?? '9999'));
   return { events, unlinked, totalFen: events.reduce((sum, event) => sum + event.eligibleFen, 0) };

@@ -145,4 +145,5 @@ defineExpose({ refresh });
       <p v-if="failure" role="alert" class="text-sm text-[var(--risk)]">{{ failure }}</p>
     </template>
   </UiCard>
+  <TripReimbursement v-if="data?.attachments.length" :trip-id="tripId" :precheck="data" />
 </template>

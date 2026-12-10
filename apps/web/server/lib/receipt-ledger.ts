@@ -9,6 +9,7 @@ import { tripDetail } from './demo-repository';
 import { policyScope, policySnapshot } from './policy-store';
 import { listReceiptAttachments } from './receipt-files';
 import { readHotelPolicy, readTripFixture } from './trip-store';
+import { assertEvidenceEditable, findPriorClaims, reimbursementProject } from './reimbursement-scope';
 
 type Decision = ReceiptCorrection | { eventId: string; fingerprint: string };
 const dayMs = 86_400_000;
@@ -44,6 +45,22 @@ function computePrecheck(db: DatabaseSync, identity: Identity, tripId: string) {
   const ledger = buildReceiptLedger(attachments, [...corrections.values()], confirmations);
   const warnings: ReceiptPrecheck['warnings'] = [];
   const policy: ReceiptPrecheck['policy'] = [];
+  const projectId = reimbursementProject(db, identity, tripId);
+  const counts = new Map<string, number>();
+  for (const event of ledger.events) for (const key of event.claimKeys) counts.set(key, (counts.get(key) ?? 0) + 1);
+  for (const event of ledger.events) {
+    if (projectId && findPriorClaims(db, identity, projectId, event.claimKeys).length) {
+      warnings.push({ code: 'historical_duplicate', eventId: event.id });
+      event.status = 'blocked';
+      event.eligibleFen = 0;
+    }
+    if (event.claimKeys.some((key) => (counts.get(key) ?? 0) > 1)) {
+      event.conflicts.push('shared_payment');
+      event.status = 'blocked';
+      event.eligibleFen = 0;
+    }
+  }
+  ledger.totalFen = ledger.events.reduce((sum, event) => sum + event.eligibleFen, 0);
   const additionalNeededFen = Math.max(0, ledger.totalFen - trip.estimatedFen);
   const budget = { tripBudgetFen: trip.budgetFen, projectAvailableFen: terms?.projectAvailableFen ?? null, additionalNeededFen };
   if (ledger.totalFen > trip.budgetFen) warnings.push({ code: 'trip_budget_exceeded', amountFen: ledger.totalFen - trip.budgetFen });
@@ -77,6 +94,7 @@ export function readReceiptPrecheck(db: DatabaseSync, identity: Identity, tripId
 
 export function changeReceiptEvidence(db: DatabaseSync, identity: Identity, tripId: string, input: EvidenceChange) {
   const { precheck, corrections, confirmations } = computePrecheck(db, identity, tripId);
+  assertEvidenceEditable(db, identity, tripId);
   if (precheck.version !== input.expectedVersion) fail(409, 'EVIDENCE_CHANGED', '凭证或预检已更新，请刷新后重试');
   const { change } = input;
   let next: Decision;

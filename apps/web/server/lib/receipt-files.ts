@@ -2,13 +2,14 @@ import { createHash, randomUUID } from 'node:crypto';
 import { lstat, mkdir, readFile, realpath, unlink, writeFile } from 'node:fs/promises';
 import { dirname, resolve, join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
-import { getRequestHeader, type H3Event } from 'h3';
+import { getRequestHeader, send, setResponseHeader, type H3Event } from 'h3';
 import { parseReceiptText, receiptVision } from '@travelflow/ai-core/receipt/extract';
 import type { ReceiptAttachment, ReceiptExtraction, ReceiptMime } from '@travelflow/shared/receipt';
 import { boundedBody, fail } from './demo-http';
 import type { Scope } from './demo-identity';
 import { tripDetail, writeOnce } from './demo-repository';
 import { transaction } from './sqlite';
+import { assertEvidenceEditable } from './reimbursement-scope';
 
 const maxFiles = 8;
 const maxFileBytes = 4 * 1024 * 1024;
@@ -104,6 +105,15 @@ export async function downloadReceipt(db: DatabaseSync, scope: Scope, tripId: st
   catch { fail(404, 'ATTACHMENT_UNAVAILABLE', '原文件暂不可用'); }
 }
 
+export async function sendReceipt(event: H3Event, db: DatabaseSync, owner: Scope, tripId: string, id: string) {
+  const { attachment, bytes } = await downloadReceipt(db, owner, tripId, id, receiptOptions(event));
+  const name = encodeURIComponent(attachment.name.toWellFormed()).replace(/[!'()*]/g, (char) => `%${char.charCodeAt(0).toString(16)}`);
+  setResponseHeader(event, 'Content-Disposition', `attachment; filename*=UTF-8''${name}`);
+  setResponseHeader(event, 'X-Content-Type-Options', 'nosniff');
+  setResponseHeader(event, 'Content-Security-Policy', 'sandbox');
+  return send(event, bytes, attachment.mime);
+}
+
 async function extract(options: Options, mime: ReceiptMime, bytes: Buffer): Promise<ReceiptExtraction> {
   if (mime === 'text/plain') return parseReceiptText([{ page: 1, text: decoder.decode(bytes) }], 'text');
   if (mime === 'application/pdf') {
@@ -161,6 +171,7 @@ export async function addReceiptAttachments(db: DatabaseSync, scope: Scope, trip
       staged.push(file);
     }
     const created = writeOnce(db, scope, 'receipts.upload', key, { tripId, files: files.map(({ hash, name, mime }) => [hash, name, mime]) }, () => {
+      assertEvidenceEditable(db, scope, tripId);
       const owned = [scope.tenantId, scope.actorId, tripId] as const;
       const count = db.prepare('SELECT COUNT(*) AS count FROM demo_attachments WHERE tenant_id = ? AND actor_id = ? AND trip_id = ?').get(...owned);
       let total = Number(count?.count);
@@ -194,6 +205,7 @@ export async function addReceiptAttachments(db: DatabaseSync, scope: Scope, trip
 export async function retryReceipt(db: DatabaseSync, scope: Scope, tripId: string, id: string, attempt: number, key: string, options: Options) {
   const result = writeOnce(db, scope, 'receipts.retry', key, { tripId, id, attempt }, () => {
     const current = readAttachment(db, scope, tripId, id);
+    assertEvidenceEditable(db, scope, tripId);
     if (current.attempt !== attempt || current.status === 'processing') fail(409, 'RECEIPT_ATTEMPT_CHANGED', '识别正在进行或已更新');
     const next = attempt + 1;
     db.prepare('UPDATE demo_attachments SET active_attempt = ? WHERE id = ? AND active_attempt = ?').run(next, id, attempt);

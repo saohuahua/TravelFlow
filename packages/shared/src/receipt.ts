@@ -1,5 +1,7 @@
 import { z } from 'zod';
 import type { PolicySource } from './policy.ts';
+import { ReimbursementStatusSchema, type ApprovalProjection } from './protocol.ts';
+import { TripActionCreateSchema } from './trip.ts';
 
 export const receiptKinds = ['flight_order', 'flight_itinerary', 'flight_change', 'hotel_order', 'hotel_invoice',
   'payment', 'rail_ticket', 'taxi_receipt', 'meal_receipt', 'unknown'] as const;
@@ -73,6 +75,7 @@ export interface ReceiptEvent {
   conflicts: string[];
   evidence: { attachmentId: string; kind: ReceiptFields['kind']; manual: boolean }[];
   fingerprint: string;
+  claimKeys: string[];
 }
 export const receiptCategoryLabels = { flight: '机票', rail: '火车', hotel: '酒店', taxi: '打车', meal: '餐补与招待' } as const;
 export const receiptEvidenceLabels: Record<string, string> = {
@@ -81,6 +84,7 @@ export const receiptEvidenceLabels: Record<string, string> = {
   needs_review: '字段待核对', type_mismatch: '凭证类型与事件不符', amount_out_of_range: '费用金额超出范围',
   trip_budget_exceeded: '超行程预算', project_budget_insufficient: '项目余额不足', change_approval_missing: '未找到已通过的事前变更审批',
   hotel_policy_incomplete: '住宿标准待核对', hotel_cap_exceeded: '超过住宿标准',
+  historical_duplicate: '在本项目或本人历史中发现已报销凭证', shared_payment: '同一支付被关联到多个费用事件',
 };
 export interface ReceiptLedger {
   events: ReceiptEvent[];
@@ -95,4 +99,48 @@ export interface ReceiptPrecheck extends ReceiptLedger {
   budget: { tripBudgetFen: number; projectAvailableFen: number | null; additionalNeededFen: number };
   warnings: { code: string; eventId?: string; amountFen?: number }[];
   policy: { eventId: string; capFen: number | null; sources: PolicySource[] }[];
+}
+
+export const DraftReimbursementSchema = z.strictObject({
+  expectedEvidenceVersion: evidenceVersion,
+  expectedVersion: z.int().positive().optional(),
+});
+export const reimbursementCommands = ['reimbursement.submit', 'reimbursement.claim', 'reimbursement.return',
+  'reimbursement.resubmit', 'reimbursement.approve'] as const;
+export const ReimbursementActionSchema = z.strictObject({
+  kind: z.enum(reimbursementCommands), caseId: evidenceId, expectedVersion: z.int().positive(),
+  expectedEvidenceVersion: evidenceVersion.optional(), reason: z.string().trim().min(1).max(500).optional(),
+  missingItems: z.array(z.enum([...receiptKinds, 'other'])).max(12).optional(),
+});
+export const UnifiedActionCreateSchema = z.union([TripActionCreateSchema, ReimbursementActionSchema]);
+export const FinanceQueueFilter = z.strictObject({ status: ReimbursementStatusSchema.exclude(['draft']).optional() });
+export type ReimbursementStatus = z.infer<typeof ReimbursementStatusSchema>;
+export const reimbursementStatusLabels = { draft: '草稿', submitted: '已提交', in_review: '审核中',
+  approved: '已通过', returned: '待补件', resubmitted: '已补件' } as const;
+export type ReimbursementAction = z.infer<typeof ReimbursementActionSchema>;
+export type DraftReimbursement = z.infer<typeof DraftReimbursementSchema>;
+export interface ReimbursementSummary {
+  id: string;
+  tripId: string;
+  tripTitle: string;
+  version: number;
+  status: ReimbursementStatus;
+  totalFen: number;
+  updatedAt: string;
+}
+export interface ReimbursementSnapshot { number: number; precheck: ReceiptPrecheck; createdAt: string }
+export interface ReimbursementDetail extends ReimbursementSummary {
+  snapshot: ReimbursementSnapshot;
+  previousSnapshot?: ReimbursementSnapshot;
+  pendingAction?: ApprovalProjection;
+  returnReason?: string;
+  missingItems: string[];
+  canReview: boolean;
+}
+export interface ReimbursementReceipt {
+  actionId: string;
+  status: Exclude<ApprovalProjection['status'], 'pending'>;
+  caseId: string;
+  caseVersion?: number;
+  caseStatus?: ReimbursementStatus;
 }
