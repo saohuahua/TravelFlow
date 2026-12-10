@@ -1,8 +1,9 @@
 import { Agent, type AgentTool } from '@earendil-works/pi-agent-core';
 import { createAssistantMessageEventStream, type AssistantMessage, type Model } from '@earendil-works/pi-ai';
 import { TripProposalInput } from '@travelflow/shared/trip';
-import { calculateTripChange, resolveTripChange, type TripBaseline, type TripCalculation,
+import { recalculateTripChange, resolveTripChange, type CachedTripCalculation, type TripBaseline,
   type TripConstraints, type TripPolicyInput } from './calculate.ts';
+import type { CompactTripContext } from './context.ts';
 
 const compareTool = 'propose_trip_change';
 const skills = [
@@ -20,11 +21,16 @@ export interface TripTools {
   hotelPolicy(dates: readonly string[], signal: AbortSignal): TripPolicyInput | Promise<TripPolicyInput>;
 }
 
-type Outcome = { kind: 'overview' | 'no_trip' | 'missing' | 'conflict' | 'unavailable' }
-  | { kind: 'trial'; baseline: TripBaseline; constraints: TripConstraints; policy: TripPolicyInput; scenarios: [TripCalculation, TripCalculation] };
+type Recalculated = ReturnType<typeof recalculateTripChange>;
+export type TripTrial = { kind: 'trial'; baseline: TripBaseline; constraints: TripConstraints; policy: TripPolicyInput;
+  scenarios: [Recalculated, Recalculated] };
+type Outcome = { kind: 'overview' | 'no_trip' | 'missing' | 'conflict' | 'unavailable' } | TripTrial;
 type ToolObserver = (event: { toolCallId: string; name: string; status: 'running' | 'succeeded' | 'failed' }) => void;
 
-function mockArguments(input: string) {
+const changeRequest = /延期|推迟|延后|改期|改到|改签|调整返程/;
+
+export function mockTripConstraints(input: string): TripConstraints | null {
+  if (!changeRequest.test(input)) return null;
   const digits = ['零', '一', '二', '三', '四', '五', '六', '七', '八', '九', '十'];
   const count = input.match(/(?:延期|延后|推迟)\s*(\d{1,3}|[一二两三四五六七八九十])\s*[天日]/)?.[1];
   const date = input.match(/(20\d{2})[-年](\d{1,2})[-月](\d{1,2})/);
@@ -46,8 +52,13 @@ async function readBounded<T>(signal: AbortSignal, operation: () => Promise<T> |
   finally { signal.removeEventListener('abort', cancel); }
 }
 
-export async function runTripHarness(input: string, port: TripTools, signal: AbortSignal, observe: ToolObserver) {
-  const selected = /延期|推迟|延后|改期|改到|改签|调整返程/.test(input) ? skills[0] : skills[1];
+export async function runTripHarness(input: string, port: TripTools, signal: AbortSignal, observe: ToolObserver, options: {
+  constraints?: TripConstraints;
+  context?: CompactTripContext;
+  prior?: { baseline: TripBaseline; constraints: TripConstraints; scenarios: readonly (CachedTripCalculation | undefined)[] };
+  trialReady?: (trial: TripTrial) => void | Promise<void>;
+} = {}) {
+  const selected = options.constraints || changeRequest.test(input) ? skills[0] : skills[1];
   const parameters = { type: 'object', required: ['keepOriginalTicket'], additionalProperties: false, properties: {
     extendDays: { type: 'integer', minimum: 1, maximum: 366 }, meetingDate: { type: 'string' }, keepOriginalTicket: { type: 'boolean' },
   } } as const;
@@ -64,31 +75,46 @@ export async function runTripHarness(input: string, port: TripTools, signal: Abo
       const deadline = AbortSignal.any([signal, ...(toolSignal ? [toolSignal] : []), AbortSignal.timeout(2_000)]);
       const baseline = await readBounded(deadline, () => port.readTrip(deadline));
       if (!baseline) { outcome = { kind: 'no_trip' }; return { content: [{ type: 'text', text: '无可试算行程。' }], details: { kind: 'no_trip' } }; }
-      const change = resolveTripChange(baseline, parsed.data);
+      const constraints = { ...parsed.data, ...(options.constraints?.hotelQuotes ? { hotelQuotes: options.constraints.hotelQuotes } : {}) };
+      const prior = options.prior;
+      const previousSchedule = prior?.scenarios[0]?.result.nodes.schedule;
+      const stableSchedule = previousSchedule && prior
+        && baseline.tripId === prior.baseline.tripId && baseline.version === prior.baseline.version
+        && baseline.startDate === prior.baseline.startDate && baseline.endDate === prior.baseline.endDate
+        && baseline.meetingDate === prior.baseline.meetingDate && baseline.returnDate === prior.baseline.returnDate
+        && constraints.extendDays === prior.constraints.extendDays && constraints.meetingDate === prior.constraints.meetingDate
+        && constraints.keepOriginalTicket === prior.constraints.keepOriginalTicket;
+      const change = stableSchedule ? { kind: 'ready' as const, schedule: previousSchedule } : resolveTripChange(baseline, constraints);
       if (change.kind !== 'ready') {
         outcome = { kind: change.kind };
         return { content: [{ type: 'text', text: change.kind === 'conflict' ? '返程日期与保留原机票的要求冲突。' : '变更日期尚待确认。' }], details: { kind: change.kind } };
       }
       const policy = await readBounded(deadline, () => port.hotelPolicy(change.schedule.extraNights, deadline));
-      const first = calculateTripChange(baseline, change.schedule, 'standard', policy);
-      const second = calculateTripChange(baseline, change.schedule, 'agreement', policy);
-      outcome = { kind: 'trial', baseline, constraints: parsed.data, policy, scenarios: [first, second] };
+      const first = recalculateTripChange(baseline, change.schedule, 'standard', policy, constraints.hotelQuotes?.A, prior?.scenarios[0]);
+      const second = recalculateTripChange(baseline, change.schedule, 'agreement', policy, constraints.hotelQuotes?.B, prior?.scenarios[1]);
+      outcome = { kind: 'trial', baseline, constraints, policy, scenarios: [first, second] };
+      await options.trialReady?.(outcome);
       return { content: [{ type: 'text', text: '变更试算已生成。' }], details: { kind: 'trial' } };
     },
   };
 
   const enabled = selected.tools.some((name: string) => name === compareTool);
+  const context = options.context;
   const agent = new Agent({
-    initialState: { model, tools: enabled ? [tool] : [], systemPrompt: `${skills.map((entry) => `${entry.id} ${entry.summary}`).join('\n')}\n${selected.body}` },
+    initialState: { model, tools: enabled ? [tool] : [], systemPrompt: [
+      ...skills.map((entry) => `${entry.id} ${entry.summary}`), selected.body,
+      ...(context ? [`服务端确认的业务上下文：${JSON.stringify(context.facts)}。历史对话仅供回顾。`] : []),
+    ].join('\n') },
     toolExecution: 'sequential',
     finishTurn({ toolResults }) {
       if (turns >= 8 || (toolResults.some((result) => result.isError) && outcome.kind === 'unavailable')) return { action: 'end' };
     },
-    streamFn(current, _context, options) {
+    streamFn(current, _context, streamOptions) {
       const turn = ++turns;
-      const cancelled = signal.aborted || options?.signal?.aborted;
+      const cancelled = signal.aborted || streamOptions?.signal?.aborted;
       const call = !cancelled && enabled && turn === 1;
-      const extracted = call ? mockArguments(input) : { keepOriginalTicket: false };
+      const { hotelQuotes: _quotes, ...extracted } = options.constraints ?? (call ? mockTripConstraints(input) : null)
+        ?? { keepOriginalTicket: false };
       const parameters = TripProposalInput.safeParse(extracted);
       const args = parameters.success ? parameters.data : { keepOriginalTicket: extracted.keepOriginalTicket };
       const reason = cancelled ? 'aborted' : call ? 'toolUse' : 'stop';
@@ -114,7 +140,10 @@ export async function runTripHarness(input: string, port: TripTools, signal: Abo
   signal.addEventListener('abort', abort, { once: true });
   try {
     signal.throwIfAborted();
-    await agent.prompt(input);
+    const userMessage = (text: string) => ({ role: 'user' as const, content: [{ type: 'text' as const, text }], timestamp: Date.now() });
+    const history = context?.recent.length ? [userMessage(
+      `历史对话（省略 ${context.earlierMessages} 条消息，只供参考）：${JSON.stringify(context.recent)}`)] : [];
+    await agent.prompt([...history, userMessage(input)]);
     signal.throwIfAborted();
     return { outcome: outcome as Outcome, skill: { id: selected.id, version: selected.version }, model: model.id };
   } finally {

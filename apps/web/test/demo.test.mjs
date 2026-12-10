@@ -189,6 +189,101 @@ test('trip comparison persists two calculations with one frozen policy and leave
   } finally { db.close(); }
 });
 
+test('steering while a Mock tool is in flight writes only the latest calculation and reuses three unchanged nodes', async () => {
+  const cookie = await login('chen-yu');
+  const other = await login('test-colleague');
+  const created = await session(cookie, 'steering-session');
+  const ref = await json(await run(cookie, created, 'steering-run'), 201);
+  const reader = (await request(ref.eventsUrl.slice(4), { cookie })).body.getReader();
+  const decoder = new TextDecoder();
+  let frames = '';
+  while (!/"type":"tool.status"[^\n]+"status":"running"/.test(frames)) {
+    const chunk = await reader.read();
+    assert.equal(chunk.done, false);
+    frames += decoder.decode(chunk.value, { stream: true });
+  }
+  assert.doesNotMatch(frames, /"type":"tool.status"[^\n]+"status":"succeeded"/);
+  const body = { expectedRevision: 1, intent: { kind: 'hotel_quote', scenario: 'B', nightFen: 30000 } };
+  const steer = (key, actor = cookie, input = body) => request(`/runs/${ref.runId}/steering`, { method: 'POST', cookie: actor, key, body: input });
+  const update = await json(await steer('steer-2'), 200);
+  assert.deepEqual(update, { runId: ref.runId, revision: 2, status: 'running' });
+  assert.deepEqual(await json(await steer('steer-2'), 200), update);
+  assert.equal((await steer('steer-3')).status, 409);
+  assert.equal((await steer('steer-other', other)).status, 404);
+  for (let chunk = await reader.read(); !chunk.done; chunk = await reader.read()) frames += decoder.decode(chunk.value, { stream: true });
+  await new Promise((resolve) => setTimeout(resolve, 850));
+  const state = await json(await request(ref.snapshotUrl.slice(4), { cookie }), 200);
+  assert.equal(state.revision, 2);
+  assert.equal(state.status, 'succeeded');
+  const scenarios = state.blocks.find(({ kind }) => kind === 'scenario_compare').data.scenarios;
+  assert.deepEqual(scenarios.map(({ totalFen }) => totalFen), [380000, 350000]);
+  assert.deepEqual(state.approvals, []);
+  const detail = async (scenario) => json(await request(`/runs/${ref.runId}/calculations/${scenario.calculationId}`, { cookie }), 200);
+  assert.deepEqual((await detail(scenarios[0])).recomputedNodes, []);
+  assert.deepEqual((await detail(scenarios[1])).recomputedNodes, ['hotel', 'policy', 'budget']);
+  assert.match(frames, /"type":"revision.changed"/);
+  using db = new DatabaseSync(database, { readOnly: true });
+  assert.deepEqual(db.prepare('SELECT revision FROM demo_trip_drafts WHERE run_id = ? ORDER BY scenario').all(ref.runId)
+    .map(({ revision }) => revision), [2, 2]);
+  const events = db.prepare('SELECT event_json FROM demo_run_events WHERE run_id = ? ORDER BY seq').all(ref.runId)
+    .map(({ event_json }) => JSON.parse(event_json));
+  assert.equal(events.filter((event) => event.revision === 1 && (event.payload.block?.kind === 'scenario_compare'
+    || event.type === 'approval.requested' || (event.type === 'tool.status' && event.payload.status === 'succeeded'))).length, 0);
+  assert.equal(state.lastSeq, events.at(-1).seq);
+  await json(await steer('steer-after', cookie, { expectedRevision: 2, intent: { kind: 'return_ticket', keepOriginalTicket: true } }), 200);
+  await (await request(ref.eventsUrl.slice(4), { cookie })).text();
+  const revised = await json(await request(ref.snapshotUrl.slice(4), { cookie }), 200);
+  assert.equal(revised.revision, 3);
+  assert.ok(revised.blocks.some(({ kind }) => kind === 'missing_information'));
+  assert.ok(revised.blocks.every(({ kind }) => kind !== 'scenario_compare'));
+  assert.equal(db.prepare('SELECT COUNT(*) AS count FROM demo_trip_drafts WHERE run_id = ?').get(ref.runId).count, 2);
+});
+
+test('forking an owned checkpoint copies drafts, keeps earlier history and isolates later revisions', async () => {
+  const cookie = await login('chen-yu');
+  const other = await login('test-colleague');
+  const created = await session(cookie, 'fork-session');
+  const detail = (branch = '') => request(`/sessions/${created.id}${branch}`, { cookie });
+  const launch = async (target, key, input) => {
+    const ref = await json(await run(cookie, target, key, input), 201);
+    await (await request(ref.eventsUrl.slice(4), { cookie })).text();
+    return json(await request(ref.snapshotUrl.slice(4), { cookie }), 200);
+  };
+  await launch(created, 'fork-intro', '看看差旅');
+  const original = await launch(await json(await detail(), 200), 'fork-run', '会议延期两天');
+  const main = await json(await detail(), 200);
+  const proposed = { sourceBranchId: main.branchId, forkNodeId: main.headId, expectedHeadId: main.headId };
+  const fork = (key, actor = cookie, body = proposed) => request(`/sessions/${created.id}/branches`, { method: 'POST', cookie: actor, key, body });
+  assert.equal((await fork('other-fork', other)).status, 404);
+  assert.equal((await fork('stale-fork', cookie, { ...proposed, expectedHeadId: null })).status, 409);
+  const branch = await json(await fork('same-fork'), 201);
+  assert.deepEqual(await json(await fork('same-fork'), 201), branch);
+  assert.notEqual(branch.branchId, main.branchId);
+  const child = await json(await detail(`?branch=${branch.branchId}`), 200);
+  assert.equal(child.branches.length, 2);
+  assert.equal(child.branches[1].forkNodeId, main.headId);
+  assert.deepEqual(child.travelHistory.map(({ messages }) => messages[0].text), ['看看差旅', '会议延期两天']);
+  const copied = child.travelHistory.at(-1);
+  const comparison = (snapshot) => snapshot.blocks.find(({ kind }) => kind === 'scenario_compare').data.scenarios;
+  assert.notEqual(copied.runId, original.runId);
+  assert.deepEqual(comparison(copied).map(({ totalFen }) => totalFen), [380000, 346000]);
+  assert.ok(comparison(copied).every(({ branchId, calculationId, draftId }, index) =>
+    branchId === branch.branchId && calculationId !== comparison(original)[index].calculationId && draftId !== comparison(original)[index].draftId));
+  using db = new DatabaseSync(database, { readOnly: true });
+  const links = (id) => db.prepare('SELECT evidence_id FROM demo_trip_calculation_evidence WHERE calculation_id = ? ORDER BY evidence_id').all(id);
+  assert.deepEqual(links(comparison(copied)[1].calculationId), links(comparison(original)[1].calculationId));
+  assert.ok(links(comparison(copied)[1].calculationId).length >= 3);
+  const active = `/runs/${copied.runId}`;
+  const update = { expectedRevision: 1, intent: { kind: 'hotel_quote', scenario: 'B', nightFen: 30000 } };
+  await json(await request(`${active}/steering`, { method: 'POST', cookie, key: 'fork-steer', body: update }), 200);
+  await (await request(`${active}/events`, { cookie })).text();
+  assert.equal(comparison(await json(await request(`${active}/snapshot`, { cookie }), 200))[1].totalFen, 350000);
+  assert.equal(comparison(await json(await request(`/runs/${original.runId}/snapshot`, { cookie }), 200))[1].totalFen, 346000);
+  const after = await json(await detail(), 200);
+  assert.equal(after.headId, main.headId);
+  assert.equal(after.travelHistory.length, 2);
+});
+
 test('a conflict between extension and keeping the ticket creates no calculation or approval', async () => {
   const cookie = await login('chen-yu');
   const created = await session(cookie, 'conflicting-ticket-session');
@@ -227,6 +322,22 @@ test('a trial finished against a superseded trip version cannot publish its draf
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM demo_trip_drafts WHERE run_id = ?').get(ref.runId).n, 0);
 });
 
+test('cancelling an in-flight trip Run keeps its business results empty', async () => {
+  const cookie = await login('chen-yu');
+  const created = await session(cookie, 'cancel-session');
+  const ref = await json(await run(cookie, created, 'cancel-trial'), 201);
+  const cancel = (key, expectedRevision = 1) => request(`/runs/${ref.runId}/cancel`, {
+    method: 'POST', cookie, key, body: { expectedRevision },
+  });
+  assert.equal((await cancel('cancel-wrong-version', 2)).status, 409);
+  const receipt = await json(await cancel('cancel-current'), 200);
+  assert.equal(receipt.status, 'cancelled');
+  assert.deepEqual(await json(await cancel('cancel-current'), 200), receipt);
+  const state = await json(await request(ref.snapshotUrl.slice(4), { cookie }), 200);
+  assert.equal(state.status, 'cancelled');
+  assert.ok(state.blocks.every(({ kind }) => kind !== 'scenario_compare'));
+});
+
 test('an idle active stream sends an unnumbered heartbeat at the configured 15 seconds', { timeout: 24_000 }, async () => {
   const cookie = await login('chen-yu');
   const created = await session(cookie, 'idle-stream-session');
@@ -258,4 +369,104 @@ test('an idle active stream sends an unnumbered heartbeat at the configured 15 s
     assert.ok(Date.now() - openedAt >= 14_500);
     assert.doesNotMatch(frames, /^id:/m);
   } finally { controller.abort(); }
+});
+
+test('employee confirmation and finance approval survive restart, deduplicate and roll back together', async () => {
+  const employee = await login('chen-yu');
+  const finance = await login('test-finance');
+  const colleague = await login('test-colleague');
+  const otherTenant = await login('test-other-tenant');
+  const before = await json(await request('/trips/TRIP-001', { cookie: employee }), 200);
+  const originalVersion = (await json(await request('/trips/TRIP-001/overview', { cookie: employee }), 200)).trip.version;
+  const trial = async (name) => {
+    const created = await session(employee, `${name}-session`);
+    const ref = await json(await run(employee, created, `${name}-trial`), 201);
+    await (await request(ref.eventsUrl.slice(4), { cookie: employee })).text();
+    const snapshot = await json(await request(ref.snapshotUrl.slice(4), { cookie: employee }), 200);
+    const chosen = snapshot.blocks.find(({ kind }) => kind === 'scenario_compare').data.scenarios[1];
+    return { ref, body: { kind: 'trip.change', runId: ref.runId, expectedRevision: snapshot.revision,
+      calculationId: chosen.calculationId, reason: '客户会议延期，返程和住宿需调整', forceMajeure: true } };
+  };
+  const post = (path, cookie, key, body) => request(path, { method: 'POST', cookie, key, body });
+  const resolve = (proposal, cookie, key, decision = 'approve') =>
+    post(`/actions/${proposal.actionId}/resolve`, cookie, key, { decision, payloadHash: proposal.payloadHash });
+
+  const timed = await trial('expiring-action');
+  const expiring = await json(await post('/actions', employee, 'expiring-create', timed.body), 201);
+  using db = new DatabaseSync(database);
+  db.prepare('UPDATE demo_trip_actions SET expires_at = ? WHERE id = ?').run('2000-01-01T00:00:00.000Z', expiring.actionId);
+  assert.equal((await resolve(expiring, employee, 'expiring-resolve')).status, 410);
+  assert.equal(db.prepare('SELECT status FROM demo_trip_actions WHERE id = ?').get(expiring.actionId).status, 'expired');
+
+  const obsolete = await trial('replaced-action');
+  const ready = await json(await post('/actions', employee, 'replace-create', obsolete.body), 201);
+  const requested = await json(await resolve(ready, employee, 'replace-confirm'), 200);
+  const oldQueue = await json(await request('/finance/cases', { cookie: finance }), 200);
+  const obsoleteFinance = oldQueue.find(({ changeId }) => changeId === requested.changeId).action;
+  const oldSnapshot = await json(await request(obsolete.ref.snapshotUrl.slice(4), { cookie: employee }), 200);
+  const branch = await json(await request(`/sessions/${oldSnapshot.sessionId}`, { cookie: employee }), 200);
+  const newRef = await json(await run(employee, branch, 'replacement-run', '会议延期三天'), 201);
+  await (await request(newRef.eventsUrl.slice(4), { cookie: employee })).text();
+  assert.equal((await resolve(obsoleteFinance, finance, 'replaced-finance')).status, 409);
+  assert.equal(db.prepare('SELECT status FROM demo_trip_change_requests WHERE id = ?').get(requested.changeId).status, 'stale');
+  assert.equal((await json(await request(obsolete.ref.snapshotUrl.slice(4), { cookie: employee }), 200)).status, 'succeeded');
+
+  const current = await trial('approval');
+  assert.equal((await post('/actions', colleague, 'colleague-action', current.body)).status, 404);
+  const proposed = await json(await post('/actions', employee, 'create-approval', current.body), 201);
+  assert.equal((await resolve(proposed, finance, 'finance-employee-step')).status, 404);
+  assert.deepEqual(await json(await request('/trips/TRIP-001', { cookie: employee }), 200), before);
+  await stop();
+  stop = await start();
+  const pending = await json(await request(current.ref.snapshotUrl.slice(4), { cookie: employee }), 200);
+  assert.equal(pending.status, 'waiting_approval');
+  assert.equal(pending.approvals[0].actionId, proposed.actionId);
+
+  const [sent, repeat] = await Promise.all([
+    resolve(proposed, employee, 'employee-confirm'), resolve(proposed, employee, 'employee-confirm-again'),
+  ]);
+  const submitted = await json(sent, 200);
+  assert.deepEqual(await json(repeat, 200), submitted);
+  assert.equal(submitted.status, 'applied');
+  assert.deepEqual(await json(await request('/trips/TRIP-001', { cookie: employee }), 200), before);
+  assert.equal((await request('/finance/cases', { cookie: otherTenant })).status, 403);
+  await stop();
+  stop = await start();
+  const queue = await json(await request('/finance/cases', { cookie: finance }), 200);
+  const entry = queue.find(({ changeId }) => changeId === submitted.changeId);
+  assert.equal(entry.action.actionId, submitted.nextActionId);
+  assert.equal(entry.excessFen, 46000);
+  assert.equal(entry.forceMajeure, true);
+  assert.ok(entry.evidenceIds.length >= 3);
+  db.prepare(`INSERT INTO demo_people (tenant_id, actor_id, account_id, organization, name, department, level, role)
+    VALUES ('lanxu', 'finance-unassigned', 'test-finance-unassigned', '澜序科技', '未授权财务', '财务部', 'P5', 'finance')`).run();
+  const unassigned = await login('test-finance-unassigned');
+  assert.deepEqual(await json(await request('/finance/cases', { cookie: unassigned }), 200), []);
+  assert.equal((await resolve(entry.action, unassigned, 'project-denied')).status, 404);
+  assert.equal((await resolve(entry.action, employee, 'employee-denied')).status, 403);
+  assert.equal((await resolve(entry.action, otherTenant, 'tenant-denied')).status, 404);
+  db.exec(`CREATE TRIGGER trip_action_test_rollback BEFORE INSERT ON demo_trip_action_audit
+    BEGIN SELECT RAISE(ABORT, 'fixture failure'); END;`);
+  assert.equal((await resolve(entry.action, finance, 'finance-confirm')).status, 500);
+  assert.equal(db.prepare('SELECT status FROM demo_trip_actions WHERE id = ?').get(entry.action.actionId).status, 'pending');
+  assert.deepEqual(await json(await request('/trips/TRIP-001', { cookie: employee }), 200), before);
+  db.exec('DROP TRIGGER trip_action_test_rollback');
+  const [first, second] = await Promise.all([
+    resolve(entry.action, finance, 'finance-confirm'), resolve(entry.action, finance, 'finance-confirm-again'),
+  ]);
+  const receipt = await json(first, 200);
+  assert.deepEqual(await json(second, 200), receipt);
+  assert.equal(receipt.tripVersion, originalVersion + 1);
+  assert.deepEqual(await json(await resolve(entry.action, finance, 'finance-confirm'), 200), receipt);
+  assert.equal((await resolve(entry.action, finance, 'finance-confirm', 'reject')).status, 409);
+  const after = await json(await request('/trips/TRIP-001', { cookie: employee }), 200);
+  assert.equal(after.estimatedFen, 346000);
+  assert.equal(after.endDate, '2026-12-05');
+  const summary = await json(await request('/trips/TRIP-001/overview', { cookie: employee }), 200);
+  assert.equal(summary.terms.projectAvailableFen, 404000);
+  assert.equal(summary.changeRequests.find(({ id }) => id === receipt.changeId).status, 'approved');
+  assert.equal(db.prepare('SELECT COUNT(*) AS count FROM demo_trip_action_audit WHERE action_id = ?').get(entry.action.actionId).count, 1);
+  const completed = await json(await request(current.ref.snapshotUrl.slice(4), { cookie: employee }), 200);
+  assert.equal(completed.status, 'succeeded');
+  assert.ok(completed.approvals.every(({ status }) => status === 'applied'));
 });

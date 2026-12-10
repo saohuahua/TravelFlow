@@ -18,7 +18,12 @@ export interface TripBaseline {
   projectAvailableFen: number;
 }
 
-export interface TripConstraints { extendDays?: number; meetingDate?: string; keepOriginalTicket: boolean }
+export interface TripConstraints {
+  extendDays?: number;
+  meetingDate?: string;
+  keepOriginalTicket: boolean;
+  hotelQuotes?: { A?: number; B?: number };
+}
 export interface TripSchedule { meetingDate: string; returnDate: string; extensionDays: number; extraNights: string[] }
 export interface TripPolicyInput {
   snapshotId: string;
@@ -34,7 +39,8 @@ const dependencyTable = {
   policy: ['schedule', 'transport', 'hotel', 'incidentals'],
   budget: ['transport', 'hotel', 'incidentals', 'policy'],
 } as const;
-type Node = keyof typeof dependencyTable;
+export type TripNode = keyof typeof dependencyTable;
+type Node = TripNode;
 const nodeOrder = Object.keys(dependencyTable) as Node[];
 const inputNodes = {
   startDate: 'schedule', endDate: 'schedule', meetingDate: 'schedule', returnDate: 'schedule', extendDays: 'schedule',
@@ -44,12 +50,16 @@ const inputNodes = {
   policySnapshotId: 'policy', personScope: 'policy', budgetFen: 'budget', projectAvailableFen: 'budget',
 } as const satisfies Record<string, Node>;
 
-export function invalidateTripResults(changedFields: readonly (keyof typeof inputNodes)[]) {
-  const invalidated = new Set<Node>(changedFields.map((field) => inputNodes[field]));
+function propagateInvalidation(changedNodes: readonly Node[]) {
+  const invalidated = new Set(changedNodes);
   for (const node of nodeOrder) {
     if (dependencyTable[node].some((dependency) => invalidated.has(dependency))) invalidated.add(node);
   }
   return nodeOrder.filter((node) => invalidated.has(node));
+}
+
+export function invalidateTripResults(changedFields: readonly (keyof typeof inputNodes)[]) {
+  return propagateInvalidation(changedFields.map((field) => inputNodes[field]));
 }
 
 function dayOf(value: string) {
@@ -84,35 +94,76 @@ function fen(value: number) {
   return value;
 }
 
-export function calculateTripChange(baseline: TripBaseline, schedule: TripSchedule, lodging: 'standard' | 'agreement', policy: TripPolicyInput) {
-  const transport = { amountFen: fen(fen(baseline.transportFen) + fen(baseline.changeFeeFen)), deltaFen: baseline.changeFeeFen };
-  const nightFen = fen(lodging === 'standard' ? baseline.standardNightFen : baseline.agreementNightFen);
-  const extraHotel = fen(schedule.extraNights.length * nightFen);
-  const hotel = { lodging, nightFen, nights: schedule.extraNights.length,
-    amountFen: fen(fen(baseline.hotelFen) + extraHotel), deltaFen: extraHotel };
-  const extraIncidentals = fen(fen(baseline.extraIncidentalsDayFen) * schedule.extensionDays);
-  const incidentals = { amountFen: fen(fen(baseline.incidentalsFen) + extraIncidentals), deltaFen: extraIncidentals };
-
+function calculatePolicy(schedule: TripSchedule, policy: TripPolicyInput, nightFen: number) {
   const byDay = new Map(policy.hotelNights.map((entry) => [entry.date, entry]));
   const nights = schedule.extraNights.map((date) => {
     const entry = byDay.get(date);
     return entry && entry.capFen !== null && entry.source?.applicableOn === date
       ? { ...entry, capFen: fen(entry.capFen) } : { date, capFen: null };
   });
-  const status = nights.some(({ capFen }) => capFen !== null && nightFen > capFen) ? 'exceeds_limit'
+  const status: 'exceeds_limit' | 'unverified' | 'within_limit' =
+    nights.some(({ capFen }) => capFen !== null && nightFen > capFen) ? 'exceeds_limit'
     : nights.some(({ capFen }) => capFen === null) ? 'unverified' : 'within_limit';
-
-  const baselineFen = fen(baseline.transportFen + baseline.hotelFen + baseline.incidentalsFen);
-  const totalFen = fen(transport.amountFen + hotel.amountFen + incidentals.amountFen);
-  const budgetFen = fen(baseline.budgetFen);
-  const budget = { baselineFen, totalFen, deltaFen: totalFen - baselineFen, budgetFen,
-    excessFen: Math.max(totalFen - budgetFen, 0), projectAvailableFen: fen(baseline.projectAvailableFen) };
-  return { nodes: { schedule, transport, hotel, incidentals, policy: { snapshotId: policy.snapshotId, status, nights }, budget },
-    lines: [
-      { label: '机票及改签', amountFen: transport.amountFen, deltaFen: transport.deltaFen },
-      { label: '住宿', amountFen: hotel.amountFen, deltaFen: hotel.deltaFen },
-      { label: '杂费', amountFen: incidentals.amountFen, deltaFen: incidentals.deltaFen },
-    ] } as const;
+  return { snapshotId: policy.snapshotId, status, nights };
 }
 
-export type TripCalculation = ReturnType<typeof calculateTripChange>;
+function calculateBudget(baseline: TripBaseline, lineAmounts: readonly number[]) {
+  const baselineFen = fen(baseline.transportFen + baseline.hotelFen + baseline.incidentalsFen);
+  const totalFen = fen(lineAmounts.reduce((sum, amount) => sum + amount, 0));
+  const budgetFen = fen(baseline.budgetFen);
+  return { baselineFen, totalFen, deltaFen: totalFen - baselineFen, budgetFen,
+    excessFen: Math.max(totalFen - budgetFen, 0), projectAvailableFen: fen(baseline.projectAvailableFen) };
+}
+
+type Expense = { amountFen: number; deltaFen: number };
+interface TripNodes {
+  schedule: TripSchedule;
+  transport: Expense;
+  hotel: Expense & { lodging: 'standard' | 'agreement'; nightFen: number; nights: number };
+  incidentals: Expense;
+  policy: ReturnType<typeof calculatePolicy>;
+  budget: ReturnType<typeof calculateBudget>;
+}
+export interface TripCalculation { nodes: TripNodes; lines: readonly (Expense & { label: string })[] }
+export interface CachedTripCalculation {
+  keys: Record<Node, string>;
+  result: TripCalculation;
+  engineVersion: typeof tripRuleEngineVersion;
+}
+export const tripRuleEngineVersion = 'trip-change-v2';
+
+export function recalculateTripChange(baseline: TripBaseline, schedule: TripSchedule, lodging: 'standard' | 'agreement',
+  policy: TripPolicyInput, quoteFen?: number, prior?: CachedTripCalculation) {
+  const nightFen = fen(quoteFen ?? (lodging === 'standard' ? baseline.standardNightFen : baseline.agreementNightFen));
+  const keys = {
+    schedule: JSON.stringify([baseline.tripId, baseline.version, schedule]),
+    transport: JSON.stringify([baseline.transportFen, baseline.changeFeeFen]),
+    hotel: JSON.stringify([baseline.hotelFen, lodging, nightFen]),
+    incidentals: String(baseline.extraIncidentalsDayFen),
+    policy: JSON.stringify(policy),
+    budget: JSON.stringify([baseline.budgetFen, baseline.projectAvailableFen]),
+  };
+  const previous = prior?.engineVersion === tripRuleEngineVersion ? prior : undefined;
+  const recomputed = propagateInvalidation(nodeOrder.filter((name) => previous?.keys[name] !== keys[name]));
+  function node<K extends Node>(name: K, compute: () => TripNodes[K]): TripNodes[K] {
+    return previous && !recomputed.includes(name) ? previous.result.nodes[name] : compute();
+  }
+  const expense = (base: number, delta: number): Expense => ({ amountFen: fen(fen(base) + fen(delta)), deltaFen: delta });
+  const transport = node('transport', () => expense(baseline.transportFen, baseline.changeFeeFen));
+  const hotel = node('hotel', () => ({ lodging, nightFen, nights: schedule.extraNights.length,
+    ...expense(baseline.hotelFen, schedule.extraNights.length * nightFen) }));
+  const incidentals = node('incidentals', () => expense(baseline.incidentalsFen, fen(baseline.extraIncidentalsDayFen) * schedule.extensionDays));
+  const result: TripCalculation = { nodes: { schedule: node('schedule', () => schedule), transport, hotel, incidentals,
+    policy: node('policy', () => calculatePolicy(schedule, policy, nightFen)),
+    budget: node('budget', () => calculateBudget(baseline, [transport.amountFen, hotel.amountFen, incidentals.amountFen])),
+  }, lines: [
+    { label: '机票及改签', ...transport },
+    { label: '住宿', amountFen: hotel.amountFen, deltaFen: hotel.deltaFen },
+    { label: '杂费', ...incidentals },
+  ] };
+  return { keys, result, engineVersion: tripRuleEngineVersion, recomputed } as const;
+}
+
+export function calculateTripChange(baseline: TripBaseline, schedule: TripSchedule, lodging: 'standard' | 'agreement', policy: TripPolicyInput) {
+  return recalculateTripChange(baseline, schedule, lodging, policy).result;
+}

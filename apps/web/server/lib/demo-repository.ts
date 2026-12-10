@@ -1,13 +1,14 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { AppEventSchema, RunSnapshotSchema, type AppEvent, type DemoTrip, type RunReference,
-  type RunSnapshot, type SessionDetail, type SessionSummary } from '@travelflow/shared/protocol';
+  type RunSnapshot, type SessionBranch, type SessionDetail, type SessionSummary } from '@travelflow/shared/protocol';
 import { reduceRun } from '@travelflow/shared/run-state';
 import type { Scope } from './demo-identity';
 import { fail } from './demo-http';
 import { transaction } from './sqlite';
 
-const sessionColumns = `s.id, s.kind, s.title, s.branch_id AS branchId, s.trip_id AS tripId, s.head_id AS headId, s.latest_run_id AS latestRunId`;
+const sessionColumns = `COALESCE(s.root_session_id, s.id) AS id, s.kind, s.title, s.branch_id AS branchId, s.trip_id AS tripId,
+  s.head_id AS headId, s.latest_run_id AS latestRunId`;
 const tripColumns = `id, title, from_city AS fromCity, to_city AS toCity, start_date AS startDate, end_date AS endDate,
   estimated_fen AS estimatedFen, budget_fen AS budgetFen, 'in_progress' AS status`;
 const now = () => new Date().toISOString();
@@ -29,41 +30,76 @@ export function tripDetail(db: DatabaseSync, scope: Scope, id: string) {
 export function listSessions(db: DatabaseSync, scope: Scope, kind: SessionSummary['kind']) {
   return db.prepare(`SELECT ${sessionColumns}, r.status AS latestStatus, s.updated_at AS updatedAt
     FROM demo_sessions s LEFT JOIN demo_runs r ON r.id = s.latest_run_id
-    WHERE s.tenant_id = ? AND s.actor_id = ? AND s.kind = ? ORDER BY s.updated_at DESC, s.id DESC`)
+    WHERE s.tenant_id = ? AND s.actor_id = ? AND s.kind = ? AND s.root_session_id IS NULL ORDER BY s.updated_at DESC, s.id DESC`)
     .all(...owner(scope), kind) as unknown as SessionSummary[];
 }
 
 export function listAllSessions(db: DatabaseSync, scope: Scope, limit = 6) {
   return db.prepare(`SELECT ${sessionColumns}, r.status AS latestStatus, s.updated_at AS updatedAt
     FROM demo_sessions s LEFT JOIN demo_runs r ON r.id = s.latest_run_id
-    WHERE s.tenant_id = ? AND s.actor_id = ? ORDER BY s.updated_at DESC, s.id DESC LIMIT ?`)
+    WHERE s.tenant_id = ? AND s.actor_id = ? AND s.root_session_id IS NULL ORDER BY s.updated_at DESC, s.id DESC LIMIT ?`)
     .all(...owner(scope), limit) as unknown as SessionSummary[];
 }
 
-export function readSession(db: DatabaseSync, scope: Scope, id: string) {
-  const row = db.prepare(`SELECT ${sessionColumns} FROM demo_sessions s WHERE s.tenant_id = ? AND s.actor_id = ? AND s.id = ?`)
-    .get(...owner(scope), id);
+export function readSessionBranch(db: DatabaseSync, scope: Scope, id: string, branchId?: string) {
+  const row = db.prepare(`SELECT ${sessionColumns}, s.id AS rowId FROM demo_sessions s
+    WHERE s.tenant_id = ? AND s.actor_id = ? AND COALESCE(s.root_session_id, s.id) = ?
+      AND ((? IS NULL AND s.root_session_id IS NULL) OR s.branch_id = ?)`)
+    .get(...owner(scope), id, branchId ?? null, branchId ?? null);
   if (!row) fail(404, 'SESSION_NOT_FOUND', '未找到该会话');
-  return row as unknown as SessionSummary;
+  return row as unknown as SessionSummary & { rowId: string };
 }
 
-export function readSessionDetail(db: DatabaseSync, scope: Scope, id: string): SessionDetail {
-  const session = readSession(db, scope, id);
-  const recent = db.prepare(`SELECT r.snapshot_json FROM demo_runs r JOIN demo_sessions s ON s.id = r.session_id
-    AND s.branch_id = r.branch_id WHERE s.tenant_id = ? AND s.actor_id = ? AND s.kind = ? AND s.id = ?
-    AND r.status <> 'running' ORDER BY r.rowid DESC LIMIT 12`).all(...owner(scope), session.kind, id);
+export function readSession(db: DatabaseSync, scope: Scope, id: string, branchId?: string) {
+  const { rowId: _rowId, ...session } = readSessionBranch(db, scope, id, branchId);
+  return session;
+}
+
+const branchLineage = `WITH RECURSIVE lineage(row_id, before_rowid) AS (
+    VALUES (?, NULL)
+    UNION ALL
+    SELECT parent.id, r.rowid FROM lineage l JOIN demo_sessions s ON s.id = l.row_id
+    JOIN demo_sessions parent ON parent.branch_id = s.parent_branch_id
+    JOIN demo_session_checkpoints cp ON cp.node_id = s.fork_node_id AND cp.session_row_id = parent.id
+    JOIN demo_runs r ON r.id = cp.run_id AND r.session_id = parent.id
+  )`;
+
+export function branchHistory(db: DatabaseSync, scope: Scope, sessionRowId: string, limit: number) {
+  return db.prepare(`${branchLineage} SELECT r.snapshot_json FROM lineage l JOIN demo_runs r ON r.session_id = l.row_id
+  JOIN demo_sessions s ON s.id = l.row_id WHERE s.tenant_id = ? AND s.actor_id = ?
+    AND (l.before_rowid IS NULL OR r.rowid < l.before_rowid) AND r.status <> 'running'
+  ORDER BY r.rowid DESC LIMIT ?`).all(sessionRowId, ...owner(scope), limit)
+    .map(({ snapshot_json }) => RunSnapshotSchema.parse(JSON.parse(String(snapshot_json))));
+}
+
+export function branchConfirmations(db: DatabaseSync, scope: Scope, sessionRowId: string) {
+  return db.prepare(`${branchLineage} SELECT a.id FROM lineage l JOIN demo_runs r ON r.session_id = l.row_id
+    JOIN demo_sessions s ON s.id = l.row_id JOIN demo_trip_actions a ON a.run_id = r.id
+    JOIN demo_trip_action_audit audit ON audit.action_id = a.id AND audit.status = 'applied'
+    WHERE s.tenant_id = ? AND s.actor_id = ? AND a.tenant_id = s.tenant_id AND a.actor_id = s.actor_id
+      AND (l.before_rowid IS NULL OR r.rowid < l.before_rowid)
+    ORDER BY a.rowid DESC LIMIT 8`).all(sessionRowId, ...owner(scope)).map(({ id }) => String(id));
+}
+
+export function readSessionDetail(db: DatabaseSync, scope: Scope, id: string, branchId?: string): SessionDetail {
+  const { rowId, ...session } = readSessionBranch(db, scope, id, branchId);
+  const recent = branchHistory(db, scope, rowId, 12).reverse();
   if (session.kind === 'policy') {
-    const policyHistory = recent.toReversed().map((row) => {
-      const { runId, messages, blocks } = RunSnapshotSchema.parse(JSON.parse(String(row.snapshot_json)));
-      return { runId, messages, blocks };
-    });
+    const policyHistory = recent.map(({ runId, messages, blocks }) => ({ runId, messages, blocks }));
     return { ...session, policyHistory };
   }
-  const travelHistory = recent.toReversed().map((row) => {
-    const { runId, messages, blocks, status, mode, revision, errorCode } = RunSnapshotSchema.parse(JSON.parse(String(row.snapshot_json)));
-    return { runId, messages, blocks, status, mode, revision, ...(errorCode ? { errorCode } : {}) };
+  const travelHistory = recent.map(({ runId, messages, blocks, status, mode, revision, errorCode }) =>
+    ({ runId, messages, blocks, status, mode, revision, ...(errorCode ? { errorCode } : {}) }));
+  const branches = db.prepare(`SELECT branch_id AS branchId, parent_branch_id AS parentBranchId, fork_node_id AS forkNodeId,
+    head_id AS headId FROM demo_sessions WHERE tenant_id = ? AND actor_id = ?
+    AND COALESCE(root_session_id, id) = ? ORDER BY rowid`).all(...owner(scope), id) as unknown as SessionBranch[];
+  const checkpoints = db.prepare(`SELECT node_id, run_id, revision, snapshot_json FROM demo_session_checkpoints
+    WHERE session_row_id = ? ORDER BY rowid DESC LIMIT 24`).all(rowId).map((row) => {
+    const saved = RunSnapshotSchema.parse(JSON.parse(String(row.snapshot_json)));
+    return { nodeId: String(row.node_id), runId: String(row.run_id), revision: Number(row.revision),
+      label: Array.from(saved.messages.findLast(({ role }) => role === 'user')?.text ?? '行程试算').slice(0, 48).join('') };
   });
-  return { ...session, travelHistory };
+  return { ...session, travelHistory, branches, checkpoints };
 }
 
 export function writeOnce<T>(db: DatabaseSync, scope: Scope, command: string, key: string, body: unknown, run: () => T) {
@@ -110,14 +146,15 @@ export function recentPolicyRuns(db: DatabaseSync, scope: Scope, sessionId: stri
 export type EventBody<T extends AppEvent = AppEvent> = T extends AppEvent ? Pick<T, 'type' | 'payload'> : never;
 
 // Called inside a short transaction. The snapshot and the event row advance together.
-function append(db: DatabaseSync, state: RunSnapshot, bodies: EventBody[]) {
+export function appendRunEvents(db: DatabaseSync, state: RunSnapshot, bodies: EventBody[]) {
   let snapshot = state;
   let updatedAt = now();
   for (const body of bodies) {
     updatedAt = now();
     const { runId, sessionId, branchId, revision, lastSeq } = snapshot;
     const event = AppEventSchema.parse({
-      ...body, schemaVersion: 1, runId, sessionId, branchId, revision, seq: lastSeq + 1, at: updatedAt,
+      ...body, schemaVersion: 1, runId, sessionId, branchId,
+      revision: body.type === 'revision.changed' ? revision + 1 : revision, seq: lastSeq + 1, at: updatedAt,
     });
     const updated = reduceRun(snapshot, event);
     if (!updated) throw new Error('Invalid stored Run transition');
@@ -134,7 +171,7 @@ function append(db: DatabaseSync, state: RunSnapshot, bodies: EventBody[]) {
 export function insertRun(db: DatabaseSync, scope: Scope, input: {
   sessionId: string; branchId: string; expectedHeadId: string | null; input: string; kind?: SessionSummary['kind'];
 }, options: { mode?: RunSnapshot['mode']; policySnapshotId?: string } = {}): RunReference {
-  const session = readSession(db, scope, input.sessionId);
+  const session = readSessionBranch(db, scope, input.sessionId, input.branchId);
   if (session.branchId !== input.branchId || session.kind !== (input.kind ?? 'travel')) fail(404, 'BRANCH_NOT_FOUND', '未找到该会话分支');
   if (session.headId !== input.expectedHeadId) fail(409, 'HEAD_CHANGED', '会话已经更新，请刷新后重试');
   const active = db.prepare(`SELECT 1 FROM demo_runs WHERE branch_id = ? AND status IN ('running', 'waiting_approval')`)
@@ -149,11 +186,11 @@ export function insertRun(db: DatabaseSync, scope: Scope, input: {
   };
   const at = now();
   db.prepare('INSERT INTO demo_runs VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
-    .run(runId, session.id, session.branchId, state.status, state.revision, 0, JSON.stringify(state), at, at);
+    .run(runId, session.rowId, session.branchId, state.status, state.revision, 0, JSON.stringify(state), at, at);
   db.prepare(`UPDATE demo_sessions SET head_id = ?, latest_run_id = ?, title = ?, updated_at = ?
     WHERE id = ? AND tenant_id = ? AND actor_id = ?`).run(messageId, runId,
-    session.headId ? session.title : Array.from(input.input).slice(0, 28).join(''), at, session.id, ...owner(scope));
-  append(db, state, [{ type: 'run.started', payload: { mode: state.mode } }]);
+    session.headId ? session.title : Array.from(input.input).slice(0, 28).join(''), at, session.rowId, ...owner(scope));
+  appendRunEvents(db, state, [{ type: 'run.started', payload: { mode: state.mode } }]);
   return { runId, snapshotUrl: `/api/runs/${runId}/snapshot`, eventsUrl: `/api/runs/${runId}/events` };
 }
 
@@ -163,19 +200,27 @@ export function advanceRun(db: DatabaseSync, scope: Scope, runId: string, bodies
     const { snapshot } = readRun(db, scope, runId);
     if (snapshot.status !== 'running' || (options.expectedRevision !== undefined && snapshot.revision !== options.expectedRevision)) return false;
     options.save?.();
-    const next = append(db, snapshot, bodies);
-    const lastMessage = next.messages.at(-1);
-    if (next.status === 'succeeded' && lastMessage?.complete && lastMessage.role === 'assistant') {
-      db.prepare('UPDATE demo_sessions SET head_id = ?, updated_at = ? WHERE id = ? AND tenant_id = ? AND actor_id = ?')
-        .run(lastMessage.id, now(), next.sessionId, ...owner(scope));
-    }
+    const next = appendRunEvents(db, snapshot, bodies);
+    if (next.status === 'succeeded') completeCheckpoint(db, scope, next);
     return true;
   });
 }
 
+export function completeCheckpoint(db: DatabaseSync, scope: Scope, next: RunSnapshot) {
+  const lastMessage = next.messages.at(-1);
+  if (!lastMessage?.complete || lastMessage.role !== 'assistant') return;
+  const session = readSessionBranch(db, scope, next.sessionId, next.branchId);
+  db.prepare('UPDATE demo_sessions SET head_id = ?, updated_at = ? WHERE id = ? AND tenant_id = ? AND actor_id = ?')
+    .run(lastMessage.id, now(), session.rowId, ...owner(scope));
+  if (session.kind === 'travel') {
+    db.prepare(`INSERT INTO demo_session_checkpoints VALUES (?, ?, ?, ?, ?)
+      ON CONFLICT (run_id, revision) DO NOTHING`).run(lastMessage.id, session.rowId, next.runId, next.revision, JSON.stringify(next));
+  }
+}
+
 export function restoreRuns(db: DatabaseSync) {
   const interrupted = db.prepare("SELECT snapshot_json FROM demo_runs WHERE status = 'running'").all();
-  for (const row of interrupted) transaction(db, () => append(db, RunSnapshotSchema.parse(JSON.parse(String(row.snapshot_json))),
+  for (const row of interrupted) transaction(db, () => appendRunEvents(db, RunSnapshotSchema.parse(JSON.parse(String(row.snapshot_json))),
     [{ type: 'run.status', payload: { status: 'interrupted', errorCode: 'SERVER_RESTART' } }]));
   db.prepare(`DELETE FROM demo_run_events WHERE run_id IN (SELECT id FROM demo_runs
     WHERE status NOT IN ('running', 'waiting_approval') AND updated_at <= ?)`).run(new Date(Date.now() - historyDays).toISOString());

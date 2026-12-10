@@ -13,6 +13,7 @@ const demoAccounts = [
 ] as const;
 
 export const publicDemoAccount = { id: 'chen-yu', name: '陈宇', organization: '澜序科技' };
+export const demoFinanceAccount = { id: 'test-finance', name: '财务测试账号', organization: '澜序科技' };
 
 export async function openDemoDatabase(path: string, testAccounts: boolean) {
   const storage = useStorage<string>('assets:demo-migrations');
@@ -40,6 +41,14 @@ export async function openDemoDatabase(path: string, testAccounts: boolean) {
       db.prepare(`INSERT INTO demo_trip_change_terms VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT (tenant_id, trip_id) DO NOTHING`).run('lanxu', 'TRIP-001', '2026-12-02', '2026-12-03', 1,
         120000, 90000, 40000, 35000, 45000, 28000, 2500, 500000);
+      db.exec(`INSERT INTO demo_budget_pools (tenant_id, project_id, budget_month, remaining_fen)
+        SELECT tenant_id, 'customer-delivery', '2026-12', project_available_fen FROM demo_trip_change_terms
+        WHERE tenant_id = 'lanxu' AND trip_id = 'TRIP-001' ON CONFLICT DO NOTHING;
+        INSERT INTO demo_trip_budget_refs
+        SELECT tenant_id, trip_id, 'customer-delivery', '2026-12' FROM demo_trip_change_terms
+        WHERE tenant_id = 'lanxu' AND trip_id = 'TRIP-001' ON CONFLICT DO NOTHING;
+        INSERT INTO demo_finance_project_access
+        SELECT tenant_id, actor_id, 'customer-delivery' FROM demo_people WHERE account_id = 'test-finance' ON CONFLICT DO NOTHING;`);
       db.prepare('DELETE FROM demo_logins WHERE expires_at <= ?').run(Date.now());
       if (!testAccounts) db.exec(`DELETE FROM demo_logins WHERE (tenant_id, actor_id) IN
         (SELECT tenant_id, actor_id FROM demo_people WHERE account_id <> 'chen-yu')`);

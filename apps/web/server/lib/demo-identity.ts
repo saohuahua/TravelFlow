@@ -8,6 +8,8 @@ const loginCookie = 'travelflow_session';
 const sessionSeconds = 8 * 60 * 60;
 const tokenHash = (token: string) => createHash('sha256').update(token).digest('hex');
 export type Scope = Pick<Identity, 'tenantId' | 'actorId'>;
+export type FinanceIdentity = Omit<Identity, 'role'> & { role: 'finance' };
+export type SignedInIdentity = Identity | FinanceIdentity;
 
 function secureCookie(event: H3Event) {
   const configured = useRuntimeConfig(event).demoOrigin;
@@ -32,14 +34,19 @@ export function demoLogout(event: H3Event, db: DatabaseSync) {
   deleteCookie(event, loginCookie, { path: '/', secure: secureCookie(event) });
 }
 
-export function currentEmployee(event: H3Event, db: DatabaseSync): Identity {
+export function currentIdentity(event: H3Event, db: DatabaseSync): SignedInIdentity {
   const token = getCookie(event, loginCookie);
   if (!token || !/^[a-f0-9]{64}$/.test(token)) fail(401, 'SIGN_IN_REQUIRED', '请先登录');
   const row = db.prepare(`SELECT p.tenant_id AS tenantId, p.actor_id AS actorId, p.organization, p.name, p.department,
     p.level, p.role, p.compact FROM demo_logins l JOIN demo_people p USING (tenant_id, actor_id)
     WHERE l.token_hash = ? AND l.expires_at > ?`).get(tokenHash(token), Date.now());
   if (!row) fail(401, 'SIGN_IN_REQUIRED', '登录已过期');
-  if (row.role !== 'employee') fail(403, 'EMPLOYEE_REQUIRED', '当前身份无法访问员工工作台');
-  const identity = row as unknown as Omit<Identity, 'compact' | 'dataSource'> & { compact: number };
+  const identity = row as unknown as Omit<SignedInIdentity, 'compact' | 'dataSource'> & { compact: number };
   return { ...identity, compact: identity.compact === 1, dataSource: 'demo' };
+}
+
+export function currentEmployee(event: H3Event, db: DatabaseSync): Identity {
+  const identity = currentIdentity(event, db);
+  if (identity.role !== 'employee') fail(403, 'EMPLOYEE_REQUIRED', '当前身份无法访问员工工作台');
+  return identity;
 }

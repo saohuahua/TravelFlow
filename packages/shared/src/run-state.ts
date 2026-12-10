@@ -51,6 +51,8 @@ export function reduceRun(state: RunSnapshot, event: AppEvent): RunSnapshot | nu
     ] };
     case 'approval.resolved': return { ...next, approvals: state.approvals.map((approval) => approval.actionId === event.payload.actionId
       ? { ...approval, status: event.payload.status } : approval) };
+    case 'steering.accepted': return event.payload.summary ? { ...next, messages: [...state.messages,
+      { id: event.payload.steeringId, role: 'user', text: event.payload.summary, complete: true }] } : next;
     default: return next;
   }
 }

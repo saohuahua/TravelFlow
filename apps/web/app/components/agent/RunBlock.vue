@@ -2,9 +2,9 @@
 import { AlertTriangle, Circle, CircleCheck, CircleX, LoaderCircle } from 'lucide-vue-next';
 import type { AgentUIBlock } from '@travelflow/shared/protocol';
 
-defineProps<{ block: AgentUIBlock; runId: string }>();
+defineProps<{ block: AgentUIBlock; runId: string; canPropose?: boolean; canResolve?: boolean }>();
+const emit = defineEmits<{ updated: [] }>();
 const labels = { pending: '待处理', running: '进行中', succeeded: '已完成', failed: '失败', skipped: '已跳过' };
-const approvalStates = { pending: '待确认', applied: '已生效', rejected: '已拒绝', stale: '已过期', expired: '已超时' };
 </script>
 
 <template>
@@ -22,15 +22,13 @@ const approvalStates = { pending: '待确认', applied: '已生效', rejected: '
     </div>
   </UiCard>
   <TripImpact v-else-if="block.kind === 'trip_change_impact'" :impact="block.data" :run-id="runId" />
-  <TripScenarios v-else-if="block.kind === 'scenario_compare'" :scenarios="block.data.scenarios" :run-id="runId" />
+  <template v-else-if="block.kind === 'scenario_compare'">
+    <TripScenarios :scenarios="block.data.scenarios" :run-id="runId" />
+    <TripPropose v-if="canPropose" :key="block.revision" :scenarios="block.data.scenarios" :run-id="runId"
+      :revision="block.revision" @updated="emit('updated')" />
+  </template>
   <PolicyEvidence v-else-if="block.kind === 'policy_evidence'" :sources="block.data.refs" :level="block.data.level" />
-  <UiCard v-else-if="block.kind === 'approval_action'" as="section" aria-label="确认动作" class="grid gap-2 px-4 py-3 text-sm">
-    <div class="flex items-center justify-between gap-2">
-      <span class="font-semibold">待审批变更</span>
-      <span class="rounded bg-muted px-2 py-0.5 text-xs font-medium text-muted-foreground">{{ approvalStates[block.data.status] }}</span>
-    </div>
-    <p class="text-muted-foreground">{{ block.data.summary }}</p>
-  </UiCard>
+  <TripApproval v-else-if="block.kind === 'approval_action'" :action="block.data" :can-resolve="Boolean(canResolve)" @updated="emit('updated')" />
   <UiCard v-else-if="block.kind === 'receipt_timeline'" as="section" aria-label="凭证时间线" class="grid gap-2 px-4 py-3 text-sm">
     <h3 class="font-semibold">凭证时间线</h3>
     <ul class="divide-y divide-border">

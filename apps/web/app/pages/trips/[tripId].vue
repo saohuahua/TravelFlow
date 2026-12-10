@@ -150,6 +150,21 @@ const tierLabel = computed(() => terms.value?.cityTier === 1 ? '一线城市' : 
           </div>
         </UiCard>
 
+        <UiCard v-if="data.changeRequests.length" as="section" aria-labelledby="change-requests-heading" class="overflow-hidden">
+          <h2 id="change-requests-heading" class="border-b border-border bg-muted/40 px-5 py-3 text-sm font-semibold">行程变更申请</h2>
+          <ul class="divide-y divide-border text-sm">
+            <li v-for="item in data.changeRequests" :key="item.id" class="flex flex-wrap items-center justify-between gap-2 px-5 py-3">
+              <div>
+                <p class="font-medium">{{ item.title }}</p>
+                <p class="text-xs text-muted-foreground">返程 {{ item.returnDate }} · {{ money(item.totalFen) }}</p>
+              </div>
+              <span class="rounded bg-muted px-2 py-1 text-xs">
+                {{ { pending: '待财务批准', approved: '已批准', rejected: '已拒绝', stale: '已失效', expired: '已过期' }[item.status] }}
+              </span>
+            </li>
+          </ul>
+        </UiCard>
+
         <UiCard as="section" aria-labelledby="reimburse-heading" class="p-5">
           <div class="flex items-start gap-3">
             <FileCheck2 class="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden="true" />

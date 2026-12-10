@@ -14,7 +14,7 @@ function returnPath() {
   const target = route.query.next;
   if (typeof target !== 'string' || !target.startsWith('/') || target.startsWith('//')) return '/home';
   const url = new URL(target, 'https://workstation.invalid');
-  if (url.origin !== 'https://workstation.invalid' || !['/home', '/agent', '/ask', '/trips', '/profile', '/policies'].includes(url.pathname)) return '/home';
+  if (url.origin !== 'https://workstation.invalid' || !['/home', '/agent', '/ask', '/trips', '/profile', '/policies', '/finance'].includes(url.pathname)) return '/home';
   return `${url.pathname}${url.search}`;
 }
 
@@ -24,7 +24,7 @@ async function signIn(accountId: string) {
   error.value = '';
   try {
     await $fetch('/api/auth/demo', { method: 'POST', body: { accountId } });
-    await navigateTo(returnPath(), { replace: true });
+    await navigateTo(accountId === 'test-finance' ? '/finance' : returnPath(), { replace: true });
   } catch { error.value = '无法登录，请重试。'; }
   finally { pending.value = false; }
 }

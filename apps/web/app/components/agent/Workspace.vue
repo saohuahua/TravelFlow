@@ -2,7 +2,7 @@
 import { ArrowDown, ArrowRight, ArrowUpRight, BookOpen, BriefcaseBusiness, History, PanelRight, Sparkles } from 'lucide-vue-next';
 import type { EmployeeAllowances, PolicySource } from '@travelflow/shared/policy';
 import type { AgentUIBlock, DemoTrip, Identity, RunReference, SessionDetail, SessionSummary } from '@travelflow/shared/protocol';
-import type { TripOverview } from '@travelflow/shared/trip';
+import type { TripOverview, TripSteering } from '@travelflow/shared/trip';
 import { isRunActive } from '@travelflow/shared/run-state';
 import { errorStatus, money, moneyChange } from '~/lib/ui';
 
@@ -25,6 +25,7 @@ const mounted = ref(false);
 const historyOpen = ref(false);
 const selecting = ref(false);
 const sending = ref(false);
+const steering = ref(false);
 const selectionError = ref('');
 const submitError = ref('');
 const nearBottom = ref(true);
@@ -46,6 +47,45 @@ const { data: tripOverview } = await useAsyncData(
 );
 
 const running = computed(() => snapshot.value?.status === 'running');
+const editableTrial = computed(() => !policy && snapshot.value?.runId === session.value?.latestRunId
+  && snapshot.value?.status === 'succeeded' && !snapshot.value.approvals.some(({ status }) => status === 'applied'));
+const canSteer = computed(() => !policy && snapshot.value && snapshot.value.runId === session.value?.latestRunId
+  && (snapshot.value.status === 'running' || (editableTrial.value
+    && snapshot.value.blocks.some(({ kind }) => kind === 'scenario_compare' || kind === 'missing_information'))));
+
+async function adjustTrial(intent: TripSteering['intent']) {
+  const current = snapshot.value;
+  if (!canSteer.value || !current || steering.value) return;
+  steering.value = true;
+  submitError.value = '';
+  try {
+    await $fetch(`/api/runs/${encodeURIComponent(current.runId)}/steering`, { method: 'POST',
+      headers: { 'Idempotency-Key': crypto.randomUUID() }, body: { expectedRevision: current.revision, intent } });
+    if (snapshot.value?.runId === current.runId) retry();
+  } catch (cause) {
+    if (snapshot.value?.runId !== current.runId) return;
+    const status = errorStatus(cause);
+    submitError.value = status === 422 ? '请先提供有效的会议延期日期。'
+      : status === 409 ? '行程或试算已更新，请核对最新状态后再调整。' : '调整暂未送达，请重试。';
+    if (status === 409) retry();
+  } finally { steering.value = false; }
+}
+
+async function cancelTrial() {
+  const current = snapshot.value;
+  if (!current || !running.value || steering.value) return;
+  steering.value = true;
+  submitError.value = '';
+  try {
+    await $fetch(`/api/runs/${encodeURIComponent(current.runId)}/cancel`, { method: 'POST',
+      headers: { 'Idempotency-Key': crypto.randomUUID() }, body: { expectedRevision: current.revision } });
+    if (snapshot.value?.runId === current.runId) retry();
+  } catch (cause) {
+    if (snapshot.value?.runId !== current.runId) return;
+    submitError.value = errorStatus(cause) === 409 ? '这轮试算已结束。' : '暂时无法取消，请重试。';
+    retry();
+  } finally { steering.value = false; }
+}
 const turns = computed(() => {
   const current = snapshot.value;
   if (!current) return [];
@@ -85,8 +125,9 @@ const quickPrompts = computed(() => policy
     ]);
 
 const blocked = computed(() => selecting.value || !!selectionError.value || connection.value === 'connecting'
-  || connection.value === 'recovering' || (snapshot.value ? isRunActive(snapshot.value.status) : Boolean(runId.value)));
-const viewKey = computed(() => sessionId.value ?? `new:${queryString(route.query.trip) ?? ''}`);
+  || connection.value === 'recovering' || (snapshot.value
+    ? (policy ? isRunActive(snapshot.value.status) : snapshot.value.status === 'running') : Boolean(runId.value)));
+const viewKey = computed(() => sessionId.value ? `${sessionId.value}:${branchId.value ?? ''}` : `new:${queryString(route.query.trip) ?? ''}`);
 const draftsKey = computed(() => `travelflow:draft:${identity.value?.tenantId}:${identity.value?.actorId}:${policy ? 'policy:' : ''}${viewKey.value}`);
 
 let selection = 0;
@@ -125,7 +166,7 @@ async function loadSelection() {
   const controller = new AbortController();
   selectionLookup = controller;
   try {
-    const selected = await $fetch<SessionDetail>(`/api/sessions/${encodeURIComponent(id)}`, { signal: controller.signal });
+    const selected = await $fetch<SessionDetail>(`/api/sessions/${encodeURIComponent(id)}`, { query: { branch }, signal: controller.signal });
     if (epoch !== selection) return;
     if (selected.kind !== props.kind || (branch && branch !== selected.branchId)) {
       selectionError.value = '这个会话分支无法打开。';
@@ -145,6 +186,19 @@ async function loadSelection() {
 
 watch([mounted, sessionId, branchId, runId], () => { if (mounted.value) void loadSelection(); });
 onScopeDispose(() => selectionLookup?.abort());
+
+watch(() => snapshot.value?.status, (status) => {
+  const current = snapshot.value;
+  if (policy || !current || status !== 'succeeded' || current.runId !== session.value?.latestRunId) return;
+  const epoch = selection;
+  void $fetch<SessionDetail>(`/api/sessions/${encodeURIComponent(current.sessionId)}`, { query: { branch: current.branchId } })
+    .then((updated) => { if (epoch === selection && snapshot.value?.lastSeq === current.lastSeq) session.value = updated; }, () => {});
+});
+
+function chooseBranch(branch: string, run?: string) {
+  if (!session.value) return;
+  return navigateTo({ path, query: { session: session.value.id, branch, ...(run ? { run } : {}) } });
+}
 
 function newSession() {
   historyOpen.value = false;
@@ -174,7 +228,7 @@ async function send() {
   try {
     if (!submission.body) {
       const target = id
-        ? await $fetch<SessionSummary>(`/api/sessions/${encodeURIComponent(id)}`)
+        ? await $fetch<SessionSummary>(`/api/sessions/${encodeURIComponent(id)}`, { query: { branch: branchId.value } })
         : await $fetch<SessionSummary>('/api/sessions', {
           method: 'POST', body: { kind: props.kind, ...(linkedTrip ? { tripId: linkedTrip } : {}) },
           headers: { 'Idempotency-Key': submission.sessionKey },
@@ -257,6 +311,7 @@ function useSuggestion() {
           </p>
         </div>
 
+        <AgentBranches v-if="!policy && session" :key="session.branchId" :session="session" @choose="chooseBranch" @created="chooseBranch" />
         <template v-if="policy">
           <UiAdaptivePanel title="制度参考" description="查看个人常用差旅标准与当前会话引用条款">
             <template #trigger>
@@ -346,12 +401,15 @@ function useSuggestion() {
                 <span class="sr-only">{{ message.role === 'user' ? '你：' : `${heading}：` }}</span>{{ message.text }}
               </div>
             </div>
-            <AgentRunBlock v-for="block in turn.blocks" :key="block.id" :block="block" :run-id="turn.runId" />
+            <AgentRunBlock v-for="block in turn.blocks" :key="block.id" :block="block" :run-id="turn.runId"
+              :can-propose="editableTrial && turn.runId === snapshot.runId"
+              :can-resolve="turn.runId === snapshot.runId && snapshot.status === 'waiting_approval'" @updated="retry" />
           </template>
           <p v-if="unsupported" class="text-sm text-muted-foreground" role="status">当前无法显示部分卡片。</p>
           <p v-if="snapshot.status === 'interrupted' || snapshot.status === 'failed'" class="text-sm text-[var(--risk)]" role="status">
             {{ snapshot.status === 'interrupted' ? '服务重启使本次运行中断。' : snapshot.errorCode === 'TRIP_BASE_CHANGED' ? '原行程已更新，请重新试算。' : '本次运行失败。' }} 已保留会话，可以重新发送。
           </p>
+          <p v-if="snapshot.status === 'cancelled'" class="text-sm text-muted-foreground" role="status">本轮试算已取消。</p>
         </div>
       </div>
 
@@ -361,8 +419,13 @@ function useSuggestion() {
         <div v-else-if="connection === 'error'" class="mb-2 flex items-center gap-2 text-sm text-[var(--risk)]" role="status">
           无法读取运行状态<UiButton variant="outline" @click="retry">重新连接</UiButton>
         </div>
-        <p v-else-if="running" class="mb-2 text-sm text-muted-foreground" role="status">{{ policy ? '正在核对制度…' : '正在核对行程…' }}</p>
+        <div v-else-if="running" class="mb-2 flex items-center justify-between gap-2 text-sm text-muted-foreground">
+          <p role="status">{{ policy ? '正在核对制度…' : (snapshot?.revision ?? 1) > 1 ? '正在重新试算…' : '正在核对行程…' }}</p>
+          <UiButton v-if="!policy" variant="outline" :disabled="steering" @click="cancelTrial">取消试算</UiButton>
+        </div>
+        <p v-else-if="snapshot?.status === 'waiting_approval'" class="mb-2 text-sm text-muted-foreground">发送新的试算要求会撤回本分支的待审申请。</p>
         <p v-if="submitError" class="mb-2 text-sm text-[var(--risk)]" role="alert">{{ submitError }}</p>
+        <TripSteering v-if="canSteer" :pending="steering" @adjust="adjustTrial" />
         <AgentPromptInput ref="composer" v-model="draft" :blocked="blocked" :pending="sending"
           :label="policy ? '制度问题' : undefined" :placeholder="policy ? '输入要查询的差旅制度…' : undefined" @send="send" />
       </footer>

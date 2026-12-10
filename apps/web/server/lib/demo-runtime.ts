@@ -3,17 +3,21 @@ import { setTimeout as delay } from 'node:timers/promises';
 import type { DatabaseSync } from 'node:sqlite';
 import type { Identity } from '@travelflow/shared/protocol';
 import { planQuestion } from '@travelflow/ai-core/policy/retrieval';
-import { runTripHarness } from '@travelflow/ai-core/trip/harness';
+import { runTripHarness, type TripTrial } from '@travelflow/ai-core/trip/harness';
+import { compactTripContext } from '@travelflow/ai-core/trip/context';
+import { policyHash } from '@travelflow/ai-core/policy/rules';
 import { getRouterParam, type H3Event } from 'h3';
 import { openDemoDatabase } from './demo-db';
-import { currentEmployee } from './demo-identity';
-import { advanceRun, listTrips, readRun, readSession, recentPolicyRuns, restoreRuns, tripDetail, type EventBody } from './demo-repository';
+import { currentIdentity } from './demo-identity';
+import { advanceRun, branchConfirmations, branchHistory, listTrips, readRun, readSessionBranch, recentPolicyRuns, restoreRuns, tripDetail, type EventBody } from './demo-repository';
 import { api, fail } from './demo-http';
 import { answerPolicy } from './policy-answer';
-import { prepareComparison, readHotelPolicy, readTripFixture, saveTripComparison, type TripFixture } from './trip-store';
+import { lastBranchTrial, prepareComparison, readHotelPolicy, readTripCheckpoint, readTripFixture, saveTripComparison, type TripFixture } from './trip-store';
+import { loadSteering } from './trip-steering';
 
 let database: Promise<DatabaseSync> | undefined;
-const activeRuns = new Set<AbortController>();
+const activeRuns = new Map<string, AbortController>();
+const readyTrials = new Map<string, { revision: number; trial: TripTrial }>();
 const notifications = new EventEmitter().setMaxListeners(0);
 
 export function getDemoDatabase(event?: H3Event) {
@@ -26,19 +30,36 @@ export function getDemoDatabase(event?: H3Event) {
 }
 
 export async function closeDemoDatabase() {
-  for (const run of activeRuns) run.abort();
+  for (const run of activeRuns.values()) run.abort();
   activeRuns.clear();
+  readyTrials.clear();
   const instance = database;
   database = undefined;
   await instance?.then((db) => db.close(), () => {});
 }
 
-export function employeeApi<T>(handler: (event: H3Event, db: DatabaseSync, scope: ReturnType<typeof currentEmployee>) => T) {
+export function signedInApi<T>(handler: (event: H3Event, db: DatabaseSync, scope: ReturnType<typeof currentIdentity>) => T) {
   return api(async (event) => {
     if (!useRuntimeConfig(event).demoEnabled) fail(401, 'SIGN_IN_REQUIRED', '请先登录');
     const db = await getDemoDatabase(event);
-    return handler(event, db, currentEmployee(event, db));
+    return handler(event, db, currentIdentity(event, db));
   });
+}
+
+export function employeeApi<T>(handler: (event: H3Event, db: DatabaseSync, scope: Identity) => T) {
+  return signedInApi((event, db, identity) => {
+    if (identity.role !== 'employee') fail(403, 'EMPLOYEE_REQUIRED', '当前身份无法访问员工工作台');
+    return handler(event, db, identity);
+  });
+}
+
+export function publishRunChange(runId: string) {
+  notifications.emit(runId);
+}
+
+export function stopRunWork(runId: string, revision: number) {
+  activeRuns.get(`${runId}:${revision}`)?.abort();
+  publishRunChange(runId);
 }
 
 export function resourceId(event: H3Event) {
@@ -48,26 +69,44 @@ export function resourceId(event: H3Event) {
 }
 
 function scheduleRun(db: DatabaseSync, identity: Identity, runId: string, failureCode: string,
-  work: (signal: AbortSignal, shutdown: AbortSignal) => Promise<void>) {
+  work: (signal: AbortSignal, shutdown: AbortSignal) => Promise<void>, expectedRevision?: number) {
   const controller = new AbortController();
-  activeRuns.add(controller);
+  const taskId = `${runId}:${expectedRevision ?? 1}`;
+  activeRuns.set(taskId, controller);
   const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(60_000)]);
   setImmediate(() => void work(signal, controller.signal).catch((cause) => {
     if (controller.signal.aborted) return;
     try {
       const errorCode = cause instanceof Error && cause.message === 'TRIP_BASE_CHANGED' ? 'TRIP_BASE_CHANGED' : failureCode;
-      advanceRun(db, identity, runId, [{ type: 'run.status', payload: { status: 'failed', errorCode } }]);
+      advanceRun(db, identity, runId, [{ type: 'run.status', payload: { status: 'failed', errorCode } }], { expectedRevision });
       notifications.emit(runId);
     } catch { console.error('TravelFlow could not persist Run failure'); }
-  }).finally(() => activeRuns.delete(controller)));
+  }).finally(() => {
+    activeRuns.delete(taskId);
+    if (expectedRevision === readyTrials.get(runId)?.revision) readyTrials.delete(runId);
+  }));
 }
 
-export function queueTripRun(db: DatabaseSync, identity: Identity, runId: string) {
+export function queueTripRun(db: DatabaseSync, identity: Identity, runId: string, revision = 1) {
+  const previousReady = readyTrials.get(runId);
+  const previousTrial = previousReady?.revision === revision - 1 ? previousReady.trial : undefined;
+  if (revision > 1) notifications.emit(runId);
   scheduleRun(db, identity, runId, 'TRIP_RUN_FAILED', async (signal) => {
     signal.throwIfAborted();
     const { snapshot } = readRun(db, identity, runId);
-    const revision = snapshot.revision;
-    const session = readSession(db, identity, snapshot.sessionId);
+    if (snapshot.revision !== revision || snapshot.status !== 'running') return;
+    const constraints = loadSteering(db, snapshot);
+    const checkpoint = readTripCheckpoint(db, snapshot, revision - 1);
+    const session = readSessionBranch(db, identity, snapshot.sessionId, snapshot.branchId);
+    const recent = branchHistory(db, identity, session.rowId, 32).reverse();
+    const facts = lastBranchTrial(db, snapshot);
+    const context = compactTripContext(recent.flatMap(({ messages }) => messages), {
+      evidenceIds: facts?.evidenceIds ?? [],
+      constraints: constraints ?? facts?.prior?.constraints,
+      policySnapshotId: snapshot.policySnapshotId,
+      calculatedPolicySnapshotId: facts?.policySnapshotId,
+      confirmations: branchConfirmations(db, identity, session.rowId),
+    });
     const trip = session.tripId ? tripDetail(db, identity, session.tripId) : listTrips(db, identity)[0];
     const progress = (status: 'running' | 'succeeded'): EventBody => ({ type: 'ui.block.upsert', payload: { block: {
       id: 'trip-progress', kind: 'execution_progress', schemaVersion: 1, revision,
@@ -92,16 +131,24 @@ export function queueTripRun(db: DatabaseSync, identity: Identity, runId: string
       if (!signal.aborted && advanceRun(db, identity, runId, [{ type: 'tool.status', payload: event }], { expectedRevision: revision })) {
         notifications.emit(runId);
       }
+    }, {
+      constraints, prior: previousTrial ?? checkpoint?.prior, context,
+      async trialReady(trial) {
+        if (readRun(db, identity, runId).snapshot.revision !== revision || signal.aborted) return;
+        readyTrials.set(runId, { trial, revision });
+        // The Mock tool keeps its result in flight to exercise a revision arriving during a read.
+        if (revision === 1) await delay(300, undefined, { signal });
+      },
     });
 
     // Keep the Mock progress visible long enough to exercise the same SSE path as a delayed provider.
-    await delay(500, undefined, { signal });
+    if (revision === 1) await delay(500, undefined, { signal });
     const { outcome, skill, model } = result;
     const blocks: EventBody[] = [progress('succeeded')];
     let text: string;
     let save: (() => void) | undefined;
     if (outcome.kind === 'trial') {
-      const comparison = prepareComparison(identity, snapshot, outcome, { ...skill, model });
+      const comparison = prepareComparison(identity, snapshot, outcome, { ...skill, model }, checkpoint);
       const scenarios = comparison.scenarios.map(({ draft, calculation }) => ({
         draftId: draft.id, calculationId: calculation.id, branchId: draft.branchId, label: calculation.title,
         totalFen: calculation.result.nodes.budget.totalFen, deltaFen: calculation.result.nodes.budget.deltaFen,
@@ -113,7 +160,7 @@ export function queueTripRun(db: DatabaseSync, identity: Identity, runId: string
         budgetFen: first.result.nodes.budget.budgetFen, totalFen: first.result.nodes.budget.totalFen,
         excessFen: first.result.nodes.budget.excessFen, schedule: { oldReturnDate: outcome.baseline.returnDate,
           returnDate: schedule.returnDate, meetingDate: schedule.meetingDate, extraNights: schedule.extraNights.length } };
-      const coverage = outcome.scenarios.some(({ nodes }) => nodes.policy.status === 'unverified')
+      const coverage = outcome.scenarios.some(({ result }) => result.nodes.policy.status === 'unverified')
         ? (comparison.sources.length ? 'partial' : 'unsupported') : 'supported';
       blocks.push(
         { type: 'ui.block.upsert', payload: { block: { id: 'trip-change-impact', kind: 'trip_change_impact', schemaVersion: 1, revision, data: impact } } },
@@ -123,7 +170,9 @@ export function queueTripRun(db: DatabaseSync, identity: Identity, runId: string
       );
       text = `会议延期后，需要重新核对返程交通、住宿日期和预算。已试算两个方案，返程调整至 ${schedule.returnDate}。`;
       save = () => {
-        if (readTripFixture(db, identity, outcome.baseline.tripId)?.version !== outcome.baseline.version) {
+        if (readTripFixture(db, identity, outcome.baseline.tripId)?.version !== outcome.baseline.version
+          || (checkpoint && policyHash(checkpoint.baseline) !== policyHash(outcome.baseline))
+          || (previousTrial && policyHash(previousTrial.baseline) !== policyHash(outcome.baseline))) {
           throw new Error('TRIP_BASE_CHANGED');
         }
         saveTripComparison(db, comparison);
@@ -141,11 +190,11 @@ export function queueTripRun(db: DatabaseSync, identity: Identity, runId: string
       text = `${first}请告诉我差旅地点、日期或具体变更，我可以帮你梳理要核对的信息。`;
     }
     advanceRun(db, identity, runId, [
-      { type: 'message.completed', payload: { messageId: `${runId}:reply`, text } },
+      { type: 'message.completed', payload: { messageId: revision === 1 ? `${runId}:reply` : `${runId}:reply:${revision}`, text } },
       ...blocks, { type: 'run.status', payload: { status: 'succeeded' } },
     ], { expectedRevision: revision, save });
     notifications.emit(runId);
-  });
+  }, revision);
 }
 
 export function queuePolicyRun(db: DatabaseSync, identity: Identity, runId: string, config: Parameters<typeof answerPolicy>[4]) {

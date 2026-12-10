@@ -109,7 +109,7 @@ export const AppEventSchema = z.discriminatedUnion('type', [
   z.strictObject({ ...envelope, type: z.literal('approval.resolved'), payload: z.strictObject({
     actionId: id, status: actionStatus.exclude(['pending']),
   }) }),
-  z.strictObject({ ...envelope, type: z.literal('steering.accepted'), payload: z.strictObject({ steeringId: id }) }),
+  z.strictObject({ ...envelope, type: z.literal('steering.accepted'), payload: z.strictObject({ steeringId: id, summary: text.optional() }) }),
   z.strictObject({ ...envelope, type: z.literal('revision.changed'), payload: z.strictObject({ previousRevision: version }) }),
 ]).refine((event) => event.type !== 'ui.block.upsert' || event.payload.block.revision === event.revision,
   { message: '卡片版本须与事件版本相同' });
@@ -124,6 +124,8 @@ export const RunSnapshotSchema = z.strictObject({
 export const LoginSchema = z.strictObject({ accountId: id });
 export const PreferenceSchema = z.strictObject({ compact: z.boolean() });
 export const SessionCreateSchema = z.strictObject({ kind: z.enum(['travel', 'policy']), tripId: id.optional() });
+export const BranchCreateSchema = z.strictObject({ sourceBranchId: id, forkNodeId: id, expectedHeadId: id.nullable() });
+export type BranchCreate = z.infer<typeof BranchCreateSchema>;
 export const RunStartSchema = z.strictObject({ sessionId: id, branchId: id, expectedHeadId: id.nullable(), input: z.string().trim().min(1).max(2000),
   kind: z.enum(['travel', 'policy']).optional() });
 
@@ -192,8 +194,21 @@ export interface RunReference { runId: string; snapshotUrl: string; eventsUrl: s
 export type AppEvent = z.infer<typeof AppEventSchema>;
 export type AgentUIBlock = z.infer<typeof AgentUIBlockSchema>;
 export type PendingAction = z.infer<typeof PendingActionSchema>;
+export type ApprovalProjection = z.infer<typeof ApprovalProjectionSchema>;
 export type PolicyRule = z.infer<typeof PolicyRuleSchema>;
 export type RunSnapshot = z.infer<typeof RunSnapshotSchema>;
 export type PolicyTurn = Pick<RunSnapshot, 'runId' | 'messages' | 'blocks'>;
 export type TravelTurn = Pick<RunSnapshot, 'runId' | 'messages' | 'blocks' | 'status' | 'mode' | 'revision' | 'errorCode'>;
-export interface SessionDetail extends SessionSummary { policyHistory?: PolicyTurn[]; travelHistory?: TravelTurn[] }
+export interface SessionBranch {
+  branchId: string;
+  parentBranchId: string | null;
+  forkNodeId: string | null;
+  headId: string | null;
+}
+export interface SessionCheckpoint { nodeId: string; runId: string; revision: number; label: string }
+export interface SessionDetail extends SessionSummary {
+  policyHistory?: PolicyTurn[];
+  travelHistory?: TravelTurn[];
+  branches?: SessionBranch[];
+  checkpoints?: SessionCheckpoint[];
+}

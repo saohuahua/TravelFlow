@@ -1,4 +1,7 @@
-import { publicDemoAccount } from '../../lib/demo-db';
+import { demoFinanceAccount, publicDemoAccount } from '../../lib/demo-db';
 import { api } from '../../lib/demo-http';
 
-export default api((event) => ({ accounts: useRuntimeConfig(event).demoEnabled ? [publicDemoAccount] : [] }));
+export default api((event) => {
+  const config = useRuntimeConfig(event);
+  return { accounts: config.demoEnabled ? [publicDemoAccount, ...(config.demoTestAccounts ? [demoFinanceAccount] : [])] : [] };
+});

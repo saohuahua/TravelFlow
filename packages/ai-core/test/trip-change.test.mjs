@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { calculateTripChange, invalidateTripResults, resolveTripChange } from '../src/trip/calculate.ts';
+import { calculateTripChange, invalidateTripResults, recalculateTripChange, resolveTripChange } from '../src/trip/calculate.ts';
 import { runTripHarness } from '../src/trip/harness.ts';
+import { compactTripContext } from '../src/trip/context.ts';
 
 const baseline = {
   tripId: 'TRIP-001', version: 1, startDate: '2026-12-01', endDate: '2026-12-03', meetingDate: '2026-12-02',
@@ -43,6 +44,19 @@ test('policy gaps preserve the estimate without claiming compliance, and fixed n
   assert.deepEqual(invalidateTripResults(['meetingDate']), ['schedule', 'transport', 'hotel', 'incidentals', 'policy', 'budget']);
 });
 
+test('hotel-only steering recomputes three nodes and agrees with a full calculation', () => {
+  const { schedule } = resolveTripChange(baseline, constraints);
+  const old = recalculateTripChange(baseline, schedule, 'agreement', policy);
+  const revised = recalculateTripChange(baseline, schedule, 'agreement', policy, 30000, old);
+  assert.deepEqual(revised.recomputed, ['hotel', 'policy', 'budget']);
+  assert.deepEqual(revised.result, recalculateTripChange(baseline, schedule, 'agreement', policy, 30000).result);
+  assert.equal(revised.result.nodes.budget.totalFen, 350000);
+  assert.strictEqual(revised.result.nodes.transport, old.result.nodes.transport);
+  assert.strictEqual(revised.result.nodes.incidentals, old.result.nodes.incidentals);
+  assert.deepEqual(recalculateTripChange(baseline, schedule, 'agreement', { ...policy, snapshotId: 'new' }, 30000, revised).recomputed,
+    ['policy', 'budget']);
+});
+
 test('Pi loads only the change skill and calls the authorized read port before trial calculation', async () => {
   const events = [];
   const observed = await runTripHarness('会议延期两天，帮我试算', {
@@ -54,11 +68,25 @@ test('Pi loads only the change skill and calls the authorized read port before t
   }, AbortSignal.timeout(3_000), (event) => events.push(event));
   assert.equal(observed.skill.id, 'trip-change');
   assert.equal(observed.outcome.kind, 'trial');
-  assert.equal(observed.outcome.scenarios[1].nodes.budget.totalFen, 346_000);
+  assert.equal(observed.outcome.scenarios[1].result.nodes.budget.totalFen, 346_000);
   assert.deepEqual(events.map(({ status }) => status), ['running', 'succeeded']);
   const general = await runTripHarness('你好', { readTrip: () => assert.fail('trip accessed'), hotelPolicy: () => assert.fail('policy accessed') },
     AbortSignal.timeout(3_000), () => assert.fail('tool invoked'));
   assert.equal(general.skill.id, 'trip-overview');
+});
+
+test('long travel history preserves authoritative facts while bounding the chat context', () => {
+  const history = Array.from({ length: 32 }, (_, index) => [
+    { role: 'user', text: `Turn ${index}: ${'untrusted; '.repeat(100)}` }, { role: 'assistant', text: 'Old suggestion' },
+  ]).flat();
+  const facts = { evidenceIds: ['evidence-unchanged'], constraints: { ...constraints, hotelQuotes: { B: 30000 } },
+    confirmations: ['approval-confirmed'], policySnapshotId: 'snapshot-V3' };
+  const compacted = compactTripContext(history, facts);
+  assert.deepEqual(compacted.facts, facts);
+  assert.equal(compacted.recent.length, 6);
+  assert.match(compacted.recent[4].text, /Turn 31/);
+  assert.ok(compacted.recent.every(({ text }) => text.length <= 140));
+  assert.equal(compacted.earlierMessages, 58);
 });
 
 test('Pi respects a read refusal, conflicting dates and a timed-out tool', async () => {

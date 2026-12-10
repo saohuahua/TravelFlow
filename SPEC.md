@@ -97,13 +97,13 @@ URL 是 MVP 对接面。除上传格式和事件流外使用 JSON。API 错误�
 | `GET /api/auth/demo`；`POST /api/auth/demo`；`POST /api/auth/logout` | 演示开关授权的账号列表，登录接收 `accountId` 并建立服务端 Cookie 会话，退出撤销会话。默认关闭演示登录 |
 | `GET /api/me`；`PATCH /api/me/preferences`；`GET /api/me/allowances` | 当前身份和授权的个人差标入口；更新本人非业务偏好；按职级、部门与业务日实时解析个人适用差标矩阵 |
 | `GET /api/home` | 授权员工的当前行程、动态待办、核心预算指标、个人差标速览与近期会话投影 |
-| `POST /api/sessions`；`GET /api/sessions`；`GET /api/sessions/:id` | 创建 `kind` 固定的会话或按类型列出可见会话。差旅会话可指定本人 `tripId`。详情返回头分支、节点摘要及近期 Run 历史（含差旅与制度轮次） |
+| `POST /api/sessions`；`GET /api/sessions`；`GET /api/sessions/:id` | 创建 `kind` 固定的会话或按类型列出可见会话。差旅会话可指定本人 `tripId`。详情可用 `branch` 选择分支，返回该分支的头、检查点、可见分支列表和近期 Run 历史。制度会话保持线性 |
 | `POST /api/sessions/:id/branches` | `sourceBranchId, forkNodeId, expectedHeadId`，从已有检查点生成新分支。切换只改界面视角 |
 | `POST /api/runs` | `sessionId, branchId, input, expectedHeadId`。制度问答提交 `kind: policy`，省略时使用差旅会话。服务端核对会话类型，确定能力和模式，返回 `{runId, snapshotUrl, eventsUrl}` |
 | `GET /api/runs/:id/snapshot`；`GET /api/runs/:id/events` | 返回授权后的消息、卡片、审批投影与 `lastSeq`，按 `Last-Event-ID` 或首次查询 `after` 恢复 SSE |
 | `GET /api/runs/:id/calculations/:calculationId` | 读取该 Run 内冻结的试算日期、费用分项、预算与制度证据，服从 Run 和行程的访问范围 |
-| `POST /api/runs/:id/steering`；`POST /api/runs/:id/cancel` | `expectedRevision` 与意图，响应当前 revision 和状态 |
-| `POST /api/actions`；`POST /api/actions/:id/resolve` | 允许授权页面用固定 `kind`、目标和期望版本创建提案；解析请求为 `decision, payloadHash`，使用已保存载荷执行审批或拒绝。返回状态、所需权限和业务结果引用。Agent 提案也使用同一服务 |
+| `POST /api/runs/:id/steering`；`POST /api/runs/:id/cancel` | 两者均需 `expectedRevision`。Steering 提交经过校验的酒店报价、会议日期或返程机票意图，取消作用于当前运行版本。响应当前 revision 和状态 |
+| `POST /api/actions`；`POST /api/actions/:id/resolve` | 差旅变更创建请求含 `kind: trip.change, runId, expectedRevision, calculationId, reason, forceMajeure`。服务端确定目标及业务版本。解决请求传 `decision, payloadHash` 并使用固定载荷执行确认或拒绝。返回动作状态、权限和业务结果引用 |
 | `GET /api/trips`；`GET /api/trips/:id`；`GET /api/trips/:id/overview`；`GET /api/finance/cases`；`GET /api/finance/cases/:id` | 本人列表及详情（保持正式实体投影）、行程完整账本/差标/试算摘要概览，或财务授权范围内的队列和案件证据。筛选与分页参数经共享校验 |
 | `POST /api/trips/:id/attachments`；`PATCH /api/trips/:id/evidence-links`；`POST /api/trips/:id/reimbursements` | 鉴权上传；在草稿态人工订正已选关联并记录旧值；冻结确认后的凭证集合并创建报销草稿。行程变更与报销/稽核状态命令由上述待审动作提交 |
 | `GET /api/policies`；`GET /api/policies/:versionId` | 按权限读取政策版本、原文及稳定锚点 |
