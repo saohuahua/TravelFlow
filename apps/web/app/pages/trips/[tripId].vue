@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ArrowLeft, ArrowUpRight, CalendarDays, FileCheck2, MapPin, Sparkles } from 'lucide-vue-next';
+import { ArrowLeft, ArrowUpRight, CalendarDays, MapPin, Sparkles } from 'lucide-vue-next';
 import type { TripOverview } from '@travelflow/shared/trip';
 import { money, moneyChange, policyStatusLabel, tripDates, tripDaysCount } from '~/lib/ui';
 
@@ -165,17 +165,7 @@ const tierLabel = computed(() => terms.value?.cityTier === 1 ? '一线城市' : 
           </ul>
         </UiCard>
 
-        <UiCard as="section" aria-labelledby="reimburse-heading" class="p-5">
-          <div class="flex items-start gap-3">
-            <FileCheck2 class="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-            <div>
-              <h2 id="reimburse-heading" class="text-sm font-semibold">行后凭证与报销预检</h2>
-              <p class="mt-1 text-xs text-muted-foreground">
-                当前行程处于「行程中」状态；行程结束后可在此上传机票订单、酒店发票、改签回执与打车票据并核对时间线。
-              </p>
-            </div>
-          </div>
-        </UiCard>
+        <TripAttachments :trip-id="trip.id" />
       </div>
 
       <aside class="grid gap-4 lg:sticky lg:top-[5.25rem]">

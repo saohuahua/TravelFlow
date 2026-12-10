@@ -14,6 +14,7 @@ import { api, fail } from './demo-http';
 import { answerPolicy } from './policy-answer';
 import { lastBranchTrial, prepareComparison, readHotelPolicy, readTripCheckpoint, readTripFixture, saveTripComparison, type TripFixture } from './trip-store';
 import { loadSteering } from './trip-steering';
+import { restoreReceiptProcessing } from './receipt-files';
 
 let database: Promise<DatabaseSync> | undefined;
 const activeRuns = new Map<string, AbortController>();
@@ -24,7 +25,7 @@ export function getDemoDatabase(event?: H3Event) {
   const config = useRuntimeConfig(event);
   if (!config.demoEnabled) fail(404, 'DEMO_DISABLED', '演示入口未启用');
   database ??= openDemoDatabase(config.demoDatabase, config.demoTestAccounts).then((db) => {
-    try { restoreRuns(db); return db; } catch (error) { db.close(); throw error; }
+    try { restoreRuns(db); restoreReceiptProcessing(db); return db; } catch (error) { db.close(); throw error; }
   }).catch((error) => { database = undefined; throw error; });
   return database;
 }

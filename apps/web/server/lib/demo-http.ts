@@ -33,11 +33,7 @@ export function api<T>(handler: (event: H3Event) => T) {
   });
 }
 
-export async function input<T>(event: H3Event, schema: { safeParse: (raw: unknown) => { success: true; data: T } | { success: false } }) {
-  if (!getRequestHeader(event, 'content-type')?.toLowerCase().startsWith('application/json')) {
-    fail(422, 'INVALID_INPUT', '请使用 JSON 提交');
-  }
-  const maxBytes = 16_384;
+export async function boundedBody(event: H3Event, maxBytes: number) {
   if (Number(getRequestHeader(event, 'content-length') ?? 0) > maxBytes) fail(413, 'BODY_TOO_LARGE', '请求内容过长');
   const chunks: Buffer[] = [];
   let bytes = 0;
@@ -47,8 +43,16 @@ export async function input<T>(event: H3Event, schema: { safeParse: (raw: unknow
     if (bytes > maxBytes) fail(413, 'BODY_TOO_LARGE', '请求内容过长');
     chunks.push(buffer);
   }
+  return Buffer.concat(chunks);
+}
+
+export async function input<T>(event: H3Event, schema: { safeParse: (raw: unknown) => { success: true; data: T } | { success: false } }) {
+  if (!getRequestHeader(event, 'content-type')?.toLowerCase().startsWith('application/json')) {
+    fail(422, 'INVALID_INPUT', '请使用 JSON 提交');
+  }
+  const body = await boundedBody(event, 16_384);
   let raw: unknown;
-  try { raw = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { fail(422, 'INVALID_INPUT', '请求内容无效'); }
+  try { raw = JSON.parse(body.toString('utf8')); } catch { fail(422, 'INVALID_INPUT', '请求内容无效'); }
   const parsed = schema.safeParse(raw);
   if (!parsed.success) fail(422, 'INVALID_INPUT', '请检查输入后重试');
   return parsed.data;

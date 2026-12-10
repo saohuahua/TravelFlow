@@ -105,7 +105,8 @@ URL 是 MVP 对接面。除上传格式和事件流外使用 JSON。API 错误�
 | `POST /api/runs/:id/steering`；`POST /api/runs/:id/cancel` | 两者均需 `expectedRevision`。Steering 提交经过校验的酒店报价、会议日期或返程机票意图，取消作用于当前运行版本。响应当前 revision 和状态 |
 | `POST /api/actions`；`POST /api/actions/:id/resolve` | 差旅变更创建请求含 `kind: trip.change, runId, expectedRevision, calculationId, reason, forceMajeure`。服务端确定目标及业务版本。解决请求传 `decision, payloadHash` 并使用固定载荷执行确认或拒绝。返回动作状态、权限和业务结果引用 |
 | `GET /api/trips`；`GET /api/trips/:id`；`GET /api/trips/:id/overview`；`GET /api/finance/cases`；`GET /api/finance/cases/:id` | 本人列表及详情（保持正式实体投影）、行程完整账本/差标/试算摘要概览，或财务授权范围内的队列和案件证据。筛选与分页参数经共享校验 |
-| `POST /api/trips/:id/attachments`；`PATCH /api/trips/:id/evidence-links`；`POST /api/trips/:id/reimbursements` | 鉴权上传；在草稿态人工订正已选关联并记录旧值；冻结确认后的凭证集合并创建报销草稿。行程变更与报销/稽核状态命令由上述待审动作提交 |
+| `GET/POST /api/trips/:id/attachments`；`GET /api/trips/:id/attachments/:attachmentId`；`POST /api/trips/:id/attachments/:attachmentId/retry` | 本人列表和 multipart 批量上传（重复文件按内容归并）、授权下载、使用 `expectedAttempt` 重试识别。上传字段为 `files` |
+| `PATCH /api/trips/:id/evidence-links`；`POST /api/trips/:id/reimbursements` | 草稿或待补件中的人工订正记录旧值。冻结确认后的凭证集合并创建报销草稿。行程变更与报销/稽核状态命令由上述待审动作提交 |
 | `GET /api/policies`；`GET /api/policies/:versionId` | 按权限读取政策版本、原文及稳定锚点 |
 | `/api/ai/trace`、`/api/ai/eval`、`/api/ai/sandbox` | 权限分开。各前缀提供列表/详情读取。Eval 用 `POST /api/ai/eval/runs` 启动固定实验与数据集；沙盒用 `POST /api/ai/sandbox/runs` 启动已确认草案的冻结样本回放 |
 

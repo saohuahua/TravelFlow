@@ -211,6 +211,9 @@ importers:
       tailwindcss:
         specifier: 4.3.5
         version: 4.3.5
+      unpdf:
+        specifier: 3.0.0
+        version: 3.0.0(@napi-rs/canvas@0.1.80)(pdfjs-dist@5.4.296)
       vaul-vue:
         specifier: 0.4.1
         version: 0.4.1(reka-ui@2.12.0(vue@3.5.47(typescript@5.9.3)))(vue@3.5.47(typescript@5.9.3))
@@ -5093,6 +5096,17 @@ packages:
       oxc-parser:
         optional: true
       rolldown:
+        optional: true
+
+  unpdf@3.0.0:
+    resolution: {integrity: sha512-mhQzkhOZIB13g/zXCjxKBU26ymcBZvO1NJc9rYTseut8Byo9N84oPG9f7z9KI5Q9DjIvLA+R+yTo6cwRzA+lGA==, tarball: https://registry.npmmirror.com/unpdf/-/unpdf-3.0.0.tgz}
+    peerDependencies:
+      '@napi-rs/canvas': ^0.1.69 || ^1.0.0
+      pdfjs-dist: '*'
+    peerDependenciesMeta:
+      '@napi-rs/canvas':
+        optional: true
+      pdfjs-dist:
         optional: true
 
   unpipe@1.0.0:
@@ -11114,6 +11128,11 @@ snapshots:
       - unloader
       - vite
       - webpack
+
+  unpdf@3.0.0(@napi-rs/canvas@0.1.80)(pdfjs-dist@5.4.296):
+    optionalDependencies:
+      '@napi-rs/canvas': 0.1.80
+      pdfjs-dist: 5.4.296
 
   unpipe@1.0.0: {}
 

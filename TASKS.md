@@ -140,11 +140,18 @@ pnpm test:e2e
 
 **入口与出口**。`/trips/:tripId → 稽核预检 → /finance/cases/:caseId → 待补件 → 复核`，贯穿 8 份材料与本人/财务两个角色。
 
+**提交顺序。** 第一批在 `ai-core` 固定字段提取与 VLM 返回校验，接入附件存储和行程上传。第二批生成费用及时间线，接通人工订正与预检。第三批接通报销六态、冻结快照和命令回执。第四批交付财务三栏工作台并跑双端主路径。每批对应独立提交。
+
 - [ ] 接附件存储、限定的图片/文本/PDF 解析、真实 VLM 适配、源定位、幂等重试，合成测试覆盖日期、金额、重复、低置信和缺字段。
 - [ ] 从候选关联生成确定性费用项和事件时间线，人工纠正可审计。五类目覆盖试算，预检检查同笔重复、授权内同行人历史、预算池和事前批准记录。
 - [ ] 用三栏工作台接报销六态、退回理由、补件差异与复核，收敛到同一种正式写命令。附件入口和原文链接检验跨账号不可访问。
 
 **验收。** 8 份材料可处理，一项缺行程单和孤立 ¥128 均被标出，后者入账为 ¥0；同事件支持多证据，重复入账为 0，修改产生新快照。完成提交、审核、退回、补件、复核及通过，尝试跳过状态或跨人/跨项目操作被拒绝。Live 识图出示脱敏样本、provider 和可查看的原字段证据。
+
+### 本机验收记录 · 2026-12-10
+
+- 上传批次通过锁定安装、类型检查、生产构建、3 项提取单测、1 项生产服务联测及 2 项双端上传测试。使用私有附件目录，文本和 PDF 保留字段页码/行号，图片在 Mock 下提示人工核对。联测验证伪造 MIME 拒收、同文件去重、重试留记录、本人可下载及未授权账号无法下载。[提取测试](packages/ai-core/test/receipt.test.mjs) · [附件联测](apps/web/test/receipts.test.mjs)
+- Live 适配器优先 DeepSeek Flash，可在两套凭据均配置时降级至北京区 Model Studio Qwen3-VL-Plus。图片原件仅在显式启用 `NUXT_RECEIPT_MODE=live` 后发送。凭据为 `NUXT_RECEIPT_DEEPSEEK_KEY` 或 `NUXT_RECEIPT_STUDIO_KEY`、`NUXT_RECEIPT_STUDIO_WORKSPACE`。本机无凭据和授权票面，模拟响应已验证协议与字段位置，真实识图仍待验收。[DeepSeek 视觉接口](https://api-docs.deepseek.com/guides/vision/) · [Model Studio 视觉接口](https://www.alibabacloud.com/help/en/model-studio/qwen-vl-compatible-with-openai)
 
 ## 5. AI 控制台与政策回放
 
