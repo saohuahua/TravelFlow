@@ -104,7 +104,7 @@ export function buildReceiptLedger(attachments: readonly ReceiptAttachment[], co
     const blocked = missing.length > 0 || [...conflicts].some((reason) => reason !== 'duplicate_document');
     const status = blocked ? 'blocked' : confirmations[anchor.id] === fingerprint ? 'confirmed' : 'ready';
     const claimKeys = [...new Set(unique.flatMap(({ fact }) => fact ? receiptClaimKeys(fact) : []))].map((key) => policyHash(key));
-    return { id: anchor.id, category, date: fact.serviceDate ?? null, endDate: fact.endDate,
+    return { id: anchor.id, category, date: fact.serviceDate ?? null, endDate: fact.endDate, subcategory: fact.subcategory,
       amountFen: Number.isSafeInteger(amountFen) ? amountFen : 0, eligibleFen: status === 'confirmed' ? amountFen : 0, status,
       missing, conflicts: [...conflicts], fingerprint, claimKeys,
       evidence: members.map(({ id, fact, manual }) => ({ attachmentId: id, kind: fact!.kind, manual })) };

@@ -6,7 +6,7 @@ import type { Identity } from '@travelflow/shared/protocol';
 import type { EvidenceChange, ReceiptCorrection, ReceiptPrecheck } from '@travelflow/shared/receipt';
 import { fail } from './demo-http';
 import { tripDetail } from './demo-repository';
-import { policyScope, policySnapshot } from './policy-store';
+import { createPolicyResolver, policyScope, policySnapshot } from './policy-store';
 import { listReceiptAttachments } from './receipt-files';
 import { readHotelPolicy, readTripFixture } from './trip-store';
 import { assertEvidenceEditable, findPriorClaims, reimbursementProject } from './reimbursement-scope';
@@ -69,11 +69,39 @@ function computePrecheck(db: DatabaseSync, identity: Identity, tripId: string) {
   }
   const hasApprovedChange = db.prepare(`SELECT 1 FROM demo_trip_change_requests c JOIN demo_trip_actions a ON a.id = c.submitted_action_id
     WHERE c.tenant_id = ? AND c.trip_id = ? AND a.actor_id = ? AND c.status = 'approved'`).get(identity.tenantId, tripId, identity.actorId);
+  const scope = policyScope(identity);
+  const resolver = snapshotId ? createPolicyResolver(db, scope, snapshotId) : undefined;
+  const mealDays = new Set<string>();
   for (const event of ledger.events) {
     if (!hasApprovedChange && event.evidence.some(({ kind }) => kind === 'flight_change')) {
       warnings.push({ code: 'change_approval_missing', eventId: event.id });
     }
-    if (event.category !== 'hotel') continue;
+    if (event.category !== 'hotel') {
+      const decision = resolver && event.date ? resolver.decide({ category: event.category, subcategory: event.subcategory,
+        level: identity.level, departmentId: scope.departmentId, serviceDate: event.date }) : undefined;
+      if (decision?.kind !== 'matched') {
+        warnings.push({ code: 'category_policy_incomplete', eventId: event.id });
+        continue;
+      }
+      const sources = decision.rules.flatMap(({ versionId, anchorId }) => {
+        const version = resolver?.versions.find((entry) => entry.versionId === versionId);
+        return event.date && version ? [{ versionId, anchorId, applicableOn: event.date, title: version.title, versionLabel: version.versionLabel }] : [];
+      });
+      const cap = decision.rules.find(({ effect }) => effect.kind === 'capFen');
+      const capFen = cap?.effect.kind === 'capFen' ? cap.effect.amountFen : null;
+      policy.push({ eventId: event.id, capFen, sources });
+      if (decision.rules.some(({ effect }) => effect.kind === 'requiresApproval')) warnings.push({ code: 'entertainment_approval_required', eventId: event.id });
+      if (capFen === null) continue;
+      let total = event.amountFen;
+      if (cap?.unit === 'day' && event.date) {
+        if (mealDays.has(event.date)) continue;
+        mealDays.add(event.date);
+        total = ledger.events.filter((item) => item.date === event.date && item.category === event.category
+          && item.subcategory === event.subcategory).reduce((sum, item) => sum + item.amountFen, 0);
+      }
+      if (total > capFen) warnings.push({ code: 'receipt_cap_exceeded', eventId: event.id, amountFen: total - capFen });
+      continue;
+    }
     const dates = serviceNights(event.date, event.endDate);
     const nights = dates.length && snapshotId && terms ? readHotelPolicy(db, identity, snapshotId, terms.cityTier, dates).hotelNights : [];
     const covered = nights.length && nights.every(({ capFen }) => capFen !== null);

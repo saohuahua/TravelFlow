@@ -24,7 +24,7 @@ export const smallPng = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAw
 
 export function eightReceipts() {
   return [
-    ['air.txt', 'flight order', '1200', '2026-12-02', 'Order: AIR-1\nRoute: Shanghai-Shenzhen'],
+    ['air.txt', 'flight order', '1200', '2026-12-02', 'Order: AIR-1\nRoute: Shanghai-Shenzhen\nClass: economy'],
     ['air-pay.txt', 'payment', '1200', '2026-12-02', 'Order: AIR-1\nPayment ref: PAY-1'],
     ['air-change.txt', 'flight change', '350', '2026-12-02', 'Order: AIR-1\nDocument ref: EX-1'],
     ['hotel.txt', 'hotel order', '900', '2026-12-01', 'Checkout: 2026-12-03\nOrder: HOTEL-1'],

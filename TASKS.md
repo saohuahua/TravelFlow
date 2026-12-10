@@ -144,7 +144,7 @@ pnpm test:e2e
 
 - [ ] 接附件存储、限定的图片/文本/PDF 解析、真实 VLM 适配、源定位、幂等重试，合成测试覆盖日期、金额、重复、低置信和缺字段。
 - [x] 从候选关联生成确定性费用项和事件时间线，人工纠正可审计。五类目覆盖试算，预检检查同笔重复、授权内同行人历史、预算池和事前批准记录。
-- [ ] 用三栏工作台接报销六态、退回理由、补件差异与复核，收敛到同一种正式写命令。附件入口和原文链接检验跨账号不可访问。
+- [x] 用三栏工作台接报销六态、退回理由、补件差异与复核，收敛到同一种正式写命令。附件入口和原文链接检验跨账号不可访问。
 
 **验收。** 8 份材料可处理，一项缺行程单和孤立 ¥128 均被标出，后者入账为 ¥0；同事件支持多证据，重复入账为 0，修改产生新快照。完成提交、审核、退回、补件、复核及通过，尝试跳过状态或跨人/跨项目操作被拒绝。Live 识图出示脱敏样本、provider 和可查看的原字段证据。
 
@@ -154,6 +154,7 @@ pnpm test:e2e
 - Live 适配器优先 DeepSeek Flash，可在两套凭据均配置时降级至北京区 Model Studio Qwen3-VL-Plus。图片原件仅在显式启用 `NUXT_RECEIPT_MODE=live` 后发送。凭据为 `NUXT_RECEIPT_DEEPSEEK_KEY` 或 `NUXT_RECEIPT_STUDIO_KEY`、`NUXT_RECEIPT_STUDIO_WORKSPACE`。本机无凭据和授权票面，模拟响应已验证协议与字段位置，真实识图仍待验收。[DeepSeek 视觉接口](https://api-docs.deepseek.com/guides/vision/) · [Model Studio 视觉接口](https://www.alibabacloud.com/help/en/model-studio/qwen-vl-compatible-with-openai)
 - 时间线批次通过类型检查、生产构建、2 项领域测试和 1 项生产服务联测。8 份夹具归为机票、酒店、打车和一份孤件。机票缺行程单，孤件 ¥128，两者均未计入；确认酒店和打车后可报 ¥960。酒店三份证据并聚合，V3 两晚限额 ¥1,000。重复、金额不一致、旧版本订正和原抽取保留均有断言。[时间线测试](packages/ai-core/test/receipt-ledger.test.mjs) · [预检联测](apps/web/test/receipt-precheck.test.mjs)
 - 状态流转批次通过类型检查、生产构建和报销联测。草稿、已提交、审核中、待补件、已补件、重新审核与通过按版本推进。退回后补机票行程单并确认费用，新交付快照由 ¥960 变为 ¥2,510。越权、审理中编辑、旧版本确认与跳过状态均被拒绝；不同幂等键并发批准只产生一组入账。复用已报销票据后预检显示历史重复，可报金额为 ¥0。[报销联测](apps/web/test/reimbursement.test.mjs)
+- 工作台批次在 1440×900 桌面三栏和 390×844 手机切换视图走通上传、V3 条款定位、退回、补件差异、复核和批准。五类目规则联测区分餐补日限额和招待需审批。全量 `pnpm test` 48/48、`pnpm test:e2e` 22/22；端到端使用 Mock 与独立库。Live 视觉验收项仍待凭据和脱敏票面。[双端稽核测试](apps/web/test/reimbursement.spec.mjs) · [五类目预检测试](apps/web/test/receipt-precheck.test.mjs)
 
 ## 5. AI 控制台与政策回放
 

@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { launchBuiltServer } from './built-server.mjs';
-import { eightReceipts, receiptsForm } from './receipt-fixtures.mjs';
+import { eightReceipts, receiptsForm, receiptText } from './receipt-fixtures.mjs';
 
 test('precheck freezes confirmed amounts and audits corrections against the attachment revision', async () => {
   const origin = 'http://127.0.0.1:4196';
@@ -32,8 +32,8 @@ test('precheck freezes confirmed amounts and audits corrections against the atta
     const taxi = view.events.find(({ category }) => category === 'taxi');
     assert.deepEqual(flight.missing, ['flight_itinerary']);
     assert.equal(hotel.evidence.length, 3);
-    assert.equal(view.policy[0].capFen, 100000);
-    assert.equal(view.policy[0].sources[0].versionId, 'hotel-v3');
+    assert.equal(view.policy.find(({ eventId }) => eventId === hotel.id).capFen, 100000);
+    assert.equal(view.policy.find(({ eventId }) => eventId === hotel.id).sources[0].versionId, 'hotel-v3');
     assert.ok(view.warnings.some(({ code }) => code === 'change_approval_missing'));
     assert.deepEqual(view.unlinked.map(({ amountFen, reason }) => [amountFen, reason]), [[12800, 'orphan']]);
     assert.equal(view.totalFen, 0);
@@ -57,6 +57,22 @@ test('precheck freezes confirmed amounts and audits corrections against the atta
     assert.equal(adjusted.attachments.find(({ id }) => id === taxi.id).fact.amountFen, 6000);
     using db = new DatabaseSync(database, { readOnly: true });
     assert.equal(db.prepare('SELECT COUNT(*) AS count FROM demo_receipt_decisions').get().count, 4);
+    const otherCategories = [
+      ['rail', 'rail ticket', '120', 'Class: second'],
+      ['meal-lunch', 'meal receipt', '45', 'Subtype: meal'],
+      ['meal-dinner', 'meal receipt', '55', 'Subtype: meal'],
+      ['entertainment', 'meal receipt', '200', 'Subtype: entertainment'],
+    ].map(([id, kind, amount, subtype]) => ({ name: `${id}.txt`, mimeType: 'text/plain',
+      buffer: Buffer.from(receiptText(kind, amount, '2026-12-02', `Document ref: ${id}\n${subtype}`)) }));
+    const extras = await fetch(origin + trip + '/attachments', { method: 'POST',
+      headers: { cookie, origin, 'idempotency-key': 'additional-categories' }, body: receiptsForm(otherCategories) });
+    assert.equal(extras.status, 201);
+    const all = await check();
+    assert.equal(new Set(all.events.map(({ category }) => category)).size, 5);
+    const versions = new Set(all.policy.flatMap(({ sources }) => sources.map(({ versionId }) => versionId)));
+    assert.deepEqual(versions, new Set(['flight-v1', 'hotel-v3', 'taxi-v1', 'rail-v1', 'meal-v1', 'entertainment-v1']));
+    assert.deepEqual(all.warnings.filter(({ code }) => code === 'receipt_cap_exceeded').map(({ amountFen }) => amountFen), [2000]);
+    assert.ok(all.warnings.some(({ code }) => code === 'entertainment_approval_required'));
   } finally {
     try { await stop?.(); } finally { await rm(directory, { recursive: true, force: true }); }
   }

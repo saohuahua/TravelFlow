@@ -2,23 +2,25 @@
 import { receiptCategoryLabels, receiptEvidenceLabels, receiptKindLabels, type EvidenceChange, type ReceiptPrecheck } from '@travelflow/shared/receipt';
 import { errorStatus, money } from '~/lib/ui';
 
-const props = defineProps<{ tripId: string }>();
+const props = defineProps<{ tripId: string; revision: number }>();
 const endpoint = computed(() => `/api/trips/${encodeURIComponent(props.tripId)}`);
 const request = useRequestFetch();
 const { data, error, refresh } = await useAsyncData(() => `trip-precheck-${props.tripId}`,
-  () => request<ReceiptPrecheck>(`${endpoint.value}/receipt-precheck`));
+  () => request<ReceiptPrecheck>(`${endpoint.value}/receipt-precheck`), { watch: [() => props.revision] });
 const busy = ref(false);
 const failure = ref('');
 const editPanel = useTemplateRef('editPanel');
 const selected = ref('');
 const target = ref('');
 const kind = ref<keyof typeof receiptKindLabels>('unknown');
+const subcategory = ref<'' | 'economy' | 'second' | 'meal' | 'entertainment'>('');
 const date = ref('');
 const endDate = ref('');
 const amount = ref('');
 const order = ref('');
 const document = ref('');
 const payment = ref('');
+const routeName = ref('');
 const names = computed(() => new Map(data.value?.attachments.map((item) => [item.id, item.name]) ?? []));
 const picked = computed(() => data.value?.attachments.find(({ id }) => id === selected.value));
 const changeable = computed(() => !!picked.value && picked.value.status !== 'processing');
@@ -26,12 +28,14 @@ const changeable = computed(() => !!picked.value && picked.value.status !== 'pro
 function loadFields() {
   const fact = picked.value?.fact;
   kind.value = fact?.kind ?? 'unknown';
+  subcategory.value = fact?.subcategory ?? '';
   date.value = fact?.serviceDate ?? '';
   endDate.value = fact?.endDate ?? '';
   amount.value = fact?.amountFen === undefined ? '' : (fact.amountFen / 100).toFixed(2);
   order.value = fact?.orderRef ?? '';
   document.value = fact?.documentRef ?? '';
   payment.value = fact?.paymentRef ?? '';
+  routeName.value = fact?.route ?? '';
   target.value = '';
 }
 watch(selected, loadFields);
@@ -60,11 +64,11 @@ function saveFields() {
   const [yuan = '', cents = ''] = amount.value.split('.');
   const amountFen = amount.value ? Number(yuan) * 100 + Number(cents.padEnd(2, '0')) : undefined;
   void change({ kind: 'fields', attachmentId: selected.value, fields: {
-    kind: kind.value, serviceDate: date.value || undefined, endDate: endDate.value || undefined, amountFen,
+    kind: kind.value, subcategory: subcategory.value || undefined, serviceDate: date.value || undefined, endDate: endDate.value || undefined, amountFen,
     orderRef: order.value || undefined, documentRef: document.value || undefined, paymentRef: payment.value || undefined,
+    route: routeName.value || undefined,
   } });
 }
-defineExpose({ refresh });
 </script>
 
 <template>
@@ -121,12 +125,19 @@ defineExpose({ refresh });
               <label class="grid gap-1">票据类型<select v-model="kind" class="min-h-11 rounded-md border border-border bg-background px-2">
                 <option v-for="(label, value) in receiptKindLabels" :key="value" :value="value">{{ label }}</option>
               </select></label>
+              <label class="grid gap-1">舱位、座席或餐费类别
+                <select v-model="subcategory" class="min-h-11 rounded-md border border-border bg-background px-2">
+                  <option value="">未标注</option><option value="economy">经济舱</option><option value="second">二等座</option>
+                  <option value="meal">餐补</option><option value="entertainment">商务招待</option>
+                </select>
+              </label>
               <label class="grid gap-1">日期<input v-model="date" type="date" class="min-h-11 rounded-md border border-border px-2"></label>
               <label v-if="kind === 'hotel_order'" class="grid gap-1">退房日期<input v-model="endDate" type="date" class="min-h-11 rounded-md border border-border px-2"></label>
               <label class="grid gap-1">金额（元）<input v-model.trim="amount" inputmode="decimal" class="min-h-11 rounded-md border border-border px-2"></label>
               <label class="grid gap-1">订单号<input v-model.trim="order" maxlength="80" class="min-h-11 rounded-md border border-border px-2"></label>
               <label class="grid gap-1">票据号码<input v-model.trim="document" maxlength="80" class="min-h-11 rounded-md border border-border px-2"></label>
               <label class="grid gap-1">支付流水号<input v-model.trim="payment" maxlength="80" class="min-h-11 rounded-md border border-border px-2"></label>
+              <label class="grid gap-1">线路<input v-model.trim="routeName" maxlength="80" class="min-h-11 rounded-md border border-border px-2"></label>
               <UiButton type="submit" class="min-h-11 justify-self-start sm:col-span-2" :disabled="busy">保存字段订正</UiButton>
             </form>
             <label class="grid gap-1">关联到费用事件<select v-model="target" class="min-h-11 rounded-md border border-border bg-background px-2">

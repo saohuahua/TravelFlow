@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { policyHash } from '@travelflow/ai-core/policy/rules';
 import type { ApprovalProjection, Identity } from '@travelflow/shared/protocol';
-import type { DraftReimbursement, ReceiptPrecheck, ReimbursementAction, ReimbursementDetail, ReimbursementReceipt,
+import type { DraftReimbursement, FinancePolicyAnchor, ReceiptPrecheck, ReimbursementAction, ReimbursementDetail, ReimbursementReceipt,
   ReimbursementSnapshot, ReimbursementStatus, ReimbursementSummary } from '@travelflow/shared/receipt';
 import type { TripActionResolve } from '@travelflow/shared/trip';
 import { ApiFailure, fail } from './demo-http';
@@ -10,6 +10,7 @@ import type { FinanceIdentity, Scope, SignedInIdentity } from './demo-identity';
 import { tripDetail } from './demo-repository';
 import { readReceiptPrecheck } from './receipt-ledger';
 import { findPriorClaims, reimbursementProject } from './reimbursement-scope';
+import { policyScope, readPolicyDocument } from './policy-store';
 
 type Case = {
   id: string; tenant_id: string; actor_id: string; trip_id: string; project_id: string; snapshot_no: number;
@@ -111,13 +112,28 @@ export function financeReceiptOwner(db: DatabaseSync, actor: FinanceIdentity, ca
   return { owner: ownerOf(record), tripId: record.trip_id };
 }
 
+export function financePolicyAnchor(db: DatabaseSync, actor: FinanceIdentity, caseId: string, version: string, anchor: string): FinancePolicyAnchor {
+  const record = visibleCase(db, actor, caseId);
+  const sourceRow = db.prepare(`SELECT source.value FROM demo_reimbursement_snapshots s,
+    json_each(s.precheck_json, '$.policy') p, json_each(p.value, '$.sources') source
+    WHERE s.case_id = ? AND s.submitted_at IS NOT NULL
+      AND json_extract(source.value, '$.versionId') = ? AND json_extract(source.value, '$.anchorId') = ?
+    ORDER BY s.number DESC LIMIT 1`).get(caseId, version, anchor);
+  const owner = db.prepare('SELECT department FROM demo_people WHERE tenant_id = ? AND actor_id = ?').get(record.tenant_id, record.actor_id);
+  if (!sourceRow || typeof owner?.department !== 'string') fail(404, 'POLICY_ANCHOR_NOT_FOUND', '该报销单未引用此条款');
+  const document = readPolicyDocument(db, policyScope({ tenantId: record.tenant_id, department: owner.department }), version);
+  const section = document.sections.find(({ anchorId }) => anchorId === anchor);
+  if (!section) fail(404, 'POLICY_ANCHOR_NOT_FOUND', '该制度条款暂不可用');
+  return { source: JSON.parse(String(sourceRow.value)) as FinancePolicyAnchor['source'], section };
+}
+
 export function financeReimbursementQueue(db: DatabaseSync, actor: FinanceIdentity, status?: ReimbursementStatus) {
   const rows = db.prepare(`${caseSelect}
     JOIN demo_finance_project_access f ON f.tenant_id = c.tenant_id AND f.project_id = c.project_id
     JOIN demo_reimbursement_snapshots s ON s.case_id = c.id AND s.number = c.snapshot_no
     WHERE c.tenant_id = ? AND f.actor_id = ? AND c.status <> 'draft' AND (? IS NULL OR c.status = ?)
     ORDER BY CASE c.status WHEN 'resubmitted' THEN 0 WHEN 'submitted' THEN 1 WHEN 'in_review' THEN 2 ELSE 3 END,
-      c.updated_at DESC LIMIT 50`).all(actor.tenantId, actor.actorId, status ?? null, status ?? null) as Case[];
+      json_array_length(s.precheck_json, '$.warnings') DESC, c.updated_at DESC LIMIT 50`).all(actor.tenantId, actor.actorId, status ?? null, status ?? null) as Case[];
   return rows.map((row) => summary(row, snapshot(db, row).precheck.totalFen));
 }
 

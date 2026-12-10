@@ -10,11 +10,15 @@ const { data, error: loadError, refresh } = await useAsyncData('login-methods', 
 const pending = ref(false);
 const error = ref('');
 
-function returnPath() {
+function returnPath(finance: boolean) {
+  const defaultPath = finance ? '/finance' : '/home';
   const target = route.query.next;
-  if (typeof target !== 'string' || !target.startsWith('/') || target.startsWith('//')) return '/home';
+  if (typeof target !== 'string' || !target.startsWith('/') || target.startsWith('//')) return defaultPath;
   const url = new URL(target, 'https://workstation.invalid');
-  if (url.origin !== 'https://workstation.invalid' || !['/home', '/agent', '/ask', '/trips', '/profile', '/policies', '/finance'].includes(url.pathname)) return '/home';
+  if (url.origin !== 'https://workstation.invalid') return defaultPath;
+  const allowed = finance ? /^\/finance(?:\/cases\/[\w-]+)?$/.test(url.pathname)
+    : ['/home', '/agent', '/ask', '/trips', '/profile', '/policies'].includes(url.pathname) || /^\/trips\/[\w-]+$/.test(url.pathname);
+  if (!allowed) return defaultPath;
   return `${url.pathname}${url.search}`;
 }
 
@@ -24,7 +28,7 @@ async function signIn(accountId: string) {
   error.value = '';
   try {
     await $fetch('/api/auth/demo', { method: 'POST', body: { accountId } });
-    await navigateTo(accountId === 'test-finance' ? '/finance' : returnPath(), { replace: true });
+    await navigateTo(returnPath(accountId === 'test-finance'), { replace: true });
   } catch { error.value = '无法登录，请重试。'; }
   finally { pending.value = false; }
 }

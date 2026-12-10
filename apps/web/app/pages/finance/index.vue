@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import type { FinanceTripCase, TripActionResolve } from '@travelflow/shared/trip';
+import { reimbursementStatusLabels, type ReimbursementStatus, type ReimbursementSummary } from '@travelflow/shared/receipt';
 import { errorStatus, money } from '~/lib/ui';
 
 definePageMeta({ layout: false });
@@ -10,6 +11,10 @@ if (errorStatus(queueError.value) === 401) await navigateTo('/auth?next=/finance
 const processing = ref('');
 const message = ref('');
 const failure = ref('');
+const filter = ref<Exclude<ReimbursementStatus, 'draft'> | ''>('');
+const { data: reimbursements, error: reimbursementError } = await useAsyncData('finance-reimbursements',
+  () => request<ReimbursementSummary[]>('/api/finance/reimbursements', { query: filter.value ? { status: filter.value } : {} }),
+  { watch: [filter] });
 
 async function resolve(entry: FinanceTripCase, decision: TripActionResolve['decision']) {
   if (processing.value) return;
@@ -38,6 +43,32 @@ async function resolve(entry: FinanceTripCase, decision: TripActionResolve['deci
       </div>
       <NuxtLink to="/auth?next=/finance" class="rounded-md border border-border px-3 py-2 text-sm">切换演示账号</NuxtLink>
     </header>
+    <UiCard v-if="!queueError" as="section" aria-label="报销审核队列" class="grid gap-3 px-4 py-4 sm:px-5">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <h2 class="font-semibold">报销审核队列</h2>
+        <label class="flex items-center gap-2 text-sm">报销状态
+          <select v-model="filter" class="min-h-11 rounded-md border border-border bg-background px-2">
+            <option value="">全部</option>
+            <option v-for="item in (['submitted', 'in_review', 'returned', 'resubmitted', 'approved'] as const)" :key="item" :value="item">
+              {{ reimbursementStatusLabels[item] }}
+            </option>
+          </select>
+        </label>
+      </div>
+      <p v-if="reimbursementError" role="alert" class="text-sm text-muted-foreground">暂时无法读取报销审核队列。</p>
+      <ul v-else-if="reimbursements?.length" class="divide-y divide-border">
+        <li v-for="entry in reimbursements" :key="entry.id">
+          <NuxtLink :to="`/finance/cases/${entry.id}`" class="flex min-h-14 flex-wrap items-center justify-between gap-3 py-2 hover:text-primary">
+            <div>
+              <p class="font-medium">{{ entry.tripTitle }}</p>
+              <p class="text-xs text-muted-foreground">{{ entry.tripId }} · {{ reimbursementStatusLabels[entry.status] }}</p>
+            </div>
+            <p class="text-sm">{{ money(entry.totalFen) }} <span class="ml-2 font-medium text-primary">查看报销单</span></p>
+          </NuxtLink>
+        </li>
+      </ul>
+      <p v-else class="text-sm text-muted-foreground">当前筛选下没有报销单。</p>
+    </UiCard>
     <p v-if="message" role="status" class="text-sm text-[var(--success)]">{{ message }}</p>
     <p v-if="failure" role="alert" class="text-sm text-[var(--risk)]">{{ failure }}</p>
     <p v-if="queueError" role="alert" class="rounded-lg bg-muted p-4">

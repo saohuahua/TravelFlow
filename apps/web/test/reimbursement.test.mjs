@@ -82,6 +82,11 @@ test('six reimbursement states preserve frozen snapshots, scoped originals and a
     assert.equal((await request(`${financeUrl}/attachments/${precheck.attachments[0].id}`, unassigned)).status, 404);
     assert.equal((await request(`${trip}/attachments/${precheck.attachments[0].id}`, finance)).status, 403);
     assert.equal((await request(`${financeUrl}/attachments/${precheck.attachments[0].id}`, finance)).status, 200);
+    const policy = precheck.policy.flatMap(({ sources }) => sources).find(({ versionId }) => versionId === 'hotel-v3');
+    const anchor = `${financeUrl}/policy?${new URLSearchParams({ version: policy.versionId, anchor: policy.anchorId })}`;
+    assert.equal((await body(await request(anchor, finance))).section.cell.amountFen, 50000);
+    assert.equal((await request(anchor, unassigned)).status, 404);
+    assert.equal((await request(`${financeUrl}/policy?version=hotel-v2&anchor=unrelated`, finance)).status, 404);
     assert.equal((await upload(eightReceipts().slice(0, 1), 'locked-edit')).status, 409);
     const claim = await body(await action(finance, await ownCase(), 'reimbursement.claim'), 201);
     await body(await resolve(finance, claim, 'claim'));

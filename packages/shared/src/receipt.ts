@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import type { PolicySource } from './policy.ts';
+import type { PolicySection, PolicySource } from './policy.ts';
 import { ReimbursementStatusSchema, type ApprovalProjection } from './protocol.ts';
 import { TripActionCreateSchema } from './trip.ts';
 
@@ -19,13 +19,14 @@ export const ReceiptFieldsSchema = z.strictObject({
   kind: z.enum(receiptKinds),
   serviceDate: z.iso.date().optional(),
   endDate: z.iso.date().optional(),
+  subcategory: z.enum(['economy', 'second', 'meal', 'entertainment']).optional(),
   amountFen: z.int().nonnegative().max(Math.floor(Number.MAX_SAFE_INTEGER / 64)).optional(),
   orderRef: reference.optional(),
   documentRef: reference.optional(),
   paymentRef: reference.optional(),
   route: reference.optional(),
   confidence: z.enum(['high', 'low']),
-  locations: z.partialRecord(z.enum(['kind', 'serviceDate', 'endDate', 'amountFen', 'orderRef', 'documentRef', 'paymentRef', 'route']), receiptLocation),
+  locations: z.partialRecord(z.enum(['kind', 'serviceDate', 'endDate', 'subcategory', 'amountFen', 'orderRef', 'documentRef', 'paymentRef', 'route']), receiptLocation),
 });
 export type ReceiptFields = z.infer<typeof ReceiptFieldsSchema>;
 export type ReceiptFact = ReceiptFields & { issues: string[] };
@@ -68,6 +69,7 @@ export interface ReceiptEvent {
   category: 'flight' | 'rail' | 'hotel' | 'taxi' | 'meal';
   date: string | null;
   endDate?: string;
+  subcategory?: ReceiptFields['subcategory'];
   amountFen: number;
   eligibleFen: number;
   status: 'confirmed' | 'ready' | 'blocked';
@@ -85,6 +87,7 @@ export const receiptEvidenceLabels: Record<string, string> = {
   trip_budget_exceeded: '超行程预算', project_budget_insufficient: '项目余额不足', change_approval_missing: '未找到已通过的事前变更审批',
   hotel_policy_incomplete: '住宿标准待核对', hotel_cap_exceeded: '超过住宿标准',
   historical_duplicate: '在本项目或本人历史中发现已报销凭证', shared_payment: '同一支付被关联到多个费用事件',
+  category_policy_incomplete: '类别标准待核对', receipt_cap_exceeded: '超过制度限额', entertainment_approval_required: '招待费用需财务确认',
 };
 export interface ReceiptLedger {
   events: ReceiptEvent[];
@@ -114,6 +117,8 @@ export const ReimbursementActionSchema = z.strictObject({
 });
 export const UnifiedActionCreateSchema = z.union([TripActionCreateSchema, ReimbursementActionSchema]);
 export const FinanceQueueFilter = z.strictObject({ status: ReimbursementStatusSchema.exclude(['draft']).optional() });
+export const FinancePolicyAnchorSchema = z.strictObject({ version: z.string().min(1).max(160), anchor: z.string().min(1).max(160) });
+export interface FinancePolicyAnchor { source: PolicySource; section: PolicySection }
 export type ReimbursementStatus = z.infer<typeof ReimbursementStatusSchema>;
 export const reimbursementStatusLabels = { draft: '草稿', submitted: '已提交', in_review: '审核中',
   approved: '已通过', returned: '待补件', resubmitted: '已补件' } as const;
