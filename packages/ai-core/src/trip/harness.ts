@@ -21,7 +21,7 @@ const compareTool = 'propose_trip_change';
 const skills = [
   { id: 'trip-change', version: '1', summary: '梳理延期、返程限制与方案差额',
     tools: ['trip.read', 'policy.search', 'trip.propose_change'],
-    body: '先用只读工具核对行程或差旅制度，再提取会议新日期或延期天数及保留机票要求进行试算。工具负责日期、费用和制度判断，条件不足时请澄清。' },
+    body: '涉及行程延期、改期或修改酒店报价试算时，只要用户已给出延期天数、新会议日期或新酒店报价（或上下文已有延期约束），请立即调用 propose_trip_change 生成方案 A/B 试算结果（未说明保留原机票时 keepOriginalTicket 传 false）；需要查询差标限额或规则依据时调用 search_policy；仅需要查看行程基线时调用 read_trip。禁止跳过工具直接口算或仅复述行程。' },
   { id: 'trip-overview', version: '1', summary: '引导员工说明希望核对的行程事项', tools: [],
     body: '请用户说明时间、地点或具体变更。' },
 ] as const;
