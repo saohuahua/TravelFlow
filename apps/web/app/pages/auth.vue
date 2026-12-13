@@ -8,6 +8,8 @@ const request = useRequestFetch();
 const { data, error: loadError, refresh } = await useAsyncData('login-methods', () =>
   request<{ accounts: { id: string; name: string; organization: string }[] }>('/api/auth/demo'));
 const pending = ref(false);
+const hydrated = ref(false);
+onMounted(() => { hydrated.value = true; });
 const error = ref('');
 
 function returnPath(accountId: string) {
@@ -53,7 +55,7 @@ async function signIn(accountId: string) {
         </div>
       </div>
       <div class="mt-5 grid gap-2 border-t border-border pt-5">
-        <UiButton v-for="account in data?.accounts" :key="account.id" :disabled="pending" @click="signIn(account.id)">
+        <UiButton v-for="account in data?.accounts" :key="account.id" :disabled="!hydrated || pending" @click="signIn(account.id)">
           {{ pending ? '正在登录' : `以 ${account.name} 登录演示` }}<ArrowRight aria-hidden="true" />
         </UiButton>
         <UiButton v-if="loadError" variant="outline" @click="refresh()">重试读取登录方式</UiButton>

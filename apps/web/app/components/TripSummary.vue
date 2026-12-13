@@ -5,6 +5,7 @@ import { money, tripDates, tripDaysCount } from '~/lib/ui';
 
 const props = defineProps<{
   trip: DemoTrip;
+  badge?: string;
   compact?: boolean;
   detail?: boolean;
   breakdown?: { transportFen: number; hotelFen: number; incidentalsFen: number } | null;
@@ -23,7 +24,7 @@ const remaining = computed(() => props.trip.budgetFen - props.trip.estimatedFen)
           <span>·</span>
           <span>{{ days }} 天 {{ Math.max(days - 1, 0) }} 晚</span>
         </div>
-        <span class="rounded-md bg-[#eaf7f2] px-2 py-0.5 text-xs font-semibold text-[var(--success)]">行程中</span>
+        <span class="rounded-md bg-[#eaf7f2] px-2 py-0.5 text-xs font-semibold text-[var(--success)]">{{ badge ?? '行程中' }}</span>
       </div>
       <h2 class="mt-2 text-lg font-semibold tracking-tight" :class="{ 'sm:text-xl': !compact }">{{ trip.title }}</h2>
       <div class="mt-2.5 grid gap-1.5 text-sm text-muted-foreground" :class="{ 'sm:flex sm:items-center sm:gap-5': !compact }">

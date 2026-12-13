@@ -1,21 +1,34 @@
 <script setup lang="ts">
-import { ArrowRight } from 'lucide-vue-next';
+import { ArrowRight, CheckCircle2, FileSearch, ShieldAlert } from 'lucide-vue-next';
 import type { FinanceTripCase, TripActionResolve } from '@travelflow/shared/trip';
 import { reimbursementStatusLabels, type ReimbursementStatus, type ReimbursementSummary } from '@travelflow/shared/receipt';
 import { errorStatus, money, moneyChange, shortDate } from '~/lib/ui';
+
+interface FinancePoolOverview {
+  showcaseActive: boolean;
+  pools: { projectId: string; label: string; budgetMonth: string; remainingFen: number; pendingDeltaFen: number; approvedClaimsCount: number }[];
+}
 
 definePageMeta({ layout: false });
 useHead({ title: '财务审批' });
 const request = useRequestFetch();
 const { data: cases, error: queueError, refresh } = await useAsyncData('finance-trip-cases', () => request<FinanceTripCase[]>('/api/finance/cases'));
 if (errorStatus(queueError.value) === 401) await navigateTo('/auth?next=/finance');
+
+const { data: overview, refresh: refreshOverview } = await useAsyncData('finance-overview', () => request<FinancePoolOverview>('/api/finance/overview'));
 const processing = ref('');
 const message = ref('');
 const failure = ref('');
 const filter = ref<Exclude<ReimbursementStatus, 'draft'> | ''>('');
-const { data: reimbursements, error: reimbursementError } = await useAsyncData('finance-reimbursements',
+const compactMode = ref(false);
+const selectedChangeId = ref('');
+const selectedClaimId = ref('');
+
+const { data: reimbursements, error: reimbursementError, refresh: refreshReimbursements } = await useAsyncData(
+  'finance-reimbursements',
   () => request<ReimbursementSummary[]>('/api/finance/reimbursements', { query: filter.value ? { status: filter.value } : {} }),
-  { watch: [filter] });
+  { watch: [filter] },
+);
 
 const stats = computed(() => {
   const list = reimbursements.value ?? [];
@@ -27,132 +40,324 @@ const stats = computed(() => {
   };
 });
 
+const totalPoolRemaining = computed(() => (overview.value?.pools ?? []).reduce((s, p) => s + p.remainingFen, 0));
+const poolSegments = computed(() => {
+  const colors = ['#c52248', '#08785d', '#222222'];
+  return (overview.value?.pools ?? []).map((p, idx) => ({
+    id: p.projectId,
+    label: p.label,
+    value: p.remainingFen,
+    color: colors[idx % colors.length]!,
+  }));
+});
+
+const inspectedChange = computed(() =>
+  (cases.value ?? []).find((c) => c.changeId === selectedChangeId.value) ?? cases.value?.[0] ?? null,
+);
+const inspectedClaim = computed(() =>
+  (reimbursements.value ?? []).find((r) => r.id === selectedClaimId.value) ?? reimbursements.value?.[0] ?? null,
+);
+
+const focusKind = ref<'change' | 'claim'>('change');
+watchEffect(() => {
+  if (cases.value?.length && !selectedChangeId.value) focusKind.value = 'change';
+  else if (!cases.value?.length && reimbursements.value?.length) focusKind.value = 'claim';
+});
+
 async function resolve(entry: FinanceTripCase, decision: TripActionResolve['decision']) {
   if (processing.value) return;
   processing.value = entry.changeId;
   message.value = '';
   failure.value = '';
   try {
-    await $fetch(`/api/actions/${encodeURIComponent(entry.action.actionId)}/resolve`, { method: 'POST',
-      headers: { 'Idempotency-Key': crypto.randomUUID() }, body: { decision, payloadHash: entry.action.payloadHash } });
+    await $fetch(`/api/actions/${encodeURIComponent(entry.action.actionId)}/resolve`, {
+      method: 'POST',
+      headers: { 'Idempotency-Key': crypto.randomUUID() },
+      body: { decision, payloadHash: entry.action.payloadHash },
+    });
     message.value = decision === 'approve' ? '已批准，行程和项目预算已更新。' : '已拒绝该行程变更。';
-    await refresh();
+    await Promise.all([refresh(), refreshOverview(), refreshReimbursements()]);
   } catch (cause) {
     const status = errorStatus(cause);
     failure.value = status === 409 || status === 410 ? '确认单已失效，请员工重新试算。' : '处理暂未完成，请重试。';
     if (status === 409 || status === 410) await refresh();
-  } finally { processing.value = ''; }
+  } finally {
+    processing.value = '';
+  }
+}
+
+function selectClaim(entry: ReimbursementSummary) {
+  selectedClaimId.value = entry.id;
+  focusKind.value = 'claim';
+}
+
+function selectChange(entry: FinanceTripCase) {
+  selectedChangeId.value = entry.changeId;
+  focusKind.value = 'change';
+}
+
+function claimBorderClass(status: ReimbursementStatus) {
+  if (status === 'returned') return 'border-l-[3px] border-l-[var(--risk)]';
+  if (status === 'submitted' || status === 'resubmitted' || status === 'in_review') return 'border-l-[3px] border-l-[#875100]';
+  return 'border-l-[3px] border-l-[#08785D]';
 }
 </script>
 
 <template>
   <div class="min-h-dvh bg-muted">
-    <header class="border-b border-border bg-card">
-      <div class="mx-auto flex max-w-5xl flex-wrap items-center justify-between gap-3 px-4 py-4 sm:px-8">
+    <header class="sticky top-0 z-10 border-b border-border bg-card">
+      <div class="mx-auto flex max-w-[82rem] flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-8">
         <div class="flex items-center gap-3">
           <BrandMark compact />
-          <span class="text-sm font-medium text-muted-foreground">财务稽核工作台</span>
+          <span class="text-border">/</span>
+          <span class="text-sm font-medium text-foreground">财务工作台</span>
         </div>
         <div class="flex items-center gap-2">
+          <button
+            type="button"
+            class="hidden h-8 items-center rounded-lg border border-border px-2.5 text-xs font-medium text-muted-foreground hover:bg-muted sm:inline-flex"
+            @click="compactMode = !compactMode"
+          >
+            {{ compactMode ? '紧凑行高' : '标准行高' }}
+          </button>
           <span class="rounded-lg bg-muted px-2.5 py-1 text-xs font-medium text-muted-foreground">模拟业务数据</span>
-          <NuxtLink to="/auth?next=/finance" class="rounded-lg border border-border bg-background px-3 py-1.5 text-sm font-medium hover:bg-muted">切换演示账号</NuxtLink>
+          <NuxtLink to="/auth?next=/finance" class="rounded-lg border border-border bg-background px-3 py-1.5 text-xs font-medium hover:bg-muted">切换演示账号</NuxtLink>
         </div>
       </div>
     </header>
 
-    <main class="mx-auto grid w-full max-w-5xl gap-5 px-4 py-7 sm:px-8">
-      <h1 class="text-2xl font-bold tracking-tight">财务审批</h1>
+    <main class="mx-auto grid w-full max-w-[82rem] gap-5 px-4 py-6 sm:px-8">
+      <div class="flex flex-wrap items-baseline justify-between gap-2">
+        <div>
+          <span class="micro-label">财务工作台</span>
+          <h1 class="mt-0.5 text-2xl font-bold tracking-tight">财务审批</h1>
+        </div>
+        <span class="text-xs text-muted-foreground tabular-nums">
+          授权项目池剩余总额 {{ money(totalPoolRemaining) }}
+        </span>
+      </div>
 
-      <UiCard v-if="!queueError" as="section" aria-label="财务工作台概览" class="grid grid-cols-2 gap-px overflow-hidden bg-border md:grid-cols-4">
+      <!-- Flush KPI Strip -->
+      <section v-if="!queueError" aria-label="财务工作台概览" class="hairline-bento grid-cols-2 md:grid-cols-4">
         <div class="bg-card px-4 py-3.5">
-          <p class="text-xs text-muted-foreground">待审行程变更</p>
-          <p class="mt-1 text-lg font-semibold tabular-nums" :class="stats.pendingChanges ? 'text-primary' : ''">{{ stats.pendingChanges }} 笔</p>
+          <span class="micro-label">待审行程变更</span>
+          <div class="mt-1 flex items-end justify-between gap-2">
+            <p class="text-xl font-bold tabular-nums" :class="stats.pendingChanges ? 'text-primary' : ''">{{ stats.pendingChanges }} 笔</p>
+            <div class="w-14"><VizSparkline :points="[0, 1, stats.pendingChanges]" label="变更待审趋势" /></div>
+          </div>
         </div>
         <div class="bg-card px-4 py-3.5">
-          <p class="text-xs text-muted-foreground">待审 / 审核中报销</p>
-          <p class="mt-1 text-lg font-semibold tabular-nums">{{ stats.submitted }} 笔</p>
+          <span class="micro-label">待审 / 审核中报销</span>
+          <p class="mt-1 text-xl font-bold tabular-nums">{{ stats.submitted }} 笔</p>
         </div>
         <div class="bg-card px-4 py-3.5">
-          <p class="text-xs text-muted-foreground">退回 / 补件复核</p>
-          <p class="mt-1 text-lg font-semibold tabular-nums">{{ stats.resubmitted }} 笔</p>
+          <span class="micro-label">退回 / 补件复核</span>
+          <p class="mt-1 text-xl font-bold tabular-nums" :class="stats.resubmitted ? 'text-[#875100]' : ''">{{ stats.resubmitted }} 笔</p>
         </div>
         <div class="bg-card px-4 py-3.5">
-          <p class="text-xs text-muted-foreground">已通过归档</p>
-          <p class="mt-1 text-lg font-semibold tabular-nums">{{ stats.approved }} 笔</p>
+          <span class="micro-label">已通过归档</span>
+          <p class="mt-1 text-xl font-bold text-[#08785D] tabular-nums">{{ stats.approved }} 笔</p>
         </div>
-      </UiCard>
+      </section>
 
-      <UiCard v-if="!queueError" as="section" aria-label="报销审核队列" class="grid gap-3 overflow-hidden p-4 sm:p-5">
-        <div class="flex flex-wrap items-center justify-between gap-2">
-          <h2 class="font-semibold">报销审核队列</h2>
-          <label class="flex items-center gap-2 text-sm">报销状态
-            <select v-model="filter" class="min-h-10 rounded-lg border border-border bg-background px-2.5">
-              <option value="">全部</option>
-              <option v-for="item in (['submitted', 'in_review', 'returned', 'resubmitted', 'approved'] as const)" :key="item" :value="item">
-                {{ reimbursementStatusLabels[item] }}
-              </option>
-            </select>
-          </label>
+      <!-- Multi-Project Budget Pool Monitor -->
+      <section v-if="!queueError && overview?.pools?.length" aria-label="项目预算池实时监控" class="rounded-xl border border-border bg-card p-4 sm:p-5">
+        <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <h2 class="text-sm font-semibold">授权项目预算池分布</h2>
+          <span class="font-mono text-xs text-muted-foreground tabular-nums">可用池 {{ overview.pools.length }} 项</span>
         </div>
-        <p v-if="reimbursementError" role="alert" class="text-sm text-muted-foreground">暂时无法读取报销审核队列。</p>
-        <ul v-else-if="reimbursements?.length" class="divide-y divide-border border-t border-border">
-          <li v-for="entry in reimbursements" :key="entry.id">
-            <NuxtLink :to="`/finance/cases/${entry.id}`" class="flex min-h-14 flex-wrap items-center justify-between gap-3 py-3 hover:text-primary">
-              <div class="min-w-0">
-                <div class="flex flex-wrap items-center gap-2">
-                  <p class="font-semibold">{{ entry.tripTitle }}</p>
-                  <span class="rounded bg-muted px-2 py-0.5 text-xs font-medium text-foreground">{{ reimbursementStatusLabels[entry.status] }}</span>
-                </div>
-                <p class="mt-0.5 text-xs text-muted-foreground tabular-nums">{{ entry.tripId }} · v{{ entry.version }} · 更新于 {{ shortDate(entry.updatedAt) }}</p>
-              </div>
-              <p class="flex items-center gap-2 text-sm tabular-nums">
-                <strong>{{ money(entry.totalFen) }}</strong>
-                <span class="inline-flex items-center gap-1 font-medium text-primary">查看报销单<ArrowRight class="size-3.5" aria-hidden="true" /></span>
-              </p>
-            </NuxtLink>
-          </li>
-        </ul>
-        <p v-else class="text-sm text-muted-foreground">当前筛选下没有报销单。</p>
-      </UiCard>
+        <VizSegmentedBar :segments="poolSegments" :format-value="money" label="项目可用预算余额分配" />
+        <div class="mt-3 grid gap-2 sm:grid-cols-3">
+          <div v-for="pool in overview.pools" :key="pool.projectId" class="rounded-lg border border-border bg-muted/35 px-3 py-2 text-xs tabular-nums">
+            <div class="flex items-center justify-between font-medium text-foreground">
+              <span>{{ pool.label }}</span>
+              <span class="font-mono text-[11px] text-muted-foreground">{{ pool.budgetMonth }}</span>
+            </div>
+            <div class="mt-1 flex items-center justify-between">
+              <span class="font-semibold">{{ money(pool.remainingFen) }}</span>
+              <span v-if="pool.pendingDeltaFen" class="text-[11px] text-[#875100]">待批占用 {{ money(pool.pendingDeltaFen) }}</span>
+              <span v-else class="text-[11px] text-[#08785D]">已归档 {{ pool.approvedClaimsCount }} 笔</span>
+            </div>
+          </div>
+        </div>
+      </section>
 
-      <p v-if="message" role="status" class="text-sm text-[var(--success)]">{{ message }}</p>
-      <p v-if="failure" role="alert" class="text-sm text-[var(--risk)]">{{ failure }}</p>
+      <p v-if="message" role="status" class="rounded-lg border border-[#08785D]/30 bg-[#08785D]/10 px-4 py-2.5 text-sm font-medium text-[#08785D]">{{ message }}</p>
+      <p v-if="failure" role="alert" class="rounded-lg border border-[var(--risk)]/30 bg-[var(--risk)]/10 px-4 py-2.5 text-sm font-medium text-[var(--risk)]">{{ failure }}</p>
       <p v-if="queueError" role="alert" class="rounded-lg bg-card p-4">
         {{ errorStatus(queueError) === 403 ? '请使用有项目权限的财务账号。' : '暂时无法读取待审变更。' }}
       </p>
-      <p v-else-if="!cases?.length" class="rounded-xl border border-border bg-card p-4 text-sm text-muted-foreground">当前没有待审的行程变更。</p>
-      <section v-else aria-label="待审行程变更" class="grid gap-3">
-        <UiCard v-for="entry in cases" :key="entry.changeId" as="article" class="grid gap-3.5 px-4 py-4 sm:px-5">
-          <div class="flex flex-wrap items-start justify-between gap-2">
-            <div>
-              <div class="flex flex-wrap items-center gap-2">
-                <h2 class="font-semibold">{{ entry.tripTitle }}</h2>
-                <span v-if="entry.forceMajeure" class="rounded bg-[var(--coral-soft)] px-2 py-0.5 text-xs font-medium text-primary">不可抗力特批申请</span>
-              </div>
-              <p class="mt-0.5 text-xs text-muted-foreground">{{ entry.tripId }} · {{ entry.scenario }} · 返程 {{ entry.returnDate }}</p>
+
+      <!-- Master-Detail Audit Workspace -->
+      <div v-else class="grid min-w-0 items-start gap-5 lg:grid-cols-[minmax(0,1.45fr)_minmax(0,1fr)]">
+        <div class="grid min-w-0 gap-5">
+          <!-- Reimbursement Audit Queue -->
+          <UiCard as="section" aria-label="报销审核队列" class="grid gap-3 overflow-hidden p-4 sm:p-5">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <h2 class="font-semibold">报销审核队列</h2>
+              <label class="flex items-center gap-2 text-xs font-medium">报销状态
+                <select v-model="filter" class="min-h-9 rounded-lg border border-border bg-background px-2.5 text-xs">
+                  <option value="">全部</option>
+                  <option v-for="item in (['submitted', 'in_review', 'returned', 'resubmitted', 'approved'] as const)" :key="item" :value="item">
+                    {{ reimbursementStatusLabels[item] }}
+                  </option>
+                </select>
+              </label>
             </div>
-            <p v-if="entry.excessFen" class="rounded bg-[#fef2f2] px-2 py-0.5 text-xs font-semibold text-[var(--risk)] tabular-nums">
-              超预算 {{ money(entry.excessFen) }}
-            </p>
+            <p v-if="reimbursementError" role="alert" class="text-sm text-muted-foreground">暂时无法读取报销审核队列。</p>
+            <ul v-else-if="reimbursements?.length" class="divide-y divide-border overflow-hidden rounded-lg border border-border">
+              <li
+                v-for="entry in reimbursements"
+                :key="entry.id"
+                class="transition-colors hover:bg-muted/40"
+                :class="[
+                  claimBorderClass(entry.status),
+                  focusKind === 'claim' && inspectedClaim?.id === entry.id ? 'bg-[var(--coral-soft)]/35' : 'bg-card',
+                ]"
+                @mouseenter="selectClaim(entry)"
+              >
+                <NuxtLink
+                  :to="`/finance/cases/${entry.id}`"
+                  class="flex flex-wrap items-center justify-between gap-3 px-3.5 hover:text-primary"
+                  :class="compactMode ? 'py-2' : 'min-h-14 py-3'"
+                >
+                  <div class="min-w-0">
+                    <div class="flex flex-wrap items-center gap-2">
+                      <p class="font-semibold">{{ entry.tripTitle }}</p>
+                      <span class="rounded bg-muted px-2 py-0.5 text-xs font-medium text-foreground">{{ reimbursementStatusLabels[entry.status] }}</span>
+                    </div>
+                    <p class="mt-0.5 font-mono text-xs text-muted-foreground tabular-nums">{{ entry.tripId }} · v{{ entry.version }} · 更新于 {{ shortDate(entry.updatedAt) }}</p>
+                  </div>
+                  <p class="flex items-center gap-2 text-sm tabular-nums">
+                    <strong>{{ money(entry.totalFen) }}</strong>
+                    <span class="inline-flex items-center gap-1 text-xs font-medium text-primary">查看报销单<ArrowRight class="size-3.5" aria-hidden="true" /></span>
+                  </p>
+                </NuxtLink>
+              </li>
+            </ul>
+            <p v-else class="text-sm text-muted-foreground">当前筛选下没有报销单。</p>
+          </UiCard>
+
+          <!-- Pending Trip Changes Queue -->
+          <p v-if="!cases?.length" class="rounded-xl border border-border bg-card p-4 text-sm text-muted-foreground">当前没有待审的行程变更。</p>
+          <section v-else aria-label="待审行程变更" class="grid gap-3">
+            <UiCard
+              v-for="entry in cases"
+              :key="entry.changeId"
+              as="article"
+              class="grid gap-3.5 border-l-[3px] border-l-[var(--risk)] px-4 py-4 transition-colors sm:px-5"
+              :class="focusKind === 'change' && inspectedChange?.changeId === entry.changeId ? 'ring-1 ring-primary/40' : ''"
+              @mouseenter="selectChange(entry)"
+            >
+              <div class="flex flex-wrap items-start justify-between gap-2">
+                <div>
+                  <div class="flex flex-wrap items-center gap-2">
+                    <h2 class="font-semibold">{{ entry.tripTitle }}</h2>
+                    <span v-if="entry.forceMajeure" class="rounded bg-[var(--coral-soft)] px-2 py-0.5 text-xs font-medium text-primary">不可抗力特批申请</span>
+                  </div>
+                  <p class="mt-0.5 font-mono text-xs text-muted-foreground">{{ entry.tripId }} · {{ entry.scenario }} · 返程 {{ entry.returnDate }}</p>
+                </div>
+                <p v-if="entry.excessFen" class="rounded bg-[#fef2f2] px-2 py-0.5 text-xs font-semibold text-[var(--risk)] tabular-nums">
+                  超预算 {{ money(entry.excessFen) }}
+                </p>
+              </div>
+              <dl class="grid grid-cols-3 gap-px overflow-hidden rounded-lg border border-border bg-border text-sm tabular-nums">
+                <div class="bg-muted/30 px-3 py-2"><dt class="text-xs text-muted-foreground">原估算</dt><dd class="mt-0.5 font-medium">{{ money(entry.baselineFen) }}</dd></div>
+                <div class="bg-card px-3 py-2"><dt class="text-xs text-muted-foreground">新估算</dt><dd class="mt-0.5 font-semibold">{{ money(entry.totalFen) }}</dd></div>
+                <div class="bg-card px-3 py-2"><dt class="text-xs text-muted-foreground">新增占用</dt><dd class="mt-0.5 font-semibold text-primary">{{ moneyChange(entry.deltaFen) }}</dd></div>
+              </dl>
+              <div class="grid gap-1 text-sm">
+                <p class="break-words">{{ entry.reason }}</p>
+                <p class="text-xs text-muted-foreground">已关联 {{ entry.evidenceIds.length }} 条试算证据</p>
+                <p v-for="source in entry.sources" :key="source.anchorId" class="break-all font-mono text-xs text-muted-foreground">
+                  {{ source.title }} {{ source.versionLabel }} · {{ source.anchorId }}
+                </p>
+              </div>
+              <div class="flex flex-wrap gap-2 border-t border-border pt-3">
+                <UiButton class="min-h-10" :disabled="Boolean(processing)" @click="resolve(entry, 'approve')">批准行程变更</UiButton>
+                <UiButton class="min-h-10" variant="outline" :disabled="Boolean(processing)" @click="resolve(entry, 'reject')">拒绝行程变更</UiButton>
+              </div>
+            </UiCard>
+          </section>
+        </div>
+
+        <!-- Sticky Audit Inspector Drawer (Desktop) -->
+        <aside aria-label="报销审核摘要抽屉" class="sticky top-20 hidden rounded-xl border border-border bg-card p-5 lg:grid lg:gap-4">
+          <div class="flex items-center justify-between border-b border-border pb-3">
+            <div class="flex items-center gap-2">
+              <FileSearch class="size-4 text-primary" aria-hidden="true" />
+              <h2 class="text-sm font-semibold">报销审核摘要</h2>
+            </div>
+            <div class="flex gap-1 text-[11px]">
+              <button
+                type="button"
+                class="rounded px-2 py-0.5"
+                :class="focusKind === 'change' ? 'bg-[var(--coral-soft)] font-semibold text-primary' : 'text-muted-foreground'"
+                @click="focusKind = 'change'"
+              >
+                变更单
+              </button>
+              <button
+                type="button"
+                class="rounded px-2 py-0.5"
+                :class="focusKind === 'claim' ? 'bg-[var(--coral-soft)] font-semibold text-primary' : 'text-muted-foreground'"
+                @click="focusKind = 'claim'"
+              >
+                报销单
+              </button>
+            </div>
           </div>
-          <dl class="grid grid-cols-3 gap-px overflow-hidden rounded-lg border border-border bg-border text-sm tabular-nums">
-            <div class="bg-muted/30 px-3 py-2"><dt class="text-xs text-muted-foreground">原估算</dt><dd class="mt-0.5 font-medium">{{ money(entry.baselineFen) }}</dd></div>
-            <div class="bg-card px-3 py-2"><dt class="text-xs text-muted-foreground">新估算</dt><dd class="mt-0.5 font-semibold">{{ money(entry.totalFen) }}</dd></div>
-            <div class="bg-card px-3 py-2"><dt class="text-xs text-muted-foreground">新增占用</dt><dd class="mt-0.5 font-semibold text-primary">{{ moneyChange(entry.deltaFen) }}</dd></div>
-          </dl>
-          <div class="grid gap-1 text-sm">
-            <p class="break-words">{{ entry.reason }}</p>
-            <p class="text-xs text-muted-foreground">已关联 {{ entry.evidenceIds.length }} 条试算证据</p>
-            <p v-for="source in entry.sources" :key="source.anchorId" class="break-all text-xs text-muted-foreground">
-              {{ source.title }} {{ source.versionLabel }} · {{ source.anchorId }}
-            </p>
-          </div>
-          <div class="flex flex-wrap gap-2 border-t border-border pt-3">
-            <UiButton class="min-h-11" :disabled="Boolean(processing)" @click="resolve(entry, 'approve')">批准行程变更</UiButton>
-            <UiButton class="min-h-11" variant="outline" :disabled="Boolean(processing)" @click="resolve(entry, 'reject')">拒绝行程变更</UiButton>
-          </div>
-        </UiCard>
-      </section>
+
+          <template v-if="focusKind === 'change' && inspectedChange">
+            <div class="space-y-3 text-xs">
+              <div class="flex items-center justify-between">
+                <span class="text-sm font-semibold">{{ inspectedChange.tripTitle }}</span>
+                <span class="rounded bg-[var(--risk)]/10 px-2 py-0.5 font-medium text-[var(--risk)]">待批行程变更</span>
+              </div>
+              <p class="leading-relaxed text-muted-foreground">{{ inspectedChange.reason }}</p>
+              <div class="rounded-lg border border-border bg-muted/40 p-3 tabular-nums">
+                <div class="flex justify-between py-1"><span>变更前基准</span><span class="font-medium">{{ money(inspectedChange.baselineFen) }}</span></div>
+                <div class="flex justify-between py-1"><span>新方案总额</span><span class="font-semibold">{{ money(inspectedChange.totalFen) }}</span></div>
+                <div class="flex justify-between border-t border-border pt-1.5 text-primary">
+                  <span>需池额补增</span><span class="font-bold">{{ moneyChange(inspectedChange.deltaFen) }}</span>
+                </div>
+              </div>
+              <div class="space-y-1.5">
+                <span class="micro-label">命中制度依据</span>
+                <div v-for="s in inspectedChange.sources" :key="s.anchorId" class="rounded border border-border px-2.5 py-1.5 font-mono text-[11px]">
+                  {{ s.title }} {{ s.versionLabel }} · {{ s.anchorId }}
+                </div>
+              </div>
+            </div>
+          </template>
+
+          <template v-else-if="focusKind === 'claim' && inspectedClaim">
+            <div class="space-y-3 text-xs">
+              <div class="flex items-center justify-between">
+                <span class="text-sm font-semibold">{{ inspectedClaim.tripTitle }}</span>
+                <span class="rounded bg-muted px-2 py-0.5 font-medium">{{ reimbursementStatusLabels[inspectedClaim.status] }}</span>
+              </div>
+              <div class="rounded-lg border border-border bg-muted/40 p-3 tabular-nums">
+                <div class="flex justify-between py-1"><span>关联行程</span><span class="font-mono">{{ inspectedClaim.tripId }}</span></div>
+                <div class="flex justify-between py-1"><span>申报版本</span><span>v{{ inspectedClaim.version }}</span></div>
+                <div class="flex justify-between border-t border-border pt-1.5 font-semibold text-foreground">
+                  <span>核定总额</span><span>{{ money(inspectedClaim.totalFen) }}</span>
+                </div>
+              </div>
+              <p class="flex items-center gap-1.5 text-muted-foreground">
+                <ShieldAlert v-if="inspectedClaim.status === 'returned'" class="size-3.5 text-[var(--risk)]" aria-hidden="true" />
+                <CheckCircle2 v-else class="size-3.5 text-[#08785D]" aria-hidden="true" />
+                点击下方按钮进入三栏凭证比对与原始文件稽核
+              </p>
+              <UiButton as-child class="w-full">
+                <NuxtLink :to="`/finance/cases/${inspectedClaim.id}`">进入三栏完整稽核<ArrowRight class="size-3.5" aria-hidden="true" /></NuxtLink>
+              </UiButton>
+            </div>
+          </template>
+
+          <p v-else class="py-6 text-center text-xs text-muted-foreground">从左侧悬停或选择一笔单据即可快速检视金额差与制度锚点。</p>
+        </aside>
+      </div>
     </main>
   </div>
 </template>

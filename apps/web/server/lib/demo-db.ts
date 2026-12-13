@@ -4,6 +4,7 @@ import { dirname, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { applyMigrations, transaction } from './sqlite';
 import { installPolicySeed } from './policy-store';
+import { loadShowcasePack } from './demo-showcase';
 
 const demoAccounts = [
   ['lanxu', 'employee-chen', 'chen-yu', '澜序科技', '陈宇', '企业解决方案部', 'P5', 'employee'],
@@ -20,7 +21,7 @@ export const demoFinanceAccount = { id: 'test-finance', name: '财务测试账�
 
 export const demoAiAccounts = demoAccounts.slice(5).map(([, , id, organization, name]) => ({ id, name, organization }));
 
-export async function openDemoDatabase(path: string, testAccounts: boolean) {
+export async function openDemoDatabase(path: string, testAccounts: boolean, showcase = false) {
   const storage = useStorage<string>('assets:demo-migrations');
   const names = (await storage.getKeys()).filter((name) => /^\d{3}-[\w-]+\.sql$/.test(name)).sort();
   if (!names.length) throw new Error('Missing demo migrations');
@@ -68,6 +69,7 @@ export async function openDemoDatabase(path: string, testAccounts: boolean) {
         (SELECT tenant_id, actor_id FROM demo_people WHERE account_id <> 'chen-yu')`);
     });
     installPolicySeed(db);
+    if (showcase) loadShowcasePack(db);
     return db;
   } catch (error) {
     db.close();
