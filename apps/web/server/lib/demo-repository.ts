@@ -20,6 +20,18 @@ export function listTrips(db: DatabaseSync, scope: Scope) {
     .all(...owner(scope)) as unknown as DemoTrip[];
 }
 
+export function listTripsSummary(db: DatabaseSync, scope: Scope): DemoTrip[] {
+  return db.prepare(`SELECT t.id, t.title, t.from_city AS fromCity, t.to_city AS toCity, t.start_date AS startDate, t.end_date AS endDate,
+    t.estimated_fen AS estimatedFen, t.budget_fen AS budgetFen, 'in_progress' AS status,
+    (SELECT r.status FROM demo_reimbursements r WHERE r.tenant_id = t.tenant_id AND r.actor_id = t.actor_id AND r.trip_id = t.id
+      ORDER BY (r.status <> 'approved') DESC, r.rowid DESC LIMIT 1) AS claimStatus,
+    (SELECT c.status FROM demo_trip_change_requests c JOIN demo_trip_actions a ON a.id = c.submitted_action_id
+      WHERE c.tenant_id = t.tenant_id AND c.trip_id = t.id AND a.actor_id = t.actor_id AND c.status = 'pending' LIMIT 1) AS pendingChangeStatus,
+    (SELECT ref.project_id FROM demo_trip_budget_refs ref WHERE ref.tenant_id = t.tenant_id AND ref.trip_id = t.id LIMIT 1) AS projectId
+    FROM demo_trips t WHERE t.tenant_id = ? AND t.actor_id = ? ORDER BY t.start_date DESC, t.id`)
+    .all(...owner(scope)) as unknown as DemoTrip[];
+}
+
 export function tripDetail(db: DatabaseSync, scope: Scope, id: string) {
   const trip = db.prepare(`SELECT ${tripColumns} FROM demo_trips WHERE tenant_id = ? AND actor_id = ? AND id = ?`)
     .get(...owner(scope), id);
@@ -85,13 +97,13 @@ export function readSessionDetail(db: DatabaseSync, scope: Scope, id: string, br
   const { rowId, ...session } = readSessionBranch(db, scope, id, branchId);
   const recent = branchHistory(db, scope, rowId, 12).reverse();
   if (session.kind === 'policy') {
-    const policyHistory = recent.map(({ runId, messages, blocks, retrievalStages }) => ({
-      runId, messages, blocks, ...(retrievalStages?.length ? { retrievalStages } : {}),
+    const policyHistory = recent.map(({ runId, messages, blocks, parts, retrievalStages }) => ({
+      runId, messages, blocks, parts, ...(retrievalStages?.length ? { retrievalStages } : {}),
     }));
     return { ...session, policyHistory };
   }
-  const travelHistory = recent.map(({ runId, messages, blocks, status, mode, revision, errorCode, toolCalls }) =>
-    ({ runId, messages, blocks, status, mode, revision,
+  const travelHistory = recent.map(({ runId, messages, blocks, parts, status, mode, revision, errorCode, toolCalls }) =>
+    ({ runId, messages, blocks, parts, status, mode, revision,
       ...(errorCode ? { errorCode } : {}), ...(toolCalls?.length ? { toolCalls } : {}) }));
   const branches = db.prepare(`SELECT branch_id AS branchId, parent_branch_id AS parentBranchId, fork_node_id AS forkNodeId,
     head_id AS headId FROM demo_sessions WHERE tenant_id = ? AND actor_id = ?

@@ -74,6 +74,7 @@ export const AgentUIBlockSchema = z.discriminatedUnion('kind', [
   }) }),
   z.strictObject({ ...blockHeader, kind: z.literal('scenario_compare'), data: z.strictObject({
     scenarios: z.array(z.strictObject({ draftId: id, calculationId: id, branchId: id, label: text,
+      scenario: z.enum(['A', 'B']).optional(), nightFen: currency.optional(),
       totalFen: currency, lines: z.array(expenseLine), conflicts: z.array(text), deltaFen: z.int().optional(),
       excessFen: currency.optional() })).min(2),
   }) }),
@@ -85,7 +86,9 @@ export const AgentUIBlockSchema = z.discriminatedUnion('kind', [
     level: z.enum(['supported', 'partial', 'conflicted', 'unsupported']), refs: z.array(policyRef), snapshotId: id.optional(),
   }) }),
   z.strictObject({ ...blockHeader, kind: z.literal('approval_action'), data: ApprovalProjectionSchema }),
-  z.strictObject({ ...blockHeader, kind: z.literal('missing_information'), data: z.strictObject({ fields: z.array(id).nonempty(), message: text }) }),
+  z.strictObject({ ...blockHeader, kind: z.literal('missing_information'), data: z.strictObject({ fields: z.array(id).nonempty(), message: text,
+    tripConditions: z.strictObject({ keepOriginalTicket: z.boolean(), extendDays: z.int().min(1).max(366).optional(),
+      meetingDate: date.optional(), hotelQuotes: z.strictObject({ A: currency.optional(), B: currency.optional() }).optional() }).optional() }) }),
   z.strictObject({ ...blockHeader, kind: z.literal('error_recovery'), data: z.strictObject({
     code: id, message: text, retainedIds: z.array(id), actions: z.array(z.enum(['retry', 'refresh', 'clarify'])),
   }) }),
@@ -136,6 +139,7 @@ const retrievalStageRecord = z.strictObject({
 });
 export const RunSnapshotSchema = z.strictObject({
   runId: id, sessionId: id, branchId: id, revision: version, mode, status: runStatus,
+  parts: z.array(z.strictObject({ kind: z.enum(['message', 'block']), id, revision: version })).optional(),
   lastSeq: z.int().nonnegative(), messages: z.array(message), blocks: z.array(AgentUIBlockSchema),
   approvals: z.array(ApprovalProjectionSchema), errorCode: id.optional(), policySnapshotId: id.optional(),
   toolCalls: z.array(toolCallRecord).optional(),
@@ -149,7 +153,7 @@ export const SessionCreateSchema = z.strictObject({ kind: z.enum(['travel', 'pol
 export const BranchCreateSchema = z.strictObject({ sourceBranchId: id, forkNodeId: id, expectedHeadId: id.nullable() });
 export type BranchCreate = z.infer<typeof BranchCreateSchema>;
 export const RunStartSchema = z.strictObject({ sessionId: id, branchId: id, expectedHeadId: id.nullable(), input: z.string().trim().min(1).max(2000),
-  kind: z.enum(['travel', 'policy']).optional(), retryOfRunId: id.optional() });
+  kind: z.enum(['travel', 'policy']).optional(), retryOfRunId: id.optional(), replaceActionId: id.optional() });
 
 export interface Identity {
   tenantId: string;
@@ -173,6 +177,9 @@ export interface DemoTrip {
   status: 'in_progress';
   estimatedFen: number;
   budgetFen: number;
+  claimStatus?: string | null;
+  pendingChangeStatus?: string | null;
+  projectId?: string | null;
 }
 
 export interface SessionSummary {
@@ -188,8 +195,10 @@ export interface SessionSummary {
 }
 
 export interface HomeTodoItem {
+  audience?: 'mine' | 'waiting';
+  sourceVersion?: number;
   id: string;
-  kind: 'trip_comparison' | 'interrupted_run' | 'active_run';
+  kind: 'trip_comparison' | 'interrupted_run' | 'active_run' | 'returned_claim' | 'pending_change';
   label: string;
   meta: string;
   to: string;
@@ -203,12 +212,23 @@ export interface HomeMetrics {
   pendingCount: number;
 }
 
+export interface HomeBudgetPool {
+  projectId: string;
+  label: string;
+  budgetMonth: string;
+  remainingFen: number;
+  allocatedFen: number;
+}
+
 export interface HomeOverview {
   trip: DemoTrip | null;
+  trips?: DemoTrip[];
   todos: HomeTodoItem[];
   metrics: HomeMetrics;
   recentSessions: SessionSummary[];
   allowances: EmployeeAllowanceItem[];
+  budgetPools?: HomeBudgetPool[];
+  showcaseActive?: boolean;
 }
 
 export interface RunReference { runId: string; snapshotUrl: string; eventsUrl: string }
@@ -219,8 +239,8 @@ export type PendingAction = z.infer<typeof PendingActionSchema>;
 export type ApprovalProjection = z.infer<typeof ApprovalProjectionSchema>;
 export type PolicyRule = z.infer<typeof PolicyRuleSchema>;
 export type RunSnapshot = z.infer<typeof RunSnapshotSchema>;
-export type PolicyTurn = Pick<RunSnapshot, 'runId' | 'messages' | 'blocks' | 'retrievalStages'>;
-export type TravelTurn = Pick<RunSnapshot, 'runId' | 'messages' | 'blocks' | 'status' | 'mode' | 'revision' | 'errorCode' | 'toolCalls'>;
+export type PolicyTurn = Pick<RunSnapshot, 'runId' | 'messages' | 'blocks' | 'parts' | 'retrievalStages'>;
+export type TravelTurn = Pick<RunSnapshot, 'runId' | 'messages' | 'blocks' | 'parts' | 'status' | 'mode' | 'revision' | 'errorCode' | 'toolCalls'>;
 
 export interface TrajectoryStep {
   id: string;

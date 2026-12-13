@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { RunSnapshotSchema, type BranchCreate, type Identity, type RunSnapshot } from '@travelflow/shared/protocol';
+import { ensureParts } from '@travelflow/shared/run-state';
 import { fail } from './demo-http';
 import { appendRunEvents, completeCheckpoint, readSessionBranch } from './demo-repository';
 import { copyTripDrafts } from './trip-store';
@@ -36,6 +37,9 @@ export function forkSession(db: DatabaseSync, identity: Identity, sessionId: str
   db.prepare('INSERT INTO demo_runs VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
     .run(runId, rowId, branchId, state.status, state.revision, state.lastSeq, JSON.stringify(state), at, at);
   const blocks = copyTripDrafts(db, identity, origin, state);
+  state.parts = ensureParts(origin)
+    .filter(p => p.kind === 'message' || blocks.some(b => b.id === p.id))
+    .map(p => ({ ...p, revision: 1, id: p.kind === 'message' && p.id === origin.messages.at(-1)?.id ? headId : p.id }));
   const next = appendRunEvents(db, state, blocks.map((block) => ({ type: 'ui.block.upsert', payload: { block } })));
   completeCheckpoint(db, identity, next);
   return { sessionId: source.id, branchId, headId, latestRunId: runId };

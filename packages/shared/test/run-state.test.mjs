@@ -50,3 +50,16 @@ test('tool.status and retrieval.stage events project into snapshot trajectory wi
   assert.equal(withStage.retrievalStages.length, 1);
   assert.equal(withStage.retrievalStages[0].count, 18);
 });
+
+test('legacy turns keep first insertion order across completion, block replacement and revision', () => {
+  let current = { ...state, messages: [{ id: 'question', role: 'user', text: '?', complete: true }] };
+  const send = (type, payload, revision = 1) => current = reduceRun(current, { ...delta, seq: current.lastSeq + 1, revision, type, payload });
+  send(delta.type, delta.payload);
+  for (const id of ['a','b','a']) send('ui.block.upsert', { block: { id, revision: 1 } });
+  send('message.completed', { messageId: 'tail', text: '说明' });
+  send('message.completed', { messageId: 'assistant', text: '完成' });
+  assert.deepEqual(current.blocks.map(b => b.id), ['a','b']);
+  assert.deepEqual(current.parts.map(p => p.id), ['question','assistant','a','b','tail']);
+  send('revision.changed', { previousRevision: 1 }, 2);
+  assert.deepEqual(current.parts.map(p => p.id), ['question','assistant','tail']);
+});

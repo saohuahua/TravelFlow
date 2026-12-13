@@ -106,7 +106,15 @@ export function useRunStream() {
     void sync(expected, generation);
   }
 
-  function retry() { if (target) start(target); }
+  function retry() {
+    if (!target) return;
+    // Keep the current projection visible but read-only until the new waterline arrives.
+    source?.close();
+    clearTimeout(timeout);
+    retries = 0;
+    connection.value = 'connecting';
+    void sync(target, ++generation);
+  }
   onScopeDispose(stop);
   return { snapshot, connection, unsupported, start, stop, retry };
 }

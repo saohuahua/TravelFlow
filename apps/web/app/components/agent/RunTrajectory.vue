@@ -3,6 +3,8 @@ import { CheckCircle2, ChevronDown, ChevronRight, GitBranch, LoaderCircle, Searc
 import type { RunSnapshot, RunTrajectoryView, TrajectoryStep } from '@travelflow/shared/protocol';
 
 const props = defineProps<{
+  current: boolean;
+  trajectory: RunTrajectoryView | null;
   runId: string;
   kind: 'travel' | 'policy';
   mode: RunSnapshot['mode'];
@@ -13,23 +15,23 @@ const props = defineProps<{
 }>();
 
 const expanded = ref(props.status === 'running');
-const detail = shallowRef<RunTrajectoryView | null>(null);
+const historical = shallowRef<RunTrajectoryView | null>(null);
+const detail = computed(() => props.current ? props.trajectory : historical.value);
 const loading = ref(false);
 
 async function fetchDetail() {
-  if (loading.value) return;
+  if (props.current || loading.value) return;
   loading.value = true;
   try {
-    detail.value = await $fetch<RunTrajectoryView>(`/api/runs/${encodeURIComponent(props.runId)}/trajectory`);
+    historical.value = await $fetch<RunTrajectoryView>(`/api/runs/${encodeURIComponent(props.runId)}/trajectory`);
   } catch { /* Fall back to live snapshot tool/stage data. */ }
   finally { loading.value = false; }
 }
 
-watch(() => [props.runId, props.revision, props.status] as const, ([_id, _rev, status]) => {
+watch([() => props.runId, () => props.revision, () => props.status], ([_id, _rev, status]) => {
   if (status === 'running') expanded.value = true;
   if (status !== 'running') {
     expanded.value = false;
-    void fetchDetail();
   }
 }, { immediate: true });
 
@@ -102,6 +104,7 @@ const summary = computed(() => {
       <ChevronDown v-else-if="expanded" class="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
       <ChevronRight v-else class="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
       <span class="min-w-0 flex-1 truncate font-medium text-foreground">{{ summary }}</span>
+      <span v-if="status === 'succeeded'" class="text-[var(--success)]">已完成</span>
       <span v-if="revision > 1" class="rounded bg-[var(--coral-soft)] px-1.5 py-0.5 text-[10px] font-semibold text-primary">rev {{ revision }}</span>
       <span class="rounded bg-background px-1.5 py-0.5 text-[10px] text-muted-foreground">{{ modeText }}</span>
     </button>
