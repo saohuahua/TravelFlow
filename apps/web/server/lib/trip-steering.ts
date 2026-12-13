@@ -19,14 +19,16 @@ export function steerTrip(db: DatabaseSync, identity: Identity, runId: string, r
   const { snapshot } = readRun(db, identity, runId);
   const session = readSession(db, identity, snapshot.sessionId, snapshot.branchId);
   if (session.kind !== 'travel') fail(404, 'TRIP_RUN_NOT_FOUND', '未找到该差旅运行');
-  if (snapshot.revision !== request.expectedRevision || runId !== session.latestRunId) {
+  if (snapshot.mode === 'replay' || snapshot.revision !== request.expectedRevision || runId !== session.latestRunId) {
     fail(409, 'REVISION_CHANGED', '运行已经更新，请刷新后重试');
   }
   if ((snapshot.status !== 'running' && snapshot.status !== 'succeeded')
     || snapshot.approvals.some(({ status }) => status === 'applied')) fail(409, 'RUN_NOT_EDITABLE', '请发起新的试算');
   const checkpoint = readTripCheckpoint(db, snapshot);
   const branchTrial = lastBranchTrial(db, snapshot);
+  const clarification = snapshot.blocks.find(block => block.kind === 'missing_information');
   const prior = loadSteering(db, snapshot)
+    ?? clarification?.data.tripConditions
     ?? checkpoint?.prior?.constraints
     ?? branchTrial?.prior?.constraints
     ?? mockTripConstraints(snapshot.messages[0]?.text ?? '')

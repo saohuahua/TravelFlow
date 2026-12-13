@@ -122,7 +122,7 @@ test('stream replay and snapshots agree, duplicate writes are idempotent and oth
   assert.equal(snapshot.status, 'succeeded');
   assert.equal(snapshot.lastSeq, events.length);
   assert.deepEqual(events.map((event) => event.seq), Array.from({ length: events.length }, (_, index) => index + 1));
-  assert.equal(snapshot.messages.at(-1).text, events.find((event) => event.type === 'message.completed').payload.text);
+  assert.equal(snapshot.messages.at(-1).text, events.findLast((event) => event.type === 'message.completed').payload.text);
   const replay = await request(`${endpoint}?after=0`, { cookie, headers: { 'last-event-id': '1' } });
   assert.match(await replay.text(), /^id: 2\n/m);
   assert.equal((await run(cookie, first, 'stale-head')).status, 409);
@@ -411,7 +411,18 @@ test('employee confirmation and finance approval survive restart, deduplicate an
   const obsoleteFinance = oldQueue.find(({ changeId }) => changeId === requested.changeId).action;
   const oldSnapshot = await json(await request(obsolete.ref.snapshotUrl.slice(4), { cookie: employee }), 200);
   const branch = await json(await request(`/sessions/${oldSnapshot.sessionId}`, { cookie: employee }), 200);
-  const newRef = await json(await run(employee, branch, 'replacement-run', '会议延期三天'), 201);
+  for (const input of ['我的预算还剩多少', '会议延期三天']) {
+    assert.equal((await run(employee, branch, 'read-' + crypto.randomUUID(), input)).status, 409);
+  }
+  assert.equal(db.prepare('SELECT status FROM demo_trip_actions WHERE id=?').get(obsoleteFinance.actionId).status, 'pending');
+  assert.equal((await post('/runs', employee, 'read-with-action', {
+    sessionId: branch.id, branchId: branch.branchId, expectedHeadId: branch.headId, input: '我的预算还剩多少',
+    replaceActionId: obsoleteFinance.actionId,
+  })).status, 409);
+  const newRef = await json(await post('/runs', employee, 'replacement-run', {
+    sessionId: branch.id, branchId: branch.branchId, expectedHeadId: branch.headId, input: '会议延期三天',
+    replaceActionId: obsoleteFinance.actionId,
+  }), 201);
   await (await request(newRef.eventsUrl.slice(4), { cookie: employee })).text();
   assert.equal((await resolve(obsoleteFinance, finance, 'replaced-finance')).status, 409);
   assert.equal(db.prepare('SELECT status FROM demo_trip_change_requests WHERE id = ?').get(requested.changeId).status, 'stale');

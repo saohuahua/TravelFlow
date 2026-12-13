@@ -33,7 +33,7 @@ export interface TripToolPort {
 }
 
 export type TripProposeOutcome =
-  | { kind: 'missing' | 'conflict' | 'no_trip' }
+  | { kind: 'missing' | 'conflict' | 'no_trip'; constraints?: TripConstraints }
   | {
     kind: 'trial';
     baseline: TripBaseline;
@@ -204,7 +204,7 @@ export function createTripToolRegistry(
         && constraints.keepOriginalTicket === prior.constraints.keepOriginalTicket;
       const change = stableSchedule ? { kind: 'ready' as const, schedule: previousSchedule } : resolveTripChange(baseline, constraints);
       if (change.kind !== 'ready') {
-        await options.onOutcome?.({ kind: change.kind });
+        await options.onOutcome?.({ kind: change.kind, constraints });
         return {
           status: change.kind,
           message: change.kind === 'conflict' ? '返程日期与保留原机票的要求冲突。' : '变更日期尚待确认。',

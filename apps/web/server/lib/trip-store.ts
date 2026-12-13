@@ -248,7 +248,7 @@ export function listTripCalculations(db: DatabaseSync, identity: Identity, tripI
 
 export function readTripOverview(db: DatabaseSync, identity: Identity, tripId: string): TripOverview {
   const trip = tripDetail(db, identity, tripId);
-  const changeRequests = db.prepare(`SELECT c.id, c.status, c.created_at AS createdAt, json_extract(a.payload_json, '$.scenario') AS title,
+  const changeRequests = db.prepare(`SELECT c.id, c.submitted_action_id AS submittedActionId, c.status, c.created_at AS createdAt, json_extract(a.payload_json, '$.scenario') AS title,
     json_extract(a.payload_json, '$.returnDate') AS returnDate, json_extract(a.payload_json, '$.totalFen') AS totalFen
     FROM demo_trip_change_requests c JOIN demo_trip_actions a ON a.id = c.submitted_action_id AND a.tenant_id = c.tenant_id
     WHERE c.tenant_id = ? AND c.trip_id = ? AND a.actor_id = ? ORDER BY c.rowid DESC LIMIT 12`)

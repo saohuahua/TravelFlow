@@ -27,7 +27,7 @@ const notifications = new EventEmitter().setMaxListeners(0);
 export function getDemoDatabase(event?: H3Event) {
   const config = useRuntimeConfig(event);
   if (!config.demoEnabled) fail(404, 'DEMO_DISABLED', '演示入口未启用');
-  database ??= openDemoDatabase(config.demoDatabase, config.demoTestAccounts).then((db) => {
+  database ??= openDemoDatabase(config.demoDatabase, config.demoTestAccounts, Boolean(config.demoShowcase)).then((db) => {
     try { restoreRuns(db); restoreReceiptProcessing(db); restoreEvalRuns(db); return db; } catch (error) { db.close(); throw error; }
   }).catch((error) => { database = undefined; throw error; });
   return database;
@@ -82,7 +82,7 @@ export function resourceId(event: H3Event) {
 
 export function tripRuntimeConfig(config: ReturnType<typeof useRuntimeConfig>): TripModelConfig {
   return {
-    mode: config.tripMode === 'live' ? 'live' : 'mock',
+    mode: config.tripMode === 'mock' ? 'mock' : 'live',
     apiKey: String(config.tripApiKey ?? ''),
     model: String(config.tripModel ?? 'deepseek-flash'),
     baseUrl: String(config.tripBaseUrl ?? ''),
@@ -155,7 +155,7 @@ export function queueTripRun(db: DatabaseSync, identity: Identity, runId: string
     const session = readSessionBranch(db, identity, snapshot.sessionId, snapshot.branchId);
     const recent = branchHistory(db, identity, session.rowId, 32).reverse();
     const facts = lastBranchTrial(db, snapshot);
-    const history = recent.flatMap(({ messages }) => messages);
+    const history = recent.flatMap(({ messages }) => messages.filter(m => m.complete));
     const toolHistory = recent.flatMap((entry) => (entry.toolCalls ?? []).map((call) => ({
       toolCallId: call.toolCallId,
       name: call.name,
@@ -189,6 +189,9 @@ export function queueTripRun(db: DatabaseSync, identity: Identity, runId: string
     if (!advanceRun(db, identity, runId, [progress('running')], { expectedRevision: revision })) return;
     notifications.emit(runId);
 
+    const introId = runId + ':intro:' + revision;
+    const intro = revision === 1 ? '会议延期后，需要重新核对返程交通、住宿日期和预算。' : '已按新条件重新核对行程。';
+    let announced = false;
     let baseline: TripFixture | null = null;
     const result = await runTripHarness(latestUserText, {
       readTrip: (_toolSignal, requestedTripId) => {
@@ -255,6 +258,13 @@ export function queueTripRun(db: DatabaseSync, identity: Identity, runId: string
       async trialReady(trial) {
         if (readRun(db, identity, runId).snapshot.revision !== revision || signal.aborted) return;
         readyTrials.set(runId, { trial, revision });
+        // Only a deterministic tool milestone can publish before the final transaction.
+        if (!announced) {
+          announced = advanceRun(db, identity, runId, [
+            { type: 'message.delta', payload: { messageId: introId, delta: intro } },
+          ], { expectedRevision: revision });
+          if (announced) notifications.emit(runId);
+        }
         // The Mock tool keeps its result in flight to exercise a revision arriving during a read.
         if (!isLive && revision === 1) await delay(300, undefined, { signal });
       },
@@ -273,6 +283,8 @@ export function queueTripRun(db: DatabaseSync, identity: Identity, runId: string
     if (outcome.kind === 'trial') {
       const comparison = prepareComparison(identity, snapshot, outcome, { ...skill, model }, checkpoint);
       const scenarios = comparison.scenarios.map(({ draft, calculation }) => ({
+        scenario: calculation.result.nodes.hotel.lodging === 'standard' ? 'A' as const : 'B' as const,
+        nightFen: calculation.result.nodes.hotel.nightFen,
         draftId: draft.id, calculationId: calculation.id, branchId: draft.branchId, label: calculation.title,
         totalFen: calculation.result.nodes.budget.totalFen, deltaFen: calculation.result.nodes.budget.deltaFen,
         excessFen: calculation.result.nodes.budget.excessFen, lines: [...calculation.result.lines], conflicts: [],
@@ -291,7 +303,9 @@ export function queueTripRun(db: DatabaseSync, identity: Identity, runId: string
         { type: 'ui.block.upsert', payload: { block: { id: 'trip-policy-evidence', kind: 'policy_evidence', schemaVersion: 1, revision,
           data: { level: coverage, refs: comparison.sources, snapshotId: outcome.policy.snapshotId } } } },
       );
-      text = outcome.assistantText?.trim() || `会议延期后，需要重新核对返程交通、住宿日期和预算。已试算两个方案，返程调整至 ${schedule.returnDate}。`;
+      text = scenarios.every(s => s.excessFen > 0)
+        ? '两个方案都超出批准预算。请核对新增费用，提交后还需财务批准。'
+        : '选择方案可以预览申请。确认提交前，正式行程和项目余额保持不变。';
       save = () => {
         if (readTripFixture(db, identity, outcome.baseline.tripId)?.version !== outcome.baseline.version
           || (checkpoint && policyHash(checkpoint.baseline) !== policyHash(outcome.baseline))
@@ -305,7 +319,9 @@ export function queueTripRun(db: DatabaseSync, identity: Identity, runId: string
         : outcome.kind === 'missing' ? '请告诉我会议延期几天，或提供明确的新会议日期。' : '当前没有可试算的演示行程，请先选择行程。');
       const fields = outcome.kind === 'conflict' ? ['return_ticket'] : outcome.kind === 'missing' ? ['meeting_date'] : ['trip'];
       blocks.push({ type: 'ui.block.upsert', payload: { block: { id: 'trip-clarification', kind: 'missing_information', schemaVersion: 1, revision,
-        data: { fields, message: text } } } });
+        data: { fields, message: text, ...(outcome.constraints ? {
+          tripConditions: outcome.kind === 'conflict' ? outcome.constraints : { keepOriginalTicket: outcome.constraints.keepOriginalTicket },
+        } : {}) } } } });
     } else if (outcome.kind === 'unavailable') {
       throw new Error(outcome.errorCode ?? 'Trip tool unavailable');
     } else {
@@ -319,8 +335,11 @@ export function queueTripRun(db: DatabaseSync, identity: Identity, runId: string
       }
     }
     advanceRun(db, identity, runId, [
+      ...(announced ? [{ type: 'message.completed' as const, payload: { messageId: introId, text: intro } }] : []),
+      ...(outcome.kind === 'trial' ? blocks : []),
       { type: 'message.completed', payload: { messageId: revision === 1 ? `${runId}:reply` : `${runId}:reply:${revision}`, text } },
-      ...blocks, { type: 'run.status', payload: { status: 'succeeded' } },
+      ...(outcome.kind === 'trial' ? [] : blocks),
+      { type: 'run.status', payload: { status: 'succeeded' } },
     ], { expectedRevision: revision, save });
     notifications.emit(runId);
   }, revision);
@@ -343,23 +362,31 @@ export function queuePolicyRun(db: DatabaseSync, identity: Identity, runId: stri
         question = `${prior}，${question}`;
       }
     }
+    const introId = runId + ':policy-intro';
+    const intro = '正在核对适用条款和版本。';
+    let announced = false;
     const answer = await answerPolicy(db, identity, question, snapshot.policySnapshotId, config, signal, (stage) => {
       if (signal.aborted) return;
-      advanceRun(db, identity, runId, [{ type: 'retrieval.stage', payload: stage }]);
+      advanceRun(db, identity, runId, [
+        { type: 'retrieval.stage', payload: stage },
+        ...(!announced ? [{ type: 'message.delta' as const, payload: { messageId: introId, delta: intro } }] : []),
+      ], { expectedRevision: snapshot.revision });
+      announced = true;
       notifications.emit(runId);
     });
     if (shutdown.aborted) return;
     signal.throwIfAborted();
     advanceRun(db, identity, runId, [
-      { type: 'message.completed', payload: { messageId, text: answer.text } },
+      ...(announced ? [{ type: 'message.completed' as const, payload: { messageId: introId, text: intro } }] : []),
       { type: 'ui.block.upsert', payload: { block: { id: 'policy-evidence', kind: 'policy_evidence', schemaVersion: 1,
         revision: snapshot.revision, data: { level: answer.level, refs: answer.refs, snapshotId: answer.snapshotId } } } },
       ...(answer.missing.length ? [{ type: 'ui.block.upsert' as const, payload: { block: {
         id: 'policy-missing', kind: 'missing_information' as const, schemaVersion: 1 as const, revision: snapshot.revision,
         data: { fields: answer.missing, message: '请在同一会话补充问题条件。' },
       } } }] : []),
+      { type: 'message.completed', payload: { messageId, text: answer.text } },
       { type: 'run.status', payload: { status: 'succeeded' } },
-    ]);
+    ], { expectedRevision: snapshot.revision });
     notifications.emit(runId);
   });
 }

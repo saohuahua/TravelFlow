@@ -306,6 +306,14 @@ test('live default rejects missing credentials before creating a Run and classif
     assert.equal(okRun.snapshot.mode, 'live');
     assert.ok(okRun.snapshot.blocks.some((b) => b.kind === 'scenario_compare'));
 
+    const frames = await fetch(liveOrigin + '/api/runs/' + okRun.snapshot.runId + '/events?after=0', { headers: { cookie } });
+    const stream = [...(await frames.text()).matchAll(/^data: (.+)$/gm)].map(m => JSON.parse(m[1]));
+    const delta = stream.find(e => e.type === 'message.delta');
+    const compare = stream.find(e => e.payload.block?.kind === 'scenario_compare');
+    assert.ok(delta.seq < compare.seq && compare.seq < stream.findLast(e => e.type === 'message.completed').seq);
+    assert.deepEqual(okRun.snapshot.parts.filter(p => p.kind === 'message').map(p => p.id), okRun.snapshot.messages.map(m => m.id));
+    assert.equal(okRun.snapshot.messages.filter(m => m.id === delta.payload.messageId && m.complete).length, 1);
+
     const traceRes = await fetch(`${liveOrigin}/api/ai/trace/${okRun.snapshot.runId}`, { headers: { cookie: traceCookie } });
     assert.equal(traceRes.status, 200);
     const traceText = await traceRes.text();

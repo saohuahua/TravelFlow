@@ -331,3 +331,17 @@ test('Live text adapter distinguishes 401 auth failure, premature stream abort, 
   assert.equal(hotelEdited.outcome.scenarios[1].result.nodes.budget.totalFen, 350_000);
   assert.deepEqual(hotelEdited.outcome.scenarios[1].recomputed, ['hotel', 'policy', 'budget']);
 });
+
+test('single input changes match full recalculation for both hotels', () => {
+  for (const hotel of ['agreement', 'standard']) {
+    const { schedule } = resolveTripChange(baseline, constraints);
+    const old = recalculateTripChange(baseline, schedule, hotel, policy);
+    for (const field of Object.keys(baseline).filter(k => k.endsWith('Fen')).concat('date','policy')) {
+      const base = field in baseline ? { ...baseline, [field]: baseline[field] + 100 } : baseline;
+      const dates = field === 'date' ? resolveTripChange(base, { ...constraints, extendDays: 3 }).schedule : schedule;
+      const rules = field === 'policy' ? { ...policy, snapshotId: 'next' } : policy;
+      assert.deepEqual(recalculateTripChange(base, dates, hotel, rules, undefined, old).result,
+        calculateTripChange(base, dates, hotel, rules), field);
+    }
+  }
+});

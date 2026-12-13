@@ -85,6 +85,7 @@ function addAction(db: DatabaseSync, owner: Scope, snapshot: RunSnapshot, stage:
 
 export function proposeTripChange(db: DatabaseSync, owner: Identity, input: TripActionCreate) {
   const { snapshot } = readRun(db, owner, input.runId);
+  if (snapshot.mode === 'replay') fail(409, 'REPLAY_READ_ONLY', '回放仅供查看');
   const branch = readSession(db, owner, snapshot.sessionId, snapshot.branchId);
   if (branch.kind !== 'travel') fail(404, 'TRIP_RUN_NOT_FOUND', '未找到该差旅运行');
   if (branch.latestRunId !== input.runId || snapshot.revision !== input.expectedRevision || snapshot.status !== 'succeeded') {
@@ -179,6 +180,7 @@ export function resolveTripAction(db: DatabaseSync, actor: BusinessIdentity, id:
 
   const owner = { tenantId: action.tenant_id, actorId: action.actor_id };
   const { snapshot } = readRun(db, owner, action.run_id);
+  if (snapshot.mode === 'replay') fail(409, 'REPLAY_READ_ONLY', '回放仅供查看');
   const branch = readSession(db, owner, snapshot.sessionId, snapshot.branchId);
   const trip = db.prepare('SELECT version FROM demo_trips WHERE tenant_id = ? AND actor_id = ? AND id = ?')
     .get(owner.tenantId, owner.actorId, payload.tripId);
@@ -234,14 +236,15 @@ export function listTripFinanceCases(db: DatabaseSync, actor: FinanceIdentity): 
   });
 }
 
-export function replaceWaitingTripAction(db: DatabaseSync, owner: Identity, sessionId: string, branchId: string, headId: string | null) {
+export function replaceWaitingTripAction(db: DatabaseSync, owner: Identity, sessionId: string, branchId: string, headId: string | null, expectedActionId: string) {
   const branch = readSession(db, owner, sessionId, branchId);
   if (branch.kind !== 'travel' || branch.headId !== headId || !branch.latestRunId) return undefined;
   const { snapshot } = readRun(db, owner, branch.latestRunId);
   if (snapshot.status !== 'waiting_approval') return undefined;
   const action = db.prepare(`SELECT * FROM demo_trip_actions WHERE tenant_id = ? AND actor_id = ? AND run_id = ? AND status = 'pending'`)
     .get(owner.tenantId, owner.actorId, snapshot.runId) as Action | undefined;
-  if (!action) throw new Error('No pending action for a waiting trip Run');
+  if (!action || action.id !== expectedActionId || action.revision !== snapshot.revision
+    || snapshot.mode === 'replay' || Date.parse(action.expires_at) <= Date.now()) return undefined;
   closeAction(db, action, owner, { actionId: action.id, status: 'stale', ...(action.change_id ? { changeId: action.change_id } : {}) }, null);
   if (action.change_id) updateRequest(db, owner, action.change_id, 'stale');
   appendRunEvents(db, snapshot, [...completionEvents(action, JSON.parse(action.payload_json) as Payload, 'stale'),

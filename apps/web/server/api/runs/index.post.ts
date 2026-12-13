@@ -1,3 +1,4 @@
+import { routeInput } from '@travelflow/shared/assistant';
 import { RunStartSchema } from '@travelflow/shared/protocol';
 import { planQuestion } from '@travelflow/ai-core/policy/retrieval';
 import { fail, idempotencyKey, input } from '../../lib/demo-http';
@@ -20,7 +21,11 @@ export default employeeApi(async (event, db, scope) => {
   }
   let replacedRunId: string | undefined;
   const result = writeOnce(db, scope, 'runs.start', idempotencyKey(event), body, () => {
-    if (!policy) replacedRunId = replaceWaitingTripAction(db, scope, body.sessionId, body.branchId, body.expectedHeadId);
+    if (!policy && body.replaceActionId) {
+      if (routeInput(body.input) !== 'change') fail(409, 'CONSULT_ONLY', '查询不会撤销待审申请');
+      replacedRunId = replaceWaitingTripAction(db, scope, body.sessionId, body.branchId, body.expectedHeadId, body.replaceActionId);
+      if (!replacedRunId) fail(409, 'ACTION_CHANGED', '待审申请已更新，请重新核对');
+    }
     return insertRun(db, scope, body, {
       mode: policy ? (live && config.policyApiKey && config.policyWorkspace ? 'live' : 'mock') : tripConfig.mode,
       policySnapshotId: policySnapshot(db, policyScope(scope))?.id,

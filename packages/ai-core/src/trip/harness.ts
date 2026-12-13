@@ -93,7 +93,7 @@ export type TripTools = TripToolPort;
 type Recalculated = ReturnType<typeof recalculateTripChange>;
 export type TripTrial = { kind: 'trial'; baseline: TripBaseline; constraints: TripConstraints; policy: TripPolicyInput;
   scenarios: [Recalculated, Recalculated]; assistantText?: string };
-type Outcome = ({ kind: 'overview' | 'no_trip' | 'missing' | 'conflict'; assistantText?: string; policyRefs?: PolicySource[] }
+type Outcome = ({ kind: 'overview' | 'no_trip' | 'missing' | 'conflict'; constraints?: TripConstraints; assistantText?: string; policyRefs?: PolicySource[] }
   | { kind: 'unavailable'; errorCode?: TripErrorCode; assistantText?: string } | TripTrial);
 type ToolObserver = (event: {
   toolCallId: string;
@@ -209,7 +209,7 @@ export async function runTripHarness(input: string, port: TripTools, signal: Abo
         outcome = nextOutcome;
         await options.trialReady?.(nextOutcome);
       } else {
-        outcome = { kind: nextOutcome.kind };
+        outcome = nextOutcome;
       }
     },
   });

@@ -139,7 +139,7 @@ export function recalculateTripChange(baseline: TripBaseline, schedule: TripSche
     schedule: JSON.stringify([baseline.tripId, baseline.version, schedule]),
     transport: JSON.stringify([baseline.transportFen, baseline.changeFeeFen]),
     hotel: JSON.stringify([baseline.hotelFen, lodging, nightFen]),
-    incidentals: String(baseline.extraIncidentalsDayFen),
+    incidentals: JSON.stringify([baseline.incidentalsFen, baseline.extraIncidentalsDayFen]),
     policy: JSON.stringify(policy),
     budget: JSON.stringify([baseline.budgetFen, baseline.projectAvailableFen]),
   };
