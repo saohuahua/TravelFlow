@@ -23,7 +23,7 @@
 | 容器和 SSE | 本地 `EventSource` 同源 Cookie 授权，生产代理测试缓存/缓冲、连接重开、`Last-Event-ID`、SSE 心跳。若可用，企微/飞书真实测试租户分别验证授权回跳、Cookie、安全区和软键盘 | 普通移动浏览器和 PC 首先通过，容器按各自验证状态标记。授权缺少租户配置时仅保留演示入口并记录待验。网络恢复显示一致快照。[SSE 标准](https://html.spec.whatwg.org/multipage/server-sent-events.html) |
 
 - [x] 记录证据，区分资料确认、本机最小验证、目标环境实测、Live 验证。脚本记录使用的模式与版本，不记录密钥或原始证据。
-- [ ] 用以下初始开发参数跑样本，再按探针结果调整并记录理由。最多 8 轮模型、60 秒 Run 执行预算（等待人工除外），外部只读调用设独立超时，可重试错误至多重试 1 次。SSE 心跳 15 秒；在运行与待审批期间保留事件，终态热事件默认 7 天，超期用授权快照恢复。生产清理策略在真实接入前再确定。
+- [x] 用以下初始开发参数跑样本，再按探针结果调整并记录理由。最多 8 轮模型、60 秒 Run 执行预算（等待人工除外），外部只读调用设独立超时，可重试错误至多重试 1 次。SSE 心跳 15 秒；在运行与待审批期间保留事件，终态热事件默认 7 天，超期用授权快照恢复。生产清理策略在真实接入前再确定。
 
 ### 本机验收记录 · 2026-12-06
 
@@ -97,6 +97,13 @@ pnpm test:e2e
 - `pnpm typecheck`、`pnpm build` 通过，`pnpm test` 26/26，`pnpm test:e2e` 10/10。深圳 P5 在 2025-12-31 命中 V2 的 ¥480/晚，2026-01-01 命中 V3 的 ¥500/晚。跨年两晚依服务日分开引用。缺城市可在同一会话补充；无证据的问题不给金额或确定结论。[规则测试](packages/ai-core/test/policy.test.mjs) · [服务测试](apps/web/test/policy.test.mjs)
 - 390px 和 1440px 验证 `/ask` 回答、制度原文抽屉或 Sheet、深链与高亮单元格，再在制度库切换 V2/V3。制度与差旅会话分开，服务端复核租户及部门。后续差旅计算可复用 `createPolicyResolver` 和冻结快照。[浏览器测试](apps/web/test/policy.spec.mjs) · [只读入口](apps/web/server/lib/policy-store.ts)
 - 本机预览使用 `http://localhost:3001/ask` 与独立演示库 `.data/policy-preview.sqlite`。默认 Mock。服务端可通过 `NUXT_POLICY_MODE=live`、`NUXT_POLICY_WORKSPACE` 与 `NUXT_POLICY_API_KEY` 配置 Model Studio 北京区，未配置时的本地证据降级已验，付费 API 未实测。[Embedding 接口](https://www.alibabacloud.com/help/en/model-studio/text-embedding-synchronous-api) · [Rerank 接口](https://www.alibabacloud.com/help/en/model-studio/text-rerank-api)
+
+### 知识文档原件导入验收 · 2026-12-12
+
+- [x] `/policies?tab=knowledge` 接入实文件上传、正文抽取、FTS5 检索及原件下载，替换先前的手工摘要检索。动态内容夹具验证上传前零命中、上传后按正文定位、下载字节与原件一致、按内容去重、无法解析时无索引，以及同租户其他账号和跨租户访问隔离。企业政策快照和权限回归通过。[接口验证](apps/web/test/knowledge.test.mjs) · [浏览器验证](apps/web/test/policy.spec.mjs)
+- [x] 归档并按 SHA-256 核对 6 份公开 PDF，通过正常上传 API 导入隔离库 `.data/knowledge-preview.sqlite`。六个真实问题各命中相应文件原文与页码，包括厦门大学伙食补助第 1 页、达实紧急口头请示第 16 页、福瑞住宿水单第 17 页、珈伟礼品费第 21 页、民航非自愿退票第 6 页、财政部在途目的地第 4 页。重新启动并导入六份文件均返回已存在。[来源清单](docs/real-ai/knowledge-sources.json) · [导入脚本](apps/web/scripts/import-knowledge-samples.mjs)
+- [x] Windows 本机 Node 24.19.0、pnpm 12.8.1、Nuxt 4.7.1、Nitro 2.14.0、unpdf 3.0.0、fflate 0.8.3、saxes 6.0.0。冻结安装、`pnpm typecheck`、`pnpm build`、`pnpm test`（72/72）和 `pnpm test:e2e -- --workers=4`（34/34）通过。文档检索使用本地 FTS5，业务回归使用隔离 Mock、未配置 Live 降级及回环模型夹具。
+- [ ] 扫描件 OCR、表格结构化、授权企业制度发布至租户快照、真实向量与重排、模型生成及引用核验、目标部署和单独 `pnpm eval` 待后续验证。[后续缺口](docs/real-ai/02-rag-documents.md#下一批补充优先级)
 
 ## 3A. Pi Harness 基座与基础行程变更
 
@@ -204,6 +211,49 @@ pnpm test:e2e
 - **A2 工具注册与鉴权网关**（提交 `bd66583`）：新增 `packages/ai-core/src/tools/registry.ts`、`gateway.ts` 与 `trip-tools.ts`，注册 `trip.read`（`read_trip`）、`policy.search`（`search_policy`）与 `trip.propose_change`（`propose_trip_change`），拒绝重名、缺 schema、未知 capability 与非法副作用。网关执行前后均有唯一 `tool.status` 事件（含 `toolVersion`、`registryVersion`、`durationMs`），并验证越权、非法参数、过期 revision、输出校验、超时与重复调用去重。
 - **A3 多轮、恢复和预算**：在 `packages/ai-core/src/trip/context.ts` 固化对话与工具上下文压缩映射并保留结构化事实；`trip-tools.ts`、`demo-runtime.ts`、`trip-steering.ts` 与 `session-tree.ts` 支持跨轮约束继承与 3/6 节点增量重算、中断/失败后 `retryOfRunId` 重新发送及分支工具轨迹继承。Node `24.19.0` / pnpm `12.8.1` 下通过 `pnpm typecheck`、`pnpm build`、`pnpm test`（66/66，含 `tools-gateway.test.mjs` 与 `live-harness.test.mjs`）、`run-budget.probe.mjs`、`pnpm eval`（72/72）与 `pnpm test:e2e --workers=4`（26/26）。
 - **真实模型与环境联调实测（`.env` / `deepseek-flash`）**：补齐本地 `.env` 与 `.env.example`（`NUXT_DEMO_ENABLED=true`、`NUXT_DEMO_TEST_ACCOUNTS=true`、`NUXT_DEMO_DATABASE=.data/dev.sqlite`、`NUXT_DEMO_ATTACHMENTS=.data/attachments`）并新增根脚本 `pnpm dev`（`--dotenv ../../.env`）。以生产构建产物挂载真实 `.env` 实测：`POST /api/ai/models/probe` 三通道全通（`trip_agent` 439 ms、`policy_rag` 544 ms、`receipt_vision` 111 ms，均 `200`）；真实 `deepseek-flash` 完成三轮差旅会话（`read_trip` + `propose_trip_change` 得 `¥3,800`/`¥3,460`，`2314` tokens → `search_policy` 返回 `policy_evidence`，`2764` tokens → 修改 B 方案酒店报价 `¥300/晚` 增量重算得 `¥3,800`/`¥3,500`，`3221` tokens）。第 0 节「Live 文本与视觉」中真实票面图片字段与正式企业制度仍保留待测。
+
+<a id="travelflow-01-04"></a>
+
+## 2026-12-12 · [开发计划 01–04](docs/superpowers/plans/2026-12-12-travelflow/README.md)
+
+- [x] **01 稳定性。** `calculate.ts` 的杂费键纳入原始金额。先复现增量差异，再对照 A/B 每个金额字段、日期和制度快照，全量与增量一致。`Workspace.vue` 并行读取会话、行程、差标和已知行程的概览，按回执更新正本。`trip-approval.spec.mjs` 证明员工提交未改价 B 后仍为 ¥2,500、12 月 3 日，财务批准后无需刷新即见 ¥3,460、12 月 5 日、余额 ¥4,040，首页无残留申请待办。
+- [x] **02 首页。** `home-tasks.ts` 按本人业务单据、分支头、修订、有效动作和行程版本投影。`showcase-ui.spec.mjs` 验证 390×844 首屏、320px 无横溢及补件焦点。临时四行程库另建 7 个会话，原试算仍在待办。生成确认单后依次为退回补件、本人确认、其他行程待财务，放弃后原申请移除。
+- [x] **03 对话。** `protocol.ts`、`run-state.ts`、`session-tree.ts` 与 Workspace 共享有序引用。`run-state.test.mjs`、`live-harness.test.mjs`、`employee.spec.mjs` 覆盖旧数据、增量与终稿、卡片顺序、切分支及掉线恢复。行程试算与检索按真实执行节点发服务端公开短句，其他问答只发终稿。未开启原始模型文本逐 token 转发。
+- [x] **04 卡片。** `Clarification.vue`、`Scenarios.vue`、`Quote.vue` 和既有审批组件沿用 Steering、预览和持久确认。`trip-comparison.spec.mjs` 验证补日期、允许改签、B 每晚 ¥300 只发一次请求，新合计 ¥3,500、超预算 ¥500，A 仍为 ¥3,800，重载和分支对比正确。临时拦截一次 503 后报价 320.25 仍在输入框内。
+
+**验收环境。** Windows，Node 24.19.0、pnpm 12.8.1、TypeScript 5.9.3、Nuxt 4.7.1、Vue 3.5.47、Pi 1.8.0、Playwright 1.65.2、系统 Chrome 158.0.8127.108。锁文件未改。隔离临时 SQLite，Mock、Showcase 与本地 HTTP 回环 Live 桩。`pnpm typecheck`、`pnpm build`、`pnpm test`（68/68）、`pnpm test:e2e --workers=4`（28/28）通过。初次找不到 Playwright 内置浏览器，改用第 0 节的系统 Chrome。回归中修复同状态跨修订未更新分支和浏览器快捷键测试过早触发问题。构建有 CSS 选项弃用与 Rollup 注释警告。
+
+**性能抽样。** 本机生产构建，四行程 Mock，系统 Chrome 桌面，首页站内点击至差旅输入框可见。会话列表、行程列表、差标各注入 100 ms 延迟，首次三请求均在第 31 ms 发起，首轮 241 ms。预热后 30 次 P50 为 215 ms、P95 为 220 ms，失败 0。单次发送到进度 95 ms、到公开首句 98 ms，终态轨迹 1 次，应用报价至新金额 59 ms。后三项为单次观察，不能推断 Live 延迟或生产 P95。320px 与 390px 首页助手入口上沿分别约 601px 和 585px。
+
+**保留项。** D1–D8 未变更。未进行新增外部计费调用、真实票面或目标部署验收。未专项注入全部审批读取失败、快速 A→B→A 以及真实容器软键盘场景。未改变 Eval 数据或评分，本次未另跑 `pnpm eval`。后续 05 的只读意图区分见下节，统一输入及跨入口行为待 D1。
+
+<a id="travelflow-05-07-06"></a>
+## 2026-12-12 · TravelFlow 05 → 07 → 06
+
+- [x] **05**　[意图分类](packages/shared/src/assistant.ts)在两个入口分别生效。FAQ、预算、项目余额、行程、报销和审批直达授权读服务或本地帮助。待审期间普通输入及挟带有效动作 ID 的预算查询均不能替换申请。只有明确改期并同意替换才能按当前动作 ID 开新 Run。Trace 详情从既有输入推导分类，与已有工具、耗时、用量一起核对。快捷查询仅保留最近一次浏览器 Performance 记录 travelflow.lookup，无持久 Run。
+- [x] **07**　[个人住宿试算](apps/web/app/components/policy/Stay.vue)支持每晚同价和总价，日期与晚数联动。深圳 P5 跨年两晚 ¥520/晚按 V2 ¥480 和 V3 ¥500 得总上限 ¥980，超 ¥60。原文可按服务日晚次打开。行程中两晚 ¥1,200 例得到超 ¥200 并提示缺凭证。未知不标合规，已有复杂检索链沿用。
+- [x] **06**　[比较算法](packages/ai-core/src/trip/optimize.ts)使用冻结计算或复用六节点试算。[决策卡](apps/web/app/components/trip/Decision.vue)可改预算、日期、价格和优先级，只有当前有效方案才能打开原申请预览。TRIP-001 延后两天，目标 ¥3,000，原估算 ¥2,500，固定新增 ¥400，两晚同价上限 ¥50，已知 A/B 分别差 ¥800/¥460。没有时刻依据时不推荐时间最优。
+- [x] **隔离实验**　12/04 当晚与次日返程组合两种住宿，排序后为 ¥2,925、¥3,095、¥3,460、¥3,800。保留原酒店且每日最晚 22:00 到达时，单放宽时间仍差 ¥95，单换酒店仍差 ¥460，两项同时调整才有预算内候选。覆盖报价过期、缺时间、缓冲不足、禁止改签、顺序扰动、不同目标排序。合成报价不能进入申请。
+- [ ] **保留项**　D1 跨入口分流、D2 正式返程与新报价、D4 真实资料及跨晚抵扣、D7 外部成本与诊断保留范围未变。未验证新 Live 检索质量、真实时刻库存、真机或目标部署，未另跑 pnpm eval。下一步优先 08 凭证联动，再做 09 对账与 10 复核。
+
+**性能复测。** Windows 本机 Chrome，1440×900，独立 Mock 库和构建产物。登录后每轮打开 /agent?trip=TRIP-001，等待 500 ms，输入“我的预算还剩多少”，从按 Enter 到对话区首次出现响应文本。01–04 为 816、817、819、811、831 ms，本轮 41、14、32、35、11 ms。中位数 817 → 32 ms，5 次查询的 /api/runs 请求 5 → 0。小样本反映本机交互耗时，不推算 Live、Token 或费用收益。
+
+**验证。** Node 24.19.0、pnpm 12.8.1、Nuxt 4.7.1、Vue 3.5.47、TypeScript 5.9.3。pnpm typecheck、pnpm build、pnpm test（71/71，含 72 条隔离 Eval 子进程检查）通过。pnpm test:e2e --workers=4 首轮 29/32，修正合成请求 JSON 和手机入口同名后 32/32。合并重复提示、完善组合解释和直接读取冻结节点后复跑 pnpm test:e2e trip-comparison --workers=2，10/10。Chrome 实看 390×844、1440×900。构建保留 Rollup 忽略注释警告。
+
+<a id="travelflow-08-10"></a>
+## 2026-12-13 · 08 → 09 → 10 混合凭证与财务复核
+
+- [x] **08 原件核对与纠正。** [凭证预检](apps/web/app/components/trip/ReceiptPrecheck.vue)按当前识别次数读取订正，保留原始字段和位置。文本和可读 PDF 通过原件接口重新鉴权并取提取行，图片按内容区域缩放。上传和单件重试共享两个识别槽位，复用原摘要、attempt、expectedVersion 和幂等命令。单件失败、跨账号读取失败、旧版本 409、人工订正原值保留、重复凭证核对通过。
+- [x] **09 只读对账。** [组装入口](apps/web/server/lib/receipt-reconcile.ts)读取首版冻结基线和实际生效的变更，核对版本链及前后金额。无首版不倒推，断链、同版多解不取最后一笔。当前预检与冻结报销快照分开，旧快照不补写。按已确认事件合计，待核和孤件存在时不报最终差额。批准计算和当时另一方案可追溯。[独立合成测试](packages/ai-core/test/reconcile.test.mjs)核对 ¥2,500 → ¥3,460 → ¥3,720，已批准变动 +¥960，后续差额 +¥260。该样本独立于下述浏览器账本。
+- [x] **10 指定补件预览与复核。** [核对函数](packages/ai-core/src/receipt/supplements.ts)从退回快照找唯一缺项，核对原事件、订单号、材料类型、有效订正、冲突及确认状态。无法唯一定位的历史要求转人工核对。财务队列优先本人的复核和在审项，复用既有领取、退回、补件、批准与回执。财务看到两版提交材料和差额，不读取员工未提交的补件。
+
+**[双端混合场景](apps/web/test/reimbursement.spec.mjs)。** 在独立 Mock 库将 TRIP-001 原计划 ¥2,500 变更为批准 B ¥3,460，当时未选 A 为 ¥3,800。上传 8 份文本和 PDF，其中酒店订单、支付、发票合计只记 ¥900。点击 PDF 金额定位第 1 页第 3 行，打车票号定位第 4 行，TX-1 订正为 TX-01，刷新保留。确认住宿和打车后为 ¥960，孤件 ¥128 排除在外。财务退回后上传重复酒店发票与 AIR-2 同额行程单，新增 1 份、重复 1 份，AIR-1 仍缺，金额保持 ¥960。补对 AIR-1 并确认后增加 ¥1,550，复核快照为 ¥2,510。审批回执和历史重复检查用 [API 测试](apps/web/test/reimbursement.test.mjs)核对。
+
+**D3 反例。** 在另一个临时库将补交材料换成 AIR-2 后按现有命令重提，实测状态 resubmitted、快照 ¥960、财务端 AIR-1 仍为 missing。现行规则允许版本变化并有已确认金额后重提。核对提示不改变正式提交流程。
+
+**环境和验收。** Node 24.19.0、pnpm 12.8.1、Nuxt 4.7.1、Vue 3.5.47、TypeScript 5.9.3。Chrome 在 1440×900、390×844 验证原件与表单。另用合成 PNG 和注入的归一化区域在 1440、390、320 宽度下检查 1× 和 2×，实测左、上、宽、高比例均为 0.20、0.10、0.50、0.25，无页面横向溢出。测试进程冷启动两次超过 5 秒，测试辅助程序的启动等待上限调整为 15 秒。pnpm typecheck、pnpm build、pnpm test（75/75，含受控 Eval 子进程）、pnpm test:e2e --workers=4（34/34，37.9 秒）、git diff --check 通过。构建仍有 Rollup 忽略注释警告。
+
+- [ ] **D3 / D4 后置。** 待确认正式补件拦截、例外重提、历史目标绑定、拆票退款和共同支付口径。原计划缺可验证订单级映射，交通、住宿按类别列示，打车和餐费单列，不认定逐笔匹配。未外发真实票面，未验真实 OCR 准确率、实体手机或部署环境。未改 Eval 口径，未单独执行 pnpm eval。
 
 ## 开发边界与后置项
 

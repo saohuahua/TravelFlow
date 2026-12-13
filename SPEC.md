@@ -43,7 +43,7 @@ SQLite 保留业务行程、月度预算池、变更申请、凭证和报销，�
 | `schedule` | 行程基线、会议与起止日期、返程限制 |
 | `transport` | `schedule`、原机票/火车订单、保留机票约束、改退费用输入 |
 | `hotel` | `schedule`、原住宿、协议酒店价格、入住退房日期 |
-| `incidentals` | `schedule`、交通接驳与餐补输入 |
+| `incidentals` | `schedule`、原行程杂费 `incidentalsFen`、每日新增杂费 `extraIncidentalsDayFen` |
 | `policy` | `schedule`、`transport`、`hotel`、`incidentals`、人员与政策快照 |
 | `budget` | `transport`、`hotel`、`incidentals`、`policy`、批准预算及项目月度余额 |
 
@@ -53,7 +53,7 @@ SQLite 保留业务行程、月度预算池、变更申请、凭证和报销，�
 
 1. Agent 或表单提交提议，服务校验身份、规则、证据、对象版本并持久化 `pending`，返回待审动作与明确的效果摘要。等待阶段释放执行资源。员工确认提交变更时创建申请；超预算变更另需财务批准，批准前保持正式行程，批准事务按绑定提案更新行程和预算占用。
 2. 支持 `approve`、`reject`。修改创建新提案，旧提案进入 `stale`。从 `pending` 终止为 `applied`、`rejected`、`stale` 或 `expired`。在事务内重新检查操作者能力、资源归属、审批角色、有效期、固定载荷摘要、各业务版本及待审状态；必要时同步校验预算池可用余额。任一输入失效返回 `409` 或 `410`，给出重新计算入口。
-3. 对相同租户、操作者、命令与幂等键，绑定规范化请求摘要并返回原结果。复用键提交不同载荷返回 `409`。同一 `actionId` 通过状态条件更新或唯一效果记录至多生效一次，包括使用不同键的并发确认。状态、正式写入、预算占用、审计、对应的 Run 事件及命令回执在同一 SQLite 事务提交。回滚后可安全重试；在事务外按结果唤醒事件订阅者。MVP 的正式副作用限于本地数据库。待审批期间修改约束走新的 Run，在同一事务使被替换的提案失效并解除旧 Run 的等待状态；已实际生效的审批保留，后续变更从最新业务版本开始。
+3. 对相同租户、操作者、命令与幂等键，绑定规范化请求摘要并返回原结果。复用键提交不同载荷返回 `409`。同一 `actionId` 通过状态条件更新或唯一效果记录至多生效一次，包括使用不同键的并发确认。状态、正式写入、预算占用、审计、对应的 Run 事件及命令回执在同一 SQLite 事务提交。回滚后可安全重试；在事务外按结果唤醒事件订阅者。MVP 的正式副作用限于本地数据库。待审批时，只读查询不触发替换。员工明确同意重新试算后，新 Run 须同时满足整句改期指令、replaceActionId 匹配本人分支当前待审动作、头版本和修订一致且未过期，校验通过后才可替换，在同一事务使被替换的提案失效并解除旧 Run 的等待状态；已实际生效的审批保留，后续变更从最新业务版本开始。
 4. 重启后未完结的 `running` 标为 `interrupted`，用户可用已保存检查点显式重试，新 Run 关联旧 Run。`waiting_approval` 和结果正本从 SQLite 恢复，无需恢复内存 Promise。重试前先读取审批记录和幂等回执，避免提交重复。
 
 ## 3. Pi Harness、证据与运行模式
@@ -70,6 +70,8 @@ Skill Registry 保存 ID、版本、摘要、适用场景和工具说明。基�
 
 同时记录具体 provider、模型标识、配置与失败/降级能力；行程运行前校验配置，缺失凭据返回 `MODEL_UNCONFIGURED` 且不创建伪成功 Run，401、429、超时、断流与输出校验失败分别保留明确错误码。Live 检索缺失某一路可按覆盖规则降级，失败的 VLM 进入人工录入或重试。禁止将 Mock 数据或回放成功计入 Live 指标。
 
+**助手内的只读决策。** 快捷咨询复用本人行程概览、报销单、凭证预检和制度模拟，不创建会话或 Run。POST /api/trips/:id/decision 使用授权行程的费用基线。携带 context 时检查分支最新 Run、revision、行程版本与项目余额，原样比较使用冻结的 A/B，修改日期或单价按原六节点试算。目标预算不更改批准额。每晚同价上限为目标扣除基线、改签和新增杂费后除以新增晚数，向下取整到分。缺少时刻或制度依据不得推定可行。POST /api/demo/decision 只使用合成样本，不接收业务快照或报价，不生成申请标识。候选排序仅作建议。
+
 ## 4. 政策 Rule DSL、RAG 和时间版本
 
 **政策正本。** 预置 18 份制度 Markdown 与人工核对的结构化规则，覆盖职级×城市矩阵、新旧版本和部门特则。矩阵同时保存原文、按行或单元格展开的检索文本与可执行规则，稳定锚点按版本标识。`PolicySnapshot` 不可变，绑定 `{docVersionIds, ruleSetId, indexRevision, contentHash}`。版本记录含 `policyFamilyId`、`versionId`、`publishedAt`、有效期 `[effectiveFrom,effectiveTo)`、部门/人员范围及可见性。索引和规则从同一快照读取。
@@ -82,7 +84,13 @@ Skill Registry 保存 ID、版本、摘要、适用场景和工具说明。基�
 
 **证据覆盖。** `supported` 给结论与逐项版本化锚点；`partial` 对缺口执行至多一轮企业语料补检，仍不足时只答已支持部分；`conflicted` 交给规则解析或标记需人工；`unsupported` 拒给确定答案。金额、合规判定和来源必须可追溯为已应用规则或准确的条款文本。引用完整性和支持性分开检查。RAG 无业务写入工具。
 
+**知识文档。** 员工可将有权使用的文本型 PDF、DOCX、UTF-8 Markdown/TXT 导入本人文档库。服务端保留原件和内容指纹，按页、段落或标题与行号切分，在同一个 SQLite 事务写入 FTS5。相同文件在同一账号下按内容幂等。上传、检索和下载均检查租户与员工身份，原件由授权接口提供。检索返回正文片段及定位，未命中显示缺少依据。文档库与企业政策快照的命名空间独立，知识文档的索引写入只有原件和检索索引两类效果。
+
 ## 5. 多源凭证与政策沙盒
+
+**只读对账。** 原计划取本人行程首版冻结基线，未留存时为空。批准列仅采用已生效变更的计算引用和载荷，逐版校验版本与总额连续性，待批、断链或歧义不补猜。实际金额按已确认费用事件汇总，文件数不参与计算。预检可报沿用 eligibleFen。未确认、冲突和未处理孤件存在时只显示已核对部分。交通和住宿仅按类别汇总，打车与餐费暂列未分配。财务使用送审快照，不能用最新行程覆盖历史。
+
+**补件提示。** 对原快照中唯一缺失相应类型的事件，按事件、订单号、材料类型、有效识别或订正、冲突与费用确认状态比对。无法唯一确定时提示人工核对。员工预览来自当前授权预检，财务只核对提交版本。该提示不新增命令前置条件，不改变可报金额和复核权限。
 
 **凭证流水线。** 附件上传生成 `Attachment`，每文件有内容摘要及存储引用；兼容图片、PDF 和文本输入，MVP 对 PDF 采用受限的文本抽取，有图无文本可提交图片页。真实 VLM 用于合规的发票图像字段抽取。产出 `ExtractedFact`（来源、页/区域、日期、金额分、类型、订单号、置信标记）；同一文件重试保留审计并避免重复计费项。程序根据订单号、日期、金额、线路和类型产生 `CandidateLink`，按多证据对一事件建候选关系。原始抽取与人工订正保留分别的来源。匹配强证据无歧义时可预选，重复、矛盾、同名同额、缺项和孤件要求人工处理。只有已确认的费用项且关键证据齐备才能进入可提交的快照；同一支付/发票不得重复计入。区分字段抽取、形式校验和模拟验真结果。
 
@@ -96,7 +104,8 @@ URL 是 MVP 对接面。除上传格式和事件流外使用 JSON。API 错误�
 |---|---|
 | `GET /api/auth/demo`；`POST /api/auth/demo`；`POST /api/auth/logout` | 演示开关授权的账号列表，登录接收 `accountId` 并建立服务端 Cookie 会话，退出撤销会话。默认关闭演示登录 |
 | `GET /api/me`；`PATCH /api/me/preferences`；`GET /api/me/allowances` | 当前身份和授权的个人差标入口；更新本人非业务偏好；按职级、部门与业务日实时解析个人适用差标矩阵 |
-| `GET /api/home` | 授权员工的当前行程、动态待办、核心预算指标、个人差标速览与近期会话投影 |
+| `GET /api/home` | 授权员工的当前行程、全量差旅摘要、项目预算池分布、动态待办、核心预算指标、个人差标速览与近期会话投影 |
+| `GET/POST /api/demo/showcase` | 演示模式下查询、幂等加载或重置全场景演示剧本（4 差旅、3 预算池、待补件与已归档报销、待审变更与双轮 Eval 基线），不影响默认洁净测试库 |
 | `POST /api/sessions`；`GET /api/sessions`；`GET /api/sessions/:id` | 创建 `kind` 固定的会话或按类型列出可见会话。差旅会话可指定本人 `tripId`。详情可用 `branch` 选择分支，返回该分支的头、检查点、可见分支列表和近期 Run 历史。制度会话保持线性 |
 | `POST /api/sessions/:id/branches` | `sourceBranchId, forkNodeId, expectedHeadId`，从已有检查点生成新分支。切换只改界面视角 |
 | `POST /api/runs` | `sessionId, branchId, input, expectedHeadId`。制度问答提交 `kind: policy`，省略时使用差旅会话。服务端核对会话类型，确定能力和模式，返回 `{runId, snapshotUrl, eventsUrl}` |
@@ -104,15 +113,20 @@ URL 是 MVP 对接面。除上传格式和事件流外使用 JSON。API 错误�
 | `GET /api/runs/:id/calculations/:calculationId` | 读取该 Run 内冻结的试算日期、费用分项、预算与制度证据，服从 Run 和行程的访问范围 |
 | `POST /api/runs/:id/steering`；`POST /api/runs/:id/cancel` | 两者均需 `expectedRevision`。Steering 提交经过校验的酒店报价、会议日期或返程机票意图，取消作用于当前运行版本。响应当前 revision 和状态 |
 | `POST /api/actions`；`POST /api/actions/:id/resolve` | 差旅变更创建请求含 `kind: trip.change, runId, expectedRevision, calculationId, reason, forceMajeure`。报销动作传 `kind, caseId, expectedVersion`；退回附理由和待补件项，补件提交附 `expectedEvidenceVersion`。解决请求传 `decision, payloadHash`，执行固定载荷并返回回执 |
-| `GET /api/trips`；`GET /api/trips/:id`；`GET /api/trips/:id/overview`；`GET /api/finance/cases`；`GET /api/finance/cases/:id` | 本人列表及详情（保持正式实体投影）、行程完整账本/差标/试算摘要概览，或财务授权范围内的队列和案件证据。筛选与分页参数经共享校验 |
+| `GET /api/trips`；`GET /api/trips/:id`；`GET /api/trips/:id/overview`；`GET /api/finance/overview`；`GET /api/finance/cases`；`GET /api/finance/cases/:id` | 本人列表（含报销与待审状态摘要）及详情（保持正式实体投影）、行程完整账本/差标/试算摘要概览，或财务授权范围内的项目池监控、队列和案件证据。筛选与分页参数经共享校验 |
 | `GET /api/finance/reimbursements`；`GET /api/finance/cases/:id/attachments/:attachmentId`；`GET /api/finance/cases/:id/policy` | 项目授权内的报销队列（可按 `status` 筛选），以及已提交冻结快照包含的原件和制度条款。条款查询须提供被引用的 `version, anchor` |
 | `GET/POST /api/trips/:id/attachments`；`GET /api/trips/:id/attachments/:attachmentId`；`POST /api/trips/:id/attachments/:attachmentId/retry` | 本人列表和 multipart 批量上传（重复文件按内容归并）、授权下载、使用 `expectedAttempt` 重试识别。上传字段为 `files` |
+| `GET/POST /api/knowledge`；`GET /api/knowledge/:id` | 本人文档列表、正文检索、multipart 单文件导入及原件下载。上传字段 `file` 和可选 `sourceUrl`。单文件至多 8 MiB，PDF 至多 160 页。无文字 PDF 提示先做 OCR |
 | `GET /api/trips/:id/receipt-precheck`；`PATCH /api/trips/:id/evidence-links`；`POST /api/trips/:id/reimbursements` | 预检返回时间线、待处理项、确认金额、规则和版本。草稿或待补件中的确认和订正须带 `expectedVersion`；历史保留原字段和人工值。冻结确认后的凭证集合并创建报销草稿。行程变更与报销/稽核状态命令由上述待审动作提交 |
-| `GET /api/policies`；`GET /api/policies/:versionId` | 按权限读取政策版本、原文及稳定锚点 |
-| `GET /api/ai/access`；`GET /api/ai/trace`；`GET /api/ai/trace/:id` | 读取当前控制台能力、同租户已脱敏的运行列表和时序详情。差旅原会话由员工身份和分支资源权限另行校验 |
-| `/api/ai/eval` | 分开校验 `eval.read` 和 `eval.run`。固定实验执行、结果和报告按切片 6 接入 |
-| `GET /api/ai/sandbox`、`GET /api/ai/sandbox/drafts/:id`、`GET /api/ai/sandbox/runs/:id` | 按 `sandbox.read` 读取样本版本、同租户草案和回放结果 |
-| `POST /api/ai/sandbox/proposals`、`POST /api/ai/sandbox/drafts`、`POST /api/ai/sandbox/runs` | 按 `sandbox.run` 校验。预览返回基线和提案哈希，确认写入独立草案，回放提交草案 ID 与期望草案哈希 |
+| `GET /api/policies`；`GET /api/policies/:versionId`；`GET /api/policies/matrix`；`POST /api/policies/simulate` | 按权限读取政策版本、原文、全公司二维差标矩阵及 V2→V3 差额，并支持调用 Rule DSL 对多日跨年住宿及五类目费用执行只读实时试算 |
+| `GET /api/ai/access`；`GET /api/ai/models`；`POST /api/ai/models/probe`；`GET /api/ai/trace`；`GET /api/ai/trace/:id` | 读取当前控制台能力、三通道模型就绪状态（绝不泄露凭据或密钥）、服务端通道连通性延迟自检，以及同租户已脱敏的运行列表、执行参数摘要和时序详情。差旅原会话由员工身份和分支资源权限另行校验 |
+| `/api/ai/eval` | 分开校验 `eval.read` 和 `eval.run`。固定实验执行、结果和报告按切片 6 接入，用例包含脱敏后的测试输入摘要与判定依据 |
+| `GET /api/ai/sandbox`、`GET /api/ai/sandbox/drafts/:id`、`GET /api/ai/sandbox/runs/:id` | 按 `sandbox.read` 读取样本版本（支持 `lodging-replay-v1` 与关联库内只读行程的 `enterprise-mix-v1`）、同租户草案和回放结果 |
+| `POST /api/ai/sandbox/proposals`、`POST /api/ai/sandbox/drafts`、`POST /api/ai/sandbox/runs` | 按 `sandbox.run` 校验。预览支持修改说明或结构化参数，返回基线和提案哈希，确认写入独立草案，回放提交草案 ID 与期望草案哈希 |
+
+**首页待办。** 按登录员工和租户读取退回报销、分支最新 Run、有效审批与对应修订的试算。补件以报销单为单位，财务跟踪以变更单为单位。终态申请不重新显示为原试算。近期会话的展示条数不限制待办。每项可携带 `audience`（mine 或 waiting）及 `sourceVersion`。pendingCount 仅计本人待处理项。日期展示按上海业务日选取当天、下一段或最近行程，不扩展业务状态。
+
+**对话顺序。** 快照与两类历史可带 `parts`，每项引用 kind、id、revision。正文和卡片仍分别保存在 messages、blocks。首次出现确定位置，同 ID 完成消息或更新卡片时原位替换。旧快照先按消息再按卡片读取。修订只保留完整消息，分支复制重映射消息引用并剔除未复制块。公开增量来自已执行的工具或检索步骤，模型原始流不直接写入 SSE。试算块可选携带 scenario 和 nightFen，澄清块可保留结构化 tripConditions。旧客户端升级到兼容读端后方可读取新快照。
 
 **SSE。** 事件最小信封 `{ schemaVersion: 1, type, runId, sessionId, branchId, revision, seq, at, payload }`。`seq` 每 Run 单调连续，SSE `id` 直接使用 `seq`。快照读取和 `lastSeq` 取同一事务水位，事件在发送前持久化。订阅端按游标从库继续读取，并用通知唤醒后再次依据游标查询，心跳用注释且不占序号。游标过旧发送无序号 `stream.reset` 并结束连接，客户端取新快照。客户端丢弃重复 seq、缺序时重新同步；对版本陈旧的事件只消费游标，绝不让旧卡片覆盖新 revision。事务内写入运行状态和对应事件。跨会话切换关闭旧订阅并核对身份元组。用短间隔合并文本增量，终态以已持久化的完整消息为准。
 
