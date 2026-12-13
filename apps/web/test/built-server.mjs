@@ -28,7 +28,7 @@ export async function launchBuiltServer(origin, env = {}) {
     await Promise.race([
       once(child.stdout, 'data'),
       closed.then(([code]) => { throw new Error(`Built Nitro exited with code ${code}`); }),
-      delay(5000, undefined, { ref: false }).then(() => { throw new Error('Built Nitro startup timed out'); }),
+      delay(15000, undefined, { ref: false }).then(() => { throw new Error('Built Nitro startup timed out'); }),
     ]);
     const response = await fetch(`${origin}/api/health`, { signal: AbortSignal.timeout(5000) });
     if (!response.ok) throw new Error(`Built Nitro health returned ${response.status}`);

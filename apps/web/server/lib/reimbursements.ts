@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
+import { checkSupplements } from '@travelflow/ai-core/receipt/supplements';
 import { policyHash } from '@travelflow/ai-core/policy/rules';
 import type { ApprovalProjection, Identity } from '@travelflow/shared/protocol';
 import type { DraftReimbursement, FinancePolicyAnchor, ReceiptPrecheck, ReimbursementAction, ReimbursementDetail, ReimbursementReceipt,
@@ -85,11 +86,15 @@ function detail(db: DatabaseSync, actor: BusinessIdentity, record: Case): Reimbu
   const pending = pendingFor(db, record.id);
   const older = db.prepare(`SELECT MAX(number) AS number FROM demo_reimbursement_snapshots
     WHERE case_id = ? AND number < ? AND (? = 'employee' OR submitted_at IS NOT NULL)`).get(record.id, record.snapshot_no, actor.role);
+  const previousSnapshot = older?.number ? snapshot(db, record, Number(older.number)) : undefined;
+  const missingItems = JSON.parse(record.missing_json) as string[];
+  const reference = record.status === 'returned' ? current : previousSnapshot;
   return { ...summary(record, current.precheck.totalFen), snapshot: current,
-    ...(older?.number ? { previousSnapshot: snapshot(db, record, Number(older.number)) } : {}),
+    previousSnapshot,
+    ...(reference && missingItems.length ? { supplementChecks: checkSupplements(missingItems,reference.precheck,current.precheck) } : {}),
     ...(pending?.actor_id === actor.actorId ? { pendingAction: projection(pending, JSON.parse(pending.payload_json) as Payload) } : {}),
     ...(record.return_reason ? { returnReason: record.return_reason } : {}),
-    missingItems: JSON.parse(record.missing_json) as string[],
+    missingItems,
     canReview: actor.role === 'finance' && (record.status === 'submitted' || record.status === 'resubmitted'
       || (record.status === 'in_review' && record.reviewer_id === actor.actorId)),
   };
@@ -132,8 +137,9 @@ export function financeReimbursementQueue(db: DatabaseSync, actor: FinanceIdenti
     JOIN demo_finance_project_access f ON f.tenant_id = c.tenant_id AND f.project_id = c.project_id
     JOIN demo_reimbursement_snapshots s ON s.case_id = c.id AND s.number = c.snapshot_no
     WHERE c.tenant_id = ? AND f.actor_id = ? AND c.status <> 'draft' AND (? IS NULL OR c.status = ?)
-    ORDER BY CASE c.status WHEN 'resubmitted' THEN 0 WHEN 'submitted' THEN 1 WHEN 'in_review' THEN 2 ELSE 3 END,
-      json_array_length(s.precheck_json, '$.warnings') DESC, c.updated_at DESC LIMIT 50`).all(actor.tenantId, actor.actorId, status ?? null, status ?? null) as Case[];
+    ORDER BY CASE WHEN c.reviewer_id = f.actor_id AND c.status IN ('resubmitted','in_review') THEN 0
+      WHEN c.status IN ('resubmitted','submitted') THEN 1 WHEN c.status='in_review' THEN 2 ELSE 3 END,
+      c.updated_at DESC, c.id LIMIT 50`).all(actor.tenantId, actor.actorId, status ?? null, status ?? null) as Case[];
   return rows.map((row) => summary(row, snapshot(db, row).precheck.totalFen));
 }
 

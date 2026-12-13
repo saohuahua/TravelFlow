@@ -3,13 +3,15 @@ import { FileUp } from 'lucide-vue-next';
 import { receiptKindLabels, type ReceiptAttachment } from '@travelflow/shared/receipt';
 import { errorStatus, money } from '~/lib/ui';
 
-const props = defineProps<{ tripId: string }>();
+const props = defineProps<{ tripId: string; locked?: boolean }>();
 const emit = defineEmits<{ changed: [] }>();
 const path = computed(() => `/api/trips/${encodeURIComponent(props.tripId)}/attachments`);
 const request = useRequestFetch();
 const { data, error, refresh } = await useAsyncData(() => `trip-attachments-${props.tripId}`,
   () => request<{ items: ReceiptAttachment[] }>(path.value));
 const files = useTemplateRef('files');
+const hydrated = ref(false);
+onMounted(() => { hydrated.value = true; });
 const action = ref('');
 const message = ref('');
 const failure = ref('');
@@ -59,12 +61,13 @@ async function retry(item: ReceiptAttachment) {
 <template>
   <UiCard as="section" aria-label="行程凭证" class="grid gap-4 p-4 sm:p-5">
     <div class="flex items-center gap-2"><FileUp class="size-4 text-primary" aria-hidden="true" /><h2 class="text-sm font-semibold">行程凭证</h2></div>
-    <form class="grid gap-2 text-sm" @submit.prevent="upload">
+    <p v-if="locked" class="text-xs text-muted-foreground">报销审核中，当前材料只读。退回补件后可继续编辑。</p>
+    <form v-else class="grid gap-2 text-sm" @submit.prevent="upload">
       <label for="receipt-upload" class="font-medium">选择凭证文件</label>
       <input id="receipt-upload" ref="files" type="file" name="files" accept=".png,.jpg,.jpeg,.pdf,.txt" multiple
         class="min-h-11 min-w-0 w-full rounded-md border border-border bg-muted/30 px-2 py-2" :disabled="Boolean(action)">
       <p class="text-xs text-muted-foreground">每批最多 8 份，每份最多 4 MiB。支持 PNG、JPEG、PDF 和 UTF-8 文本。</p>
-      <UiButton type="submit" class="min-h-11 justify-self-start" :disabled="Boolean(action)">{{ action === 'upload' ? '正在上传和识别…' : '上传凭证' }}</UiButton>
+      <UiButton type="submit" class="min-h-11 justify-self-start" :disabled="!hydrated || Boolean(action)">{{ action === 'upload' ? '正在上传和识别…' : '上传凭证' }}</UiButton>
     </form>
     <p v-if="message" role="status" class="text-sm text-[var(--success)]">{{ message }}</p>
     <p v-if="failure" role="alert" class="text-sm text-[var(--risk)]">{{ failure }}</p>
@@ -84,7 +87,7 @@ async function retry(item: ReceiptAttachment) {
         </div>
         <div class="flex flex-wrap items-center gap-1">
           <a :href="`${path}/${encodeURIComponent(item.id)}`" class="inline-flex min-h-11 items-center px-2 font-medium text-primary">下载原件</a>
-          <UiButton v-if="item.status === 'needs_review' || item.status === 'failed'" type="button" variant="outline" class="min-h-11"
+          <UiButton v-if="!locked && (item.status === 'needs_review' || item.status === 'failed')" type="button" variant="outline" class="min-h-11"
             :disabled="Boolean(action)" @click="retry(item)">重新识别</UiButton>
         </div>
       </li>

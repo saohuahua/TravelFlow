@@ -25,7 +25,8 @@ const previous = computed(() => data.value?.previousSnapshot);
 const added = computed(() => {
   if (!data.value || !previous.value) return [];
   const seen = new Map(previous.value.precheck.attachments.map(({ id, attempt }) => [id, attempt]));
-  return data.value.snapshot.precheck.attachments.filter(({ id, attempt }) => seen.get(id) !== attempt);
+  return data.value.snapshot.precheck.attachments.filter(({ id, attempt }) => seen.get(id) !== attempt ||
+    JSON.stringify(previous.value?.precheck.corrections?.[id]) !== JSON.stringify(data.value?.snapshot.precheck.corrections?.[id]));
 });
 const budget = computed(() => data.value?.snapshot.precheck.budget);
 const hasRisk = computed(() => Boolean(data.value?.snapshot.precheck.warnings.length));
@@ -95,7 +96,7 @@ watch(() => data.value?.status, () => { operation.value = null; reason.value = '
               </dl>
 
               <ul class="divide-y divide-border text-sm" aria-label="费用核对">
-                <li v-for="event in data.snapshot.precheck.events" :key="event.id" class="grid gap-1 py-2.5">
+                <li v-for="event in data.snapshot.precheck.events" :key="event.id" :id="'expense-' + event.id" tabindex="-1" class="grid gap-1 py-2.5">
                   <div class="flex justify-between gap-2">
                     <span class="font-medium">{{ receiptCategoryLabels[event.category] }}</span>
                     <span class="font-semibold tabular-nums">{{ money(event.eligibleFen) }}</span>
@@ -115,13 +116,17 @@ watch(() => data.value?.status, () => { operation.value = null; reason.value = '
                 </li>
               </ul>
 
+              <TripReconciliation :ledger="data.snapshot.precheck" finance />
               <div v-if="data.returnReason" class="grid gap-1 rounded-lg border border-border bg-muted/30 p-3 text-sm">
                 <p class="font-medium">上次退回理由</p><p class="break-words">{{ data.returnReason }}</p>
               </div>
 
+              <TripSupplementChecks finance :approved="data.status === 'approved'" :checks="data.supplementChecks" :ledger="data.snapshot.precheck" />
               <div v-if="previous" class="grid gap-1 rounded-lg border border-primary/30 bg-[var(--coral-soft)]/50 p-3 text-sm" aria-label="补件差异">
                 <h3 class="font-semibold text-primary">补件差异</h3>
                 <p class="tabular-nums">快照 {{ previous.number }} → {{ data.snapshot.number }} · 金额 {{ moneyChange(data.totalFen - previous.precheck.totalFen) }}</p>
+                <p class="text-xs break-all">上次材料 · {{ previous.precheck.attachments.map(a => a.name).join('、') }}</p>
+                <p v-if="added.length" class="text-xs">本次新增、重识别或订正</p>
                 <ul v-if="added.length" class="list-disc pl-5 text-xs">
                   <li v-for="item in added" :key="item.id" class="break-all">{{ item.name }}</li>
                 </ul>

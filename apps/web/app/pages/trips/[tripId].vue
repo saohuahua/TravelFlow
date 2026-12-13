@@ -43,6 +43,7 @@ const changeLabel = computed(() => {
 const receiptsLabel = computed(() => precheckSnapshot.value?.attachments.length
   ? `${precheckSnapshot.value.attachments.length} 份材料 · 已核 ${money(precheckSnapshot.value.totalFen)}`
   : '待行程结束后上传');
+const receiptsLocked = computed(() => ['submitted','resubmitted','in_review'].includes(claimStatus.value ?? ''));
 const claimLabel = computed(() => claimStatus.value ? reimbursementStatusLabels[claimStatus.value] : '未创建报销单');
 </script>
 
@@ -191,8 +192,8 @@ const claimLabel = computed(() => claimStatus.value ? reimbursementStatusLabels[
           </template>
 
           <template v-if="sectionFilter !== 'overview'">
-            <TripAttachments :trip-id="trip.id" @changed="receiptRevision++" />
-            <TripReceiptPrecheck :trip-id="trip.id" :revision="receiptRevision" @loaded="precheckSnapshot = $event" />
+            <TripAttachments :locked="receiptsLocked" :trip-id="trip.id" @changed="receiptRevision++" />
+            <TripReceiptPrecheck :locked="receiptsLocked" :trip-id="trip.id" :revision="receiptRevision" @loaded="precheckSnapshot = $event" />
           </template>
         </div>
 

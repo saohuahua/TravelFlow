@@ -2,7 +2,8 @@ import { createHash, randomUUID } from 'node:crypto';
 import { lstat, mkdir, readFile, realpath, unlink, writeFile } from 'node:fs/promises';
 import { dirname, resolve, join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
-import { getRequestHeader, send, setResponseHeader, type H3Event } from 'h3';
+import { getQuery, getRequestHeader, send, setResponseHeader, type H3Event } from 'h3';
+import { createReceiptPool } from '@travelflow/ai-core/receipt/batch';
 import { parseReceiptText, receiptVision } from '@travelflow/ai-core/receipt/extract';
 import type { ReceiptAttachment, ReceiptExtraction, ReceiptMime } from '@travelflow/shared/receipt';
 import { boundedBody, fail } from './demo-http';
@@ -10,7 +11,9 @@ import type { Scope } from './demo-identity';
 import { tripDetail, writeOnce } from './demo-repository';
 import { transaction } from './sqlite';
 import { assertEvidenceEditable } from './reimbursement-scope';
+import { readPdfText } from './pdf-text';
 
+const scheduleExtraction = createReceiptPool(2);
 const maxFiles = 8;
 const maxFileBytes = 4 * 1024 * 1024;
 const maxBodyBytes = 12 * 1024 * 1024 + 8_192;
@@ -107,6 +110,15 @@ export async function downloadReceipt(db: DatabaseSync, scope: Scope, tripId: st
 
 export async function sendReceipt(event: H3Event, db: DatabaseSync, owner: Scope, tripId: string, id: string) {
   const { attachment, bytes } = await downloadReceipt(db, owner, tripId, id, receiptOptions(event));
+  setResponseHeader(event, 'Cache-Control', 'private, no-store');
+  if (getQuery(event).preview === 'lines') {
+    if (attachment.mime === 'text/plain') return [{ page: 1, text: decoder.decode(bytes) }];
+    if (attachment.mime === 'application/pdf') {
+      const result = await readPdfText(bytes, maxPdfPages, maxTextLength);
+      if ('pages' in result) return result.pages;
+    }
+    fail(422, 'NO_TEXT', '无法定位文字，请下载原件核对。');
+  }
   const name = encodeURIComponent(attachment.name.toWellFormed()).replace(/[!'()*]/g, (char) => `%${char.charCodeAt(0).toString(16)}`);
   setResponseHeader(event, 'Content-Disposition', `attachment; filename*=UTF-8''${name}`);
   setResponseHeader(event, 'X-Content-Type-Options', 'nosniff');
@@ -117,25 +129,10 @@ export async function sendReceipt(event: H3Event, db: DatabaseSync, owner: Scope
 async function extract(options: Options, mime: ReceiptMime, bytes: Buffer): Promise<ReceiptExtraction> {
   if (mime === 'text/plain') return parseReceiptText([{ page: 1, text: decoder.decode(bytes) }], 'text');
   if (mime === 'application/pdf') {
-    const { getDocumentProxy } = await import('unpdf');
     const source = { mode: 'local' as const, provider: 'pdf' };
-    try {
-      const pdf = await getDocumentProxy(new Uint8Array(bytes), { useWorkerFetch: false, useSystemFonts: false, stopAtErrors: true });
-      try {
-        if (pdf.numPages > maxPdfPages) return { status: 'needs_review', source, errorCode: 'PDF_PAGE_LIMIT' };
-        const pages: { page: number; text: string }[] = [];
-        let length = 0;
-        for (let page = 1; page <= pdf.numPages; page++) {
-          const data = await (await pdf.getPage(page)).getTextContent();
-          const text = data.items.map((item) => 'str' in item ? item.str + (item.hasEOL ? '\n' : ' ') : '').join('');
-          length += text.length;
-          if (length > maxTextLength) return { status: 'needs_review', source, errorCode: 'PDF_TEXT_LIMIT' };
-          pages.push({ page, text });
-        }
-        if (pages.every(({ text }) => !text.trim())) return { status: 'needs_review', source, errorCode: 'PDF_IMAGE_PAGE' };
-        return parseReceiptText(pages, 'pdf');
-      } finally { await pdf.loadingTask.destroy(); }
-    } catch { return { status: 'failed', source, errorCode: 'PDF_UNREADABLE' }; }
+    const result = await readPdfText(bytes, maxPdfPages, maxTextLength);
+    return 'pages' in result ? parseReceiptText(result.pages, 'pdf')
+      : { status: result.code === 'PDF_UNREADABLE' ? 'failed' : 'needs_review', source, errorCode: result.code };
   }
   if (!options.live) return { status: 'needs_review', source: { mode: 'mock', provider: 'manual' }, errorCode: 'VISION_MANUAL_REVIEW' };
   const studio = { provider: 'model-studio' as const, key: options.studioKey, workspace: options.studioWorkspace };
@@ -153,7 +150,7 @@ function beginAttempt(db: DatabaseSync, id: string, attempt: number) {
 
 async function complete(db: DatabaseSync, options: Options, id: string, mime: ReceiptMime, attempt: number, bytes?: Buffer) {
   let result: ReceiptExtraction;
-  try { result = await extract(options, mime, bytes ?? await openReceiptFile(options, id)); }
+  try { result = await scheduleExtraction(async () => extract(options, mime, bytes ?? await openReceiptFile(options, id))); }
   catch { result = { status: 'failed', source: { mode: 'local', provider: 'storage' }, errorCode: 'ATTACHMENT_UNAVAILABLE' }; }
   db.prepare(`UPDATE demo_attachment_attempts SET status = ?, result_json = ?, finished_at = ?
     WHERE attachment_id = ? AND attempt = ? AND status = 'processing'`).run(result.status, JSON.stringify(result), now(), id, attempt);
@@ -192,9 +189,7 @@ export async function addReceiptAttachments(db: DatabaseSync, scope: Scope, trip
     if (created.created) {
       for (const id of created.value.added) kept.add(id);
       const pending = files.filter(({ id }) => kept.has(id));
-      for (let index = 0; index < pending.length; index += 2) {
-        await Promise.all(pending.slice(index, index + 2).map(({ id, mime, bytes }) => complete(db, options, id, mime, 1, bytes)));
-      }
+      await Promise.all(pending.map(({ id, mime, bytes }) => complete(db, options, id, mime, 1, bytes)));
     }
     return created.value.items.map(({ id, duplicate }) => ({ ...readAttachment(db, scope, tripId, id), duplicate }));
   } finally {

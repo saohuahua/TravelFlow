@@ -41,6 +41,11 @@ const names = computed(() => new Map(props.snapshot.precheck.attachments.map(({ 
             <template v-if="attachment.fact.locations.amountFen.line">第 {{ attachment.fact.locations.amountFen.line }} 行</template>
           </template>
         </p>
+        <p v-if="snapshot.precheck.corrections?.[attachment.id]" class="break-all text-xs text-primary">
+          人工订正 · {{ receiptKindLabels[snapshot.precheck.corrections[attachment.id]!.kind] }}
+          {{ snapshot.precheck.corrections[attachment.id]?.orderRef }} {{ snapshot.precheck.corrections[attachment.id]?.documentRef }}
+          {{ snapshot.precheck.corrections[attachment.id]?.amountFen != null ? money(snapshot.precheck.corrections[attachment.id]!.amountFen!) : '' }}
+        </p>
         <a :href="`/api/finance/cases/${encodeURIComponent(caseId)}/attachments/${encodeURIComponent(attachment.id)}`"
           class="inline-flex min-h-10 items-center justify-self-start text-xs font-medium text-primary hover:underline">下载原件<span class="sr-only"> {{ attachment.name }}</span></a>
       </li>

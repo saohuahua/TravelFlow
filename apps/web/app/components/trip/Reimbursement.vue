@@ -11,6 +11,14 @@ const { data, error, refresh } = await useAsyncData(() => `reimbursement-${props
 watch(data, (value) => emit('status', value?.status ?? null), { immediate: true });
 const { busy, failure, write, propose, resolve } = useReimbursementActions(refresh);
 const requiresRefresh = computed(() => Boolean(props.precheck && data.value?.status === 'draft' && props.precheck.version !== data.value.snapshot.precheck.version));
+const route = useRoute();
+const supplements = useTemplateRef('supplements');
+watch([supplements, () => route.hash], ([element, hash]) => {
+  if (element && hash === '#supplements') {
+    element.focus();
+    element.scrollIntoView({ block: 'center' });
+  }
+}, { flush: 'post' });
 const editedSinceReturn = computed(() => Boolean(props.precheck && data.value?.status === 'returned' && props.precheck.version !== data.value.snapshot.precheck.version));
 
 function newDraft() {
@@ -45,16 +53,21 @@ function prepare(resubmit: boolean) {
         <span class="text-muted-foreground">快照确认金额</span>
         <strong class="text-base">{{ money(data.snapshot.precheck.totalFen) }}</strong>
       </div>
+      <details v-if="data.status === 'approved' && data.snapshot.precheck.reconciliation">
+        <summary class="min-h-10 cursor-pointer py-2 text-primary">查看已批准报销快照对账</summary>
+        <TripReconciliation :ledger="data.snapshot.precheck" frozen />
+      </details>
       <p v-if="data.previousSnapshot" class="text-xs text-muted-foreground tabular-nums">
         较上版快照 {{ data.previousSnapshot.number }} 变化 {{ moneyChange(data.snapshot.precheck.totalFen - data.previousSnapshot.precheck.totalFen) }}
       </p>
-      <div v-if="data.status === 'returned'" class="grid gap-1 rounded-lg border border-[var(--risk)]/30 bg-[#fef2f2]/60 p-3" aria-label="待补件">
+      <div v-if="data.status === 'returned'" class="grid gap-1 rounded-lg border border-[var(--risk)]/30 bg-[#fef2f2]/60 p-3" id="supplements" ref="supplements" tabindex="-1" aria-label="待补件">
         <p class="font-medium text-[var(--risk)]">退回理由</p>
         <p class="break-words">{{ data.returnReason }}</p>
         <p v-if="data.missingItems.length" class="text-xs text-[var(--risk)]">
           待补件 {{ data.missingItems.map((kind) => receiptKindLabels[kind as keyof typeof receiptKindLabels] ?? '其他材料').join('、') }}
         </p>
       </div>
+      <TripSupplementChecks v-if="data.status === 'returned'" :checks="precheck.supplementChecks" :ledger="precheck" />
       <div v-if="data.pendingAction" class="grid gap-2 rounded-lg border border-border bg-muted/30 p-3">
         <p>{{ data.pendingAction.summary }}</p>
         <div class="flex flex-wrap gap-2">

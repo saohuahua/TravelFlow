@@ -14,9 +14,31 @@ test('employees submit eight receipts and finance returns, reviews the supplemen
   let context;
   try {
     stop = await launchBuiltServer(origin, { NUXT_DEMO_ENABLED: 'true', NUXT_DEMO_TEST_ACCOUNTS: 'true',
-      NUXT_DEMO_DATABASE: join(directory, 'demo.sqlite') });
-    await page.goto(`${origin}/trips/TRIP-001`);
+      NUXT_TRIP_MODE: 'mock', NUXT_DEMO_ATTACHMENTS: directory, NUXT_DEMO_DATABASE: join(directory, 'demo.sqlite') });
+    await page.goto(`${origin}/agent?trip=TRIP-001`);
     await page.getByRole('button', { name: '以 陈宇 登录演示' }).click();
+    await page.getByRole('button', { name: '会议延期两天，帮我看下行程受哪些影响', exact: true }).click();
+    await page.getByRole('button', { name: '发送消息' }).click();
+    await expect(page.getByRole('region', { name: 'B · 协议酒店' }).getByText(/3,460/)).toBeVisible();
+    await page.getByText('提交行程变更', { exact: true }).click();
+    await page.getByLabel('选择试算方案').selectOption({ label: 'B · 协议酒店' });
+    await page.getByLabel('变更理由').fill('客户会议延期两天');
+    await page.getByLabel('申请不可抗力特批').check();
+    await page.getByRole('button', { name: '生成确认单' }).click();
+    await expect(page.getByRole('region', { name: '员工提交确认' })).toBeVisible();
+    await page.reload();
+    await page.getByRole('button', { name: '确认提交变更' }).click();
+    await expect(page.getByRole('region', { name: '财务审批' })).toContainText('待财务批准');
+    context = await browser.newContext({ viewport: page.viewportSize() });
+    const finance = await context.newPage();
+    await finance.goto(`${origin}/finance`);
+    await finance.getByRole('button', { name: '以 财务测试账号 登录演示' }).click();
+    await finance.getByRole('button', { name: '批准行程变更' }).click();
+    await expect(finance.getByRole('status')).toContainText('已批准');
+    await page.goto(origin + '/trips/TRIP-001');
+    const report = page.getByRole('region', { name: '费用对账' });
+    await expect(report).toContainText('¥2,500');
+    await expect(report).toContainText('¥3,460');
     const uploads = page.getByRole('region', { name: '行程凭证', exact: true });
     await uploads.getByLabel('选择凭证文件').setInputFiles(eightReceipts());
     await uploads.getByRole('button', { name: '上传凭证' }).click();
@@ -24,6 +46,21 @@ test('employees submit eight receipts and finance returns, reviews the supplemen
     const precheck = page.getByRole('region', { name: '费用时间线与预检' });
     await expect(precheck.getByText('缺机票行程单', { exact: true })).toBeVisible();
     await expect(precheck.getByText(/孤立凭证.*128/)).toBeVisible();
+    await precheck.getByRole('button', { name: '核对 hotel-invoice.pdf' }).click();
+    await precheck.getByRole('button', { name: '定位金额' }).click();
+    const source = page.getByLabel('原件定位', { exact: true });
+    await expect(source.locator('mark')).toContainText('Amount: 900');
+    if (mobile) await source.getByText('收起原件').click();
+    await precheck.getByRole('button', { name: '核对 taxi.txt' }).click();
+    await precheck.getByRole('button', { name: '定位票据号码' }).click();
+    await expect(source.locator('mark')).toHaveText('Document ref: TX-1');
+    if (mobile) await source.getByText('收起原件').click();
+    await precheck.getByLabel('票据号码', { exact: true }).fill('TX-01');
+    await precheck.getByText('保存字段订正').click();
+    await expect(precheck).toContainText('TX-1 → TX-01');
+    await page.reload();
+    await precheck.getByRole('button', { name: '核对 taxi.txt' }).click();
+    await expect(precheck.getByLabel('票据号码', { exact: true })).toHaveValue('TX-01');
     await precheck.getByRole('button', { name: '确认酒店费用' }).click();
     await expect(precheck.getByText('已确认可报', { exact: false })).toContainText('¥900');
     await precheck.getByRole('button', { name: '确认打车费用' }).click();
@@ -34,10 +71,7 @@ test('employees submit eight receipts and finance returns, reviews the supplemen
     await claim.getByRole('button', { name: '确认提交报销' }).click();
     await expect(claim).toContainText('已提交');
 
-    context = await browser.newContext({ viewport: page.viewportSize() });
-    const finance = await context.newPage();
-    await finance.goto(`${origin}/finance`);
-    await finance.getByRole('button', { name: '以 财务测试账号 登录演示' }).click();
+    await finance.reload();
     const queue = finance.getByRole('region', { name: '报销审核队列' });
     await queue.getByLabel('报销状态').selectOption('submitted');
     await queue.getByRole('link', { name: /查看报销单/ }).click();
@@ -60,18 +94,34 @@ test('employees submit eight receipts and finance returns, reviews the supplemen
     await expect(finance.getByText('待补件', { exact: true })).toBeVisible();
     await page.reload();
     await expect(claim).toContainText('请补机票行程单');
+    const check = claim.getByLabel('指定补件核对');
+    await expect(check).toContainText('AIR-1');
+    await uploads.getByLabel('选择凭证文件').setInputFiles([eightReceipts()[4], {
+      name: 'wrong.txt', mimeType: 'text/plain', buffer: Buffer.from(
+        receiptText('flight itinerary', '1200', '2026-12-02', 'Order: AIR-2\nDocument ref: IT-2\nRoute: Shanghai-Shenzhen')) }]);
+    await uploads.getByRole('button', { name: '上传凭证' }).click();
+    await expect(uploads.getByRole('status')).toContainText('已上传 1 份，1 份已存在');
+    await expect(check).toContainText('AIR-2');
+    await expect(check).toContainText('仍缺');
+    await expect(precheck.getByLabel('费用对账')).toContainText('预检可报 ¥960');
     await uploads.getByLabel('选择凭证文件').setInputFiles({ name: 'itinerary.txt', mimeType: 'text/plain', buffer: Buffer.from(
       receiptText('flight itinerary', '1200', '2026-12-02', 'Order: AIR-1\nDocument ref: IT-1\nRoute: Shanghai-Shenzhen')) });
     await uploads.getByRole('button', { name: '上传凭证' }).click();
     await precheck.getByRole('button', { name: '确认机票费用' }).click();
     await expect(precheck).toContainText('¥2,510');
+    await expect(check).toContainText('已匹配，待复核');
+    await expect(precheck.getByLabel('费用对账')).toContainText('预检可报 ¥2,510');
     await claim.getByRole('button', { name: '提交补件', exact: true }).click();
     await claim.getByRole('button', { name: '确认提交补件' }).click();
     await expect(claim).toContainText('已补件');
 
     await finance.goto(caseUrl);
+    await expect(review.getByLabel('费用对账')).toContainText('¥3,460');
+    await expect(review.getByLabel('费用对账')).toContainText('¥2,510');
     await expect(review.getByLabel('补件差异')).toContainText('itinerary.txt');
     await expect(review.getByLabel('补件差异')).toContainText('¥1,550');
+    await expect(review.getByLabel('指定补件核对')).toContainText('已匹配，待复核');
+    await expect(review.getByLabel('指定补件核对')).toContainText('AIR-1');
     await review.getByRole('button', { name: '开始复核' }).click();
     await review.getByRole('button', { name: '确认开始审核' }).click();
     await review.getByRole('button', { name: '批准报销', exact: true }).click();
@@ -82,6 +132,8 @@ test('employees submit eight receipts and finance returns, reviews the supplemen
     await page.reload();
     await expect(claim).toContainText('已通过');
     await expect(claim).toContainText('¥2,510');
+    await claim.getByText('查看已批准报销快照对账').click();
+    await expect(claim.getByLabel('费用对账')).toContainText('预检可报 ¥2,510');
   } finally {
     await context?.close();
     try { await stop?.(); } finally { await rm(directory, { recursive: true, force: true }); }

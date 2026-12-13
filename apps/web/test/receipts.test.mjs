@@ -57,6 +57,7 @@ test('uploads validate format, deduplicate, extract PDFs and keep originals priv
     assert.equal((await send(swapped, 'receipt-upload')).status, 409);
     const fileUrl = `${origin}${base}/${invoice.id}`;
     assert.equal((await fetch(fileUrl, { headers: { cookie: colleague } })).status, 404);
+    assert.equal((await fetch(fileUrl + '?preview=lines', { headers: { cookie: colleague } })).status, 404);
     assert.equal((await fetch(fileUrl, { headers: { cookie: finance } })).status, 403);
     const original = await fetch(fileUrl, { headers: { cookie } });
     assert.equal(original.status, 200);

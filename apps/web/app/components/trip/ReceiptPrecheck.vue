@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import { receiptCategoryLabels, receiptEvidenceLabels, receiptKindLabels, type EvidenceChange, type ReceiptPrecheck } from '@travelflow/shared/receipt';
+import { receiptCategoryLabels, receiptEvidenceLabels, receiptKindLabels, type EvidenceChange, type ReceiptFields, type ReceiptPrecheck } from '@travelflow/shared/receipt';
 import { errorStatus, money } from '~/lib/ui';
 
-const props = defineProps<{ tripId: string; revision: number }>();
+const props = defineProps<{ tripId: string; revision: number; locked?: boolean }>();
 const emit = defineEmits<{ loaded: [precheck: ReceiptPrecheck] }>();
 const endpoint = computed(() => `/api/trips/${encodeURIComponent(props.tripId)}`);
 const request = useRequestFetch();
@@ -27,8 +27,24 @@ const names = computed(() => new Map(data.value?.attachments.map((item) => [item
 const picked = computed(() => data.value?.attachments.find(({ id }) => id === selected.value));
 const changeable = computed(() => !!picked.value && picked.value.status !== 'processing');
 
+const source = useTemplateRef('source');
+const manual = computed(() => data.value?.corrections?.[selected.value]);
+const fields = { kind: '类型', serviceDate: '日期', endDate: '退房日期', amountFen: '金额', orderRef: '订单号',
+  documentRef: '票据号码', paymentRef: '支付流水号', route: '线路', subcategory: '类别' } as const;
+type Field = keyof ReceiptFields['locations'];
+function display(key: Field, value: string | number | undefined) {
+  if (typeof value === 'number') return money(value);
+  if (!value) return '未识别';
+  if (key === 'kind') return receiptKindLabels[value as ReceiptFields['kind']];
+  return value;
+}
+const differences = computed(() => (Object.keys(fields) as Field[]).flatMap(key => {
+  const before = picked.value?.fact?.[key];
+  const after = manual.value?.[key];
+  return manual.value && before !== after ? [fields[key] + ' · ' + display(key, before) + ' → ' + display(key, after)] : [];
+}));
 function loadFields() {
-  const fact = picked.value?.fact;
+  const fact = manual.value ?? picked.value?.fact;
   kind.value = fact?.kind ?? 'unknown';
   subcategory.value = fact?.subcategory ?? '';
   date.value = fact?.serviceDate ?? '';
@@ -40,15 +56,18 @@ function loadFields() {
   routeName.value = fact?.route ?? '';
   target.value = '';
 }
-watch(selected, loadFields);
+watch([selected, () => picked.value?.attempt, () => JSON.stringify(manual.value)], loadFields);
 
 function choose(id: string) {
   selected.value = id;
-  if (editPanel.value) editPanel.value.open = true;
+  if (editPanel.value) {
+    editPanel.value.open = true;
+    nextTick(() => editPanel.value?.scrollIntoView({ block: 'start' }));
+  }
 }
 
 async function change(input: EvidenceChange['change']) {
-  if (!data.value || busy.value) return;
+  if (!data.value || busy.value || props.locked) return;
   busy.value = true;
   failure.value = '';
   try {
@@ -56,7 +75,7 @@ async function change(input: EvidenceChange['change']) {
       headers: { 'Idempotency-Key': crypto.randomUUID() }, body: { expectedVersion: data.value.version, change: input } });
   } catch (cause) {
     failure.value = errorStatus(cause) === 409 ? '预检数据已更新，请核对后重试。' : '无法保存订正，请检查关联和凭证字段。';
-    if (errorStatus(cause) === 409) await refresh();
+    if (errorStatus(cause) === 409) { await refresh(); loadFields(); }
   } finally { busy.value = false; }
 }
 
@@ -88,8 +107,9 @@ function saveFields() {
 
     <div v-if="error" class="flex gap-2 text-sm">无法读取预检<UiButton variant="outline" @click="refresh()">重试</UiButton></div>
     <template v-else-if="data">
+      <TripReconciliation v-if="data.attachments.length || data.reconciliation?.baselineFen != null" :ledger="data" />
       <ol v-if="data.events.length" class="relative grid gap-3 border-l-2 border-border pl-4">
-        <li v-for="event in data.events" :key="event.id" class="relative grid gap-2 rounded-xl border border-border bg-card p-3.5 text-sm">
+        <li v-for="event in data.events" :key="event.id" :id="'expense-' + event.id" tabindex="-1" class="relative grid gap-2 rounded-xl border border-border bg-card p-3.5 text-sm">
           <span class="absolute top-4 -left-[1.35rem] size-2.5 rounded-full border-2 border-background"
             :class="event.status === 'confirmed' ? 'bg-[var(--success)]' : event.status === 'ready' ? 'bg-primary' : 'bg-[var(--risk)]'" />
           <div class="flex flex-wrap items-center justify-between gap-2">
@@ -106,13 +126,16 @@ function saveFields() {
           <ul class="flex flex-wrap gap-1.5 text-xs">
             <li v-for="item in event.evidence" :key="item.attachmentId"
               class="rounded-md border border-border bg-muted/40 px-2 py-0.5 text-muted-foreground">
-              {{ names.get(item.attachmentId) }}{{ item.manual ? '（已订正）' : '' }}
+              <button class="min-h-9 break-all text-left text-primary" :aria-label="'核对 ' + names.get(item.attachmentId)" @click="choose(item.attachmentId)">{{ names.get(item.attachmentId) }}</button>{{ item.manual ? '（已订正）' : '' }}
             </li>
           </ul>
           <p v-if="event.missing.length || event.conflicts.length" class="text-xs font-medium text-[var(--risk)]">
             {{ [...event.missing, ...event.conflicts].map((code) => receiptEvidenceLabels[code] ?? code).join(' · ') }}
           </p>
-          <UiButton v-if="event.status === 'ready'" type="button" variant="outline" class="min-h-11 justify-self-start"
+          <div v-if="data.policy.find(rule => rule.eventId === event.id)?.sources.length" class="flex flex-wrap gap-1">
+            <PolicyCitation v-for="ref in data.policy.find(rule => rule.eventId === event.id)?.sources" :key="ref.anchorId" :source="ref" />
+          </div>
+          <UiButton v-if="!locked && event.status === 'ready'" type="button" variant="outline" class="min-h-11 justify-self-start"
             :disabled="busy" @click="change({ kind: 'confirm', eventId: event.id })">确认{{ receiptCategoryLabels[event.category] }}费用</UiButton>
         </li>
       </ol>
@@ -139,16 +162,26 @@ function saveFields() {
       </ul>
 
       <details v-if="data.attachments.length" ref="editPanel" class="rounded-lg border border-border px-3 text-sm">
-        <summary class="flex min-h-11 cursor-pointer items-center font-medium">订正凭证</summary>
+        <summary class="flex min-h-11 cursor-pointer items-center font-medium">{{ locked ? '核对凭证' : '订正凭证' }}</summary>
         <div class="grid gap-3 pb-3">
-          <label class="grid gap-1">需订正的凭证
+          <label class="grid gap-1">{{ locked ? '需核对的凭证' : '需订正的凭证' }}
             <select v-model="selected" class="min-h-11 rounded-md border border-border bg-background px-2">
               <option value="">请选择凭证</option>
               <option v-for="item in data.attachments" :key="item.id" :value="item.id">{{ item.name }}</option>
             </select>
           </label>
-          <div v-if="changeable" class="grid gap-3">
-            <form class="grid gap-2 sm:grid-cols-2" @submit.prevent="saveFields">
+          <div v-if="changeable && picked" class="grid min-w-0 gap-3">
+            <p class="text-xs text-muted-foreground">第 {{ picked.attempt }} 次识别 · {{ picked.source?.mode === 'live' ? '实时识图' : picked.source?.mode === 'mock' ? '模拟模式' : '本地解析' }} · 点击字段查看原始依据</p>
+            <div class="flex flex-wrap gap-2">
+              <button v-for="(label,key) in fields" :key="key" class="min-h-10 max-w-full rounded-lg bg-muted px-2 text-xs break-all hover:text-primary"
+                :aria-label="'定位' + label" @click="source?.locate(key)">{{ label }} · {{ display(key,picked.fact?.[key]) }}</button>
+            </div>
+            <div v-if="manual" class="grid gap-1 text-xs text-primary" role="status">人工订正已保存
+              <p v-for="diff in differences" :key="diff" class="break-all">{{ diff }}</p>
+            </div>
+            <div class="grid min-w-0 grid-cols-1 items-start gap-3 md:grid-cols-2">
+            <TripReceiptSource :key="picked.id + picked.attempt" ref="source" :item="picked" :url="endpoint + '/attachments/' + picked.id" />
+            <form v-if="!locked" class="grid min-w-0 gap-2 sm:grid-cols-2 md:col-span-full" @submit.prevent="saveFields">
               <label class="grid gap-1">票据类型<select v-model="kind" class="min-h-11 rounded-md border border-border bg-background px-2">
                 <option v-for="(label, value) in receiptKindLabels" :key="value" :value="value">{{ label }}</option>
               </select></label>
@@ -167,11 +200,12 @@ function saveFields() {
               <label class="grid gap-1">线路<input v-model.trim="routeName" maxlength="80" class="min-h-11 rounded-md border border-border px-2"></label>
               <UiButton type="submit" class="min-h-11 justify-self-start sm:col-span-2" :disabled="busy">保存字段订正</UiButton>
             </form>
-            <label class="grid gap-1">关联到费用事件<select v-model="target" class="min-h-11 rounded-md border border-border bg-background px-2">
+            </div>
+            <label v-if="!locked" class="grid gap-1">关联到费用事件<select v-model="target" class="min-h-11 rounded-md border border-border bg-background px-2">
               <option value="">选择费用事件</option>
               <option v-for="event in data.events" :key="event.id" :value="event.id">{{ receiptCategoryLabels[event.category] }} · {{ event.date }} · {{ money(event.amountFen) }}</option>
             </select></label>
-            <div class="flex flex-wrap gap-2">
+            <div v-if="!locked" class="flex flex-wrap gap-2">
               <UiButton type="button" variant="outline" class="min-h-11" :disabled="busy || !target"
                 @click="change({ kind: 'link', attachmentId: selected, eventId: target })">保存关联</UiButton>
               <UiButton type="button" variant="outline" class="min-h-11" :disabled="busy"
@@ -184,3 +218,8 @@ function saveFields() {
     </template>
   </UiCard>
 </template>
+
+<style scoped>
+label, input, select { min-width: 0; }
+@media (min-width: 768px) { :deep(dialog[open]) + form { grid-column: 2; } }
+</style>

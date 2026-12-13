@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
+import { checkSupplements } from '@travelflow/ai-core/receipt/supplements';
+import { reconcileTrip } from './receipt-reconcile';
 import { buildReceiptLedger } from '@travelflow/ai-core/receipt/ledger';
 import { policyHash } from '@travelflow/ai-core/policy/rules';
 import type { Identity } from '@travelflow/shared/protocol';
@@ -113,11 +115,26 @@ function computePrecheck(db: DatabaseSync, identity: Identity, tripId: string) {
   }
   const version = policyHash({ tripVersion, snapshotId, budget, attachments, corrections: [...corrections.values()], confirmations, warnings });
   const precheck: ReceiptPrecheck = { ...ledger, attachments, version, tripVersion, policySnapshotId: snapshotId, budget, warnings, policy };
+  const active = attachments.flatMap(item => {
+    const change = corrections.get(item.id);
+    return change?.fields && change.attempt === item.attempt ? [[item.id, change.fields] as const] : [];
+  });
+  if (active.length) precheck.corrections = Object.fromEntries(active);
+  if (attachments.length || tripVersion > 1 || terms) precheck.reconciliation = reconcileTrip(db, identity, tripId, precheck);
   return { precheck, corrections, confirmations };
 }
 
 export function readReceiptPrecheck(db: DatabaseSync, identity: Identity, tripId: string) {
   return computePrecheck(db, identity, tripId).precheck;
+}
+
+export function previewSupplements(db: DatabaseSync, identity: Identity, tripId: string, precheck: ReceiptPrecheck) {
+  const row = db.prepare(`SELECT c.missing_json,s.precheck_json FROM demo_reimbursements c
+    JOIN demo_reimbursement_snapshots s ON s.case_id=c.id AND s.number=c.snapshot_no
+    WHERE c.tenant_id=? AND c.actor_id=? AND c.trip_id=? AND c.status='returned'`).get(identity.tenantId,identity.actorId,tripId);
+  if (!row) return precheck;
+  return { ...precheck, supplementChecks: checkSupplements(JSON.parse(String(row.missing_json)),
+    JSON.parse(String(row.precheck_json)),precheck) };
 }
 
 export function changeReceiptEvidence(db: DatabaseSync, identity: Identity, tripId: string, input: EvidenceChange) {
