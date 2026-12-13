@@ -262,6 +262,9 @@ test('Model readiness probe, structured Trace summary and enterprise-mix sandbox
   assert.equal(runRes.status, 201);
   const runBody = await runRes.json();
   assert.equal(runBody.dataset.version, 'enterprise-mix-v1');
+  const mixed = await request('/api/ai/sandbox/runs/' + runBody.id, {cookie:admin});
+  assert.equal(mixed.status,200);
+  assert.equal((await mixed.json()).resultHash,runBody.resultHash);
   assert.ok(runBody.result.rows.some((r) => r.sampleId.startsWith('DB-TRIP-')));
   assert.equal(runBody.result.metrics.modelCalls, 0);
 });

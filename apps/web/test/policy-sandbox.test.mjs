@@ -97,6 +97,13 @@ test('sandbox replays 20 frozen stays through the lodging rule without touching 
     assert.equal(first.result.rows.filter((row) => row.actualFen === 45_000 && !row.newExceeded).length, 5);
     assert.ok(first.result.rows.every(({ oldAnchor, newAnchor }) => oldAnchor.anchorId === 'hotel-v3:sec-4.2:p5-tier1'
       && newAnchor.anchorId.startsWith('hotel-v4-draft-')));
+    // An incomplete result must not be presented as a full comparison, even with a matching result hash.
+    const partial = structuredClone(second.result);
+    partial.rows[0] = partial.rows[1];
+    const { result, ...summary } = second;
+    db.prepare('UPDATE sandbox_runs SET result_json=?, projection_json=? WHERE id=?')
+      .run(JSON.stringify(partial), JSON.stringify({...summary,resultHash:policyHash(partial)}),second.id);
+    assert.equal((await request(base + '/runs/' + second.id, admin)).status, 409);
     assert.equal((await request(base + '/runs/' + first.id, trace)).status, 403);
     assert.equal((await request(base + '/drafts/' + draft.id, trace)).status, 403);
     assert.equal((await request(base + '/runs', admin, { ...runBody, expectedDraftHash: '1'.repeat(64) }, 'first')).status, 409);

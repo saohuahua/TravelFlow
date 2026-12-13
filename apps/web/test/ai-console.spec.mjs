@@ -99,15 +99,31 @@ test('console routes enforce permissions and the authorized account can rerun V3
     await expect(result).toContainText('hotel-v3:sec-4.2:p5-tier1');
     await expect(result).toContainText(/hotel-v4-draft-/);
     await expect(result.getByText('逐样本模型调用 0 次')).toBeVisible();
+    await result.getByLabel('样本职级').selectOption('P5');
+    await result.getByLabel('每晚价格区间').selectOption('middle');
+    await expect(result).toContainText('筛选 3 / 20 笔');
+    await expect(result).toContainText('减少 ¥90');
+    await expect(table.getByRole('row')).toHaveCount(4);
+    await result.getByRole('button',{name:'重置筛选'}).click();
     await result.getByText('回放校验信息').click();
     const hash = await result.getByLabel('输入哈希').innerText();
     await compare.getByRole('button', { name: '重跑同一草案' }).click();
     await expect(compare.getByRole('status').filter({ hasText: '回放完成。' })).toBeVisible();
     await expect(result.getByLabel('输入哈希')).toHaveText(hash);
+    await expect(result).toContainText('同一输入重跑，结果哈希一致');
     await expect(compare.getByRole('link', { name: /第 .* 次回放/ })).toHaveCount(2);
     await page.reload();
     await expect(result).toContainText('25% → 50%');
+    await compare.getByLabel('回放样本集').selectOption('enterprise-mix-v1');
+    await expect(result).toHaveCount(0);
+    await expect(compare.getByText('暂无已确认草案。')).toBeVisible();
+    await compare.getByLabel('回放样本集').selectOption('lodging-replay-v1');
+    await expect(result).toContainText('25% → 50%');
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(page.viewportSize().width + 1);
+    if (info.project.name === 'mobile') {
+      await page.setViewportSize({width:320,height:740});
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(321);
+    }
   } finally {
     await stop?.();
     await rm(directory, { recursive: true, force: true });

@@ -123,9 +123,29 @@ export function sandboxDraft(db: DatabaseSync, scope: Scope, id: string) {
 }
 
 export function sandboxRun(db: DatabaseSync, scope: Scope, id: string): SandboxRun {
-  const row = db.prepare('SELECT projection_json, result_json FROM sandbox_runs WHERE tenant_id = ? AND id = ?').get(scope.tenantId, id);
+  const row = db.prepare('SELECT draft_id, projection_json, result_json FROM sandbox_runs WHERE tenant_id = ? AND id = ?').get(scope.tenantId, id);
   if (!row) fail(404, 'SANDBOX_RUN_NOT_FOUND', '未找到该沙盒回放');
-  return { ...JSON.parse(String(row.projection_json)) as SandboxRunSummary, result: JSON.parse(String(row.result_json)) as SandboxResult };
+  const run = JSON.parse(String(row.projection_json)) as SandboxRunSummary;
+  const result = JSON.parse(String(row.result_json)) as SandboxResult;
+  const { draft, frozen } = readDraft(db, scope, String(row.draft_id));
+  const samples = new Map(frozen.samples.map(sample => [sample.sampleId, sample]));
+  const matches = result.rows.every(entry => {
+    const sample = samples.get(entry.sampleId);
+    samples.delete(entry.sampleId);
+    return sample && sample.actualFen === entry.actualFen && sample.serviceDate === entry.serviceDate
+      && sample.level === entry.level && sample.cityTier === entry.cityTier && sample.departmentId === entry.departmentId
+      && entry.oldAnchor.versionId === frozen.baseline.version.versionId;
+  });
+  if (!matches || samples.size || result.rows.length !== frozen.samples.length || result.metrics.samples !== result.rows.length
+    || run.id !== id || run.draftId !== draft.id || draft.id !== row.draft_id
+    || run.dataset.count !== result.rows.length || policyHash(run.dataset) !== policyHash(draft.dataset)
+    || run.dataset.hash !== policyHash(frozen.samples) || draft.baselineHash !== policyHash(frozen.baseline)
+    || draft.proposalHash !== policyHash({ baselineHash: draft.baselineHash, patch: draft.patch, dataset: draft.dataset })
+    || draft.draftHash !== policyHash({ proposalHash: draft.proposalHash, frozen })
+    || run.inputHash !== policyHash({draft:draft.draftHash, engine:replayEngineVersion}) || run.resultHash !== policyHash(result)) {
+    fail(409, 'SANDBOX_RESULT_MISMATCH', '冻结样本、规则版本或回放结果不一致，无法比较');
+  }
+  return { ...run, result };
 }
 
 function sandboxWriteOnce<T extends { id: string }>(db: DatabaseSync, scope: Scope, command: 'draft' | 'run', key: string,
