@@ -10,6 +10,7 @@ import type {
   EvalE2Metrics,
   EvalE3Metrics,
   EvalE4Metrics,
+  EvalExecutionKind,
   EvalExperiment,
   EvalMode,
   EvalRunDetail,
@@ -195,6 +196,53 @@ export async function runEvalSuite(options: RunEvalOptions = {}): Promise<EvalRu
     e4Attempts = e4Batch.attempts;
   }
 
+  const resolveExecutionKind = (c: GoldenCase, out: CaseExecutionOutput): EvalExecutionKind => {
+    if (out.mode === 'live' && !out.degraded) return 'live_llm';
+    if (
+      c.family === 'policy_sandbox'
+      || c.family === 'auth_recovery_write'
+      || c.family === 'receipt_audit'
+      || c.caseId === 'TC-03'
+      || c.input.scenario === 'cross_year'
+      || Boolean(c.input.conflictSlot)
+    ) {
+      return 'deterministic_engine';
+    }
+    return 'mock_fixture';
+  };
+
+  const formatYuan = (fen: number) => `¥${(fen / 100).toLocaleString('zh-CN', { minimumFractionDigits: fen % 100 === 0 ? 0 : 2, maximumFractionDigits: 2 })}`;
+  const describeCaseInput = (c: GoldenCase): string => {
+    const inp = c.input;
+    if (typeof inp.prompt === 'string') {
+      const extras = [
+        inp.scenario ? `方案 ${String(inp.scenario)}` : '',
+        inp.extendDays ? `延期 ${String(inp.extendDays)} 天` : '',
+        inp.keepOriginalTicket === true ? '保留原票' : '',
+        inp.hotelQuoteB ? `B方案酒店 ${formatYuan(Number(inp.hotelQuoteB))}/晚` : '',
+      ].filter(Boolean);
+      return extras.length ? `${inp.prompt}（${extras.join(' · ')}）` : inp.prompt;
+    }
+    if (typeof inp.question === 'string') {
+      return `${inp.question}（部门=${String(inp.departmentId ?? 'solutions')} · 职级=${String(inp.level ?? 'P5')}）`;
+    }
+    if (typeof inp.action === 'string') {
+      const cap = inp.newCapFen ? ` · 目标上限 ${formatYuan(Number(inp.newCapFen))}` : '';
+      const price = inp.priceFen ? ` · 样本价 ${formatYuan(Number(inp.priceFen))}` : '';
+      return `场景 [${c.fixtureId}] · 动作 ${inp.action}${cap}${price}`;
+    }
+    return `场景 ${c.fixtureId}`;
+  };
+  const describeAssertionDetail = (c: GoldenCase, out: CaseExecutionOutput, reason: string): string => {
+    const parts: string[] = [`检查项：${c.graderIds.join(' / ')}`];
+    if (c.expected.amountFen !== undefined) parts.push(`期望金额 ${formatYuan(c.expected.amountFen)}`);
+    if (c.expected.coverage) parts.push(`期望覆盖度 ${c.expected.coverage}`);
+    if (c.expected.httpStatus) parts.push(`期望状态码 HTTP ${c.expected.httpStatus}`);
+    if (out.matchedEvidenceIds.length) parts.push(`命中锚点 ${out.matchedEvidenceIds.join(', ')}`);
+    parts.push(`判定结果：${reason}`);
+    return parts.join(' | ');
+  };
+
   const caseReports: EvalCaseReport[] = selected.map((c) => {
     const latest = primary.latestByCase.get(c.caseId)!;
     return {
@@ -205,6 +253,7 @@ export async function runEvalSuite(options: RunEvalOptions = {}): Promise<EvalRu
       experimentTags: [...c.experimentTags],
       pass: latest.attempt.pass,
       mode: latest.attempt.mode,
+      executionKind: resolveExecutionKind(c, latest.output),
       degraded: latest.attempt.degraded,
       latencyMs: latest.attempt.latencyMs,
       tokenSource: latest.attempt.tokenSource,
@@ -212,6 +261,8 @@ export async function runEvalSuite(options: RunEvalOptions = {}): Promise<EvalRu
       failureCategory: latest.attempt.failureCategory,
       graderIds: [...c.graderIds],
       graderReason: latest.reason,
+      inputSummary: describeCaseInput(c),
+      assertionDetail: describeAssertionDetail(c, latest.output, latest.reason),
       expectedSummary: latest.output.expectedSummary,
       actualSummary: latest.output.actualSummary,
       ...(latest.amountDiffFen !== undefined ? { amountDiffFen: latest.amountDiffFen } : {}),

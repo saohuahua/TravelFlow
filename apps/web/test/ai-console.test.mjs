@@ -195,3 +195,69 @@ test('Trace shows scoped timeline, ranked anchors and estimates without private 
   assert.equal((await request(listPath + '/' + receipt.runId, { cookie: foreign })).status, 404);
   assert.deepEqual(await (await request(listPath, { cookie: foreign })).json(), { runs: [] });
 });
+
+test('Model readiness probe, structured Trace summary and enterprise-mix sandbox honor security and read-only guarantees', async () => {
+  const employee = await login('chen-yu');
+  const finance = await login('test-finance');
+  const admin = await login('test-ai-admin');
+
+  assert.equal((await request('/api/ai/models/probe', { cookie: employee, method: 'POST' })).status, 403);
+  assert.equal((await request('/api/ai/models/probe', { cookie: finance, method: 'POST' })).status, 403);
+  const probeRes = await request('/api/ai/models/probe', { cookie: admin, method: 'POST' });
+  assert.equal(probeRes.status, 200);
+  const probeBody = await probeRes.text();
+  assert.doesNotMatch(probeBody, /DEEPSEEK_API_KEY|DASHSCOPE_API_KEY|NUXT_POLICY_API_KEY/);
+  const probeJson = JSON.parse(probeBody);
+  assert.equal(probeJson.channels.length, 3);
+  assert.ok(probeJson.checkedAt);
+
+  const trace = await login('test-ai-trace');
+  const { trip } = await demoTraceRuns(origin, employee);
+  const travelDetail = await (await request('/api/ai/trace/' + trip, { cookie: trace })).json();
+  const calcSpan = travelDetail.spans.find((s) => s.kind === 'trip_calculation');
+  assert.ok(calcSpan?.summary?.actionLabel);
+  assert.ok((calcSpan?.summary?.inputs?.length ?? 0) > 0);
+  assert.ok((calcSpan?.summary?.outputs?.length ?? 0) > 0);
+
+  // Sandbox structured patch + enterprise-mix-v1 database-linked dataset
+  const listing = await (await request('/api/ai/sandbox', { cookie: admin })).json();
+  assert.ok(listing.datasets.some((d) => d.version === 'enterprise-mix-v1'));
+  const propRes = await request('/api/ai/sandbox/proposals', {
+    cookie: admin,
+    method: 'POST',
+    body: {
+      datasetId: 'enterprise-mix-v1',
+      structuredPatch: { cityTier: 2, levels: ['P5', 'P6'], newCapFen: 43_000 },
+    },
+  });
+  assert.equal(propRes.status, 200);
+  const proposal = await propRes.json();
+  assert.equal(proposal.dataset.version, 'enterprise-mix-v1');
+  assert.equal(proposal.newCapFen, 43_000);
+
+  const draftRes = await request('/api/ai/sandbox/drafts', {
+    cookie: admin,
+    method: 'POST',
+    key: 'mix-draft-1',
+    body: {
+      proposalHash: proposal.proposalHash,
+      baselineHash: proposal.baselineHash,
+      patch: proposal.patch,
+      datasetId: 'enterprise-mix-v1',
+    },
+  });
+  assert.equal(draftRes.status, 201);
+  const draft = await draftRes.json();
+
+  const runRes = await request('/api/ai/sandbox/runs', {
+    cookie: admin,
+    method: 'POST',
+    key: 'mix-run-1',
+    body: { draftId: draft.id, expectedDraftHash: draft.draftHash },
+  });
+  assert.equal(runRes.status, 201);
+  const runBody = await runRes.json();
+  assert.equal(runBody.dataset.version, 'enterprise-mix-v1');
+  assert.ok(runBody.result.rows.some((r) => r.sampleId.startsWith('DB-TRIP-')));
+  assert.equal(runBody.result.metrics.modelCalls, 0);
+});

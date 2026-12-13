@@ -71,7 +71,7 @@ const phaseLabels: Record<TraceSpan['kind'], string> = {
   receipt_extraction: '凭证识别', filter: '适用范围过滤', lexical: '词法检索', vector: '向量检索',
   fusion: '候选融合', rerank: '重排', coverage: '证据覆盖', retry: '补检',
 };
-const modeLabels: Record<TraceRun['mode'], string> = { mock: 'Mock', replay: 'Replay', live: 'Live', local: '本机处理', unknown: '处理中' };
+const modeLabels: Record<TraceRun['mode'], string> = { mock: '本地基线', replay: '沙盒回放', live: '在线模型', local: '本机处理', unknown: '处理中' };
 const statuses: Record<TraceSpan['status'], string> = {
   running: '运行中', waiting_approval: '待审批', succeeded: '已完成', needs_review: '待人工核对', failed: '失败', interrupted: '已中断',
   cancelled: '已取消', superseded: '已被新修订替代', pending: '待执行', skipped: '已跳过',
@@ -241,18 +241,21 @@ async function selectRun(id: string) {
                 <button type="button" :aria-pressed="entry.spanId === span?.spanId" @click="selectedSpan = entry.spanId"
                   class="grid min-h-10 w-full grid-cols-[minmax(7rem,10.5rem)_1fr_auto] items-center gap-2 rounded-lg px-2 text-left text-xs hover:bg-muted focus-visible:outline-2 focus-visible:outline-primary sm:text-sm"
                   :class="entry.spanId === span?.spanId ? 'bg-[var(--coral-soft)]' : ''">
-                  <span class="flex min-w-0 items-center gap-1.5" :class="entry.parentSpanId ? 'pl-2 text-muted-foreground' : 'font-medium text-foreground'">
+                  <span class="flex min-w-0 items-center gap-1.5" :class="entry.parentSpanId ? 'border-l-2 border-border pl-2.5 text-muted-foreground' : 'font-medium text-foreground'">
                     <Wrench v-if="entry.kind === 'tool' || entry.kind === 'trip_calculation'" class="size-3.5 shrink-0 text-[#08785D]" aria-hidden="true" />
                     <Search v-else-if="entry.candidateCount !== undefined" class="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
                     <Cpu v-else class="size-3.5 shrink-0 text-primary" aria-hidden="true" />
                     <span class="truncate">{{ phaseLabels[entry.kind] }}</span>
                     <span v-if="!entry.parentSpanId && entry.revision > 1" class="shrink-0 rounded bg-muted px-1 text-[10px] text-primary">r{{ entry.revision }}</span>
                   </span>
-                  <span class="relative h-3 overflow-hidden rounded bg-muted/60" aria-hidden="true">
+                  <span class="relative h-3.5 overflow-hidden rounded bg-muted/60" aria-hidden="true">
                     <span class="absolute inset-y-0 left-1/2 w-px bg-border/80" />
                     <span class="absolute top-0.5 bottom-0.5 min-w-1 max-w-full rounded-sm" :class="spanBarTone(entry)" :style="bar(entry)" />
                   </span>
-                  <span class="min-w-12 text-right text-xs tabular-nums text-muted-foreground">{{ duration(entry) === null ? '进行中' : `${duration(entry)} ms` }}</span>
+                  <span class="min-w-16 text-right font-mono text-xs tabular-nums text-muted-foreground">
+                    {{ duration(entry) === null ? '进行中' : `${duration(entry)} ms` }}
+                    <span v-if="duration(entry) !== null" class="ml-1 text-[10px] text-muted-foreground/75">({{ Math.round(((duration(entry) ?? 0) / width) * 100) }}%)</span>
+                  </span>
                 </button>
               </li>
             </ul>
@@ -269,7 +272,10 @@ async function selectRun(id: string) {
         <div class="grid gap-4 xl:grid-cols-[minmax(0,1fr)_18.5rem]">
           <UiCard v-if="span" class="min-w-0 p-4 sm:p-5">
             <div class="flex flex-wrap items-center justify-between gap-2">
-              <h3 class="font-semibold">{{ phaseLabels[span.kind] }}</h3>
+              <div>
+                <h3 class="font-semibold">{{ span.summary?.actionLabel ?? phaseLabels[span.kind] }}</h3>
+                <p v-if="span.summary?.actionLabel" class="text-[11px] text-muted-foreground">{{ phaseLabels[span.kind] }}</p>
+              </div>
               <span class="rounded bg-muted px-2 py-0.5 text-xs text-muted-foreground">{{ statuses[span.status] }}</span>
             </div>
             <p class="mt-1 flex flex-wrap items-center gap-2 text-sm text-muted-foreground tabular-nums">
@@ -278,6 +284,34 @@ async function selectRun(id: string) {
             </p>
             <p v-if="span.provider" class="mt-2 text-sm">来源 {{ span.provider }}<span v-if="span.fallbackFrom"> · 从 {{ span.fallbackFrom }} 降级</span></p>
             <p v-if="span.errorCode" class="mt-2 break-all text-sm text-[var(--risk)]">错误码 {{ span.errorCode }}</p>
+
+            <!-- Structured sanitized execution summary -->
+            <div v-if="span.summary" class="mt-3 grid gap-2.5 text-xs">
+              <div v-if="span.summary.inputs?.length" class="rounded-lg border border-border bg-muted/35 p-3">
+                <div class="mb-1.5 font-semibold text-foreground">输入参数</div>
+                <dl class="grid gap-1 sm:grid-cols-2">
+                  <div v-for="item in span.summary.inputs" :key="item.label" class="flex flex-wrap gap-1.5">
+                    <dt class="text-muted-foreground">{{ item.label }}：</dt>
+                    <dd class="font-medium text-foreground">{{ item.value }}</dd>
+                  </div>
+                </dl>
+              </div>
+              <div v-if="span.summary.outputs?.length" class="rounded-lg border border-[#08785D]/25 bg-[#08785D]/5 p-3">
+                <div class="mb-1.5 font-semibold text-[#08785D]">执行结果</div>
+                <dl class="grid gap-1 sm:grid-cols-2">
+                  <div v-for="item in span.summary.outputs" :key="item.label" class="flex flex-wrap gap-1.5">
+                    <dt class="text-muted-foreground">{{ item.label }}：</dt>
+                    <dd class="font-semibold text-foreground tabular-nums">{{ item.value }}</dd>
+                  </div>
+                </dl>
+              </div>
+              <div v-if="span.summary.rules?.length" class="flex flex-wrap items-center gap-1.5">
+                <span class="text-muted-foreground">判定依据：</span>
+                <span v-for="ruleId in span.summary.rules" :key="ruleId" class="rounded border border-border bg-card px-2 py-0.5 font-mono text-[11px] text-foreground">
+                  {{ ruleId }}
+                </span>
+              </div>
+            </div>
             <template v-if="span.candidateCount !== undefined">
               <p class="mt-3 text-sm">候选 {{ span.candidateCount }} 条<span v-if="span.coverage"> · {{ coverageLabels[span.coverage] }}</span></p>
               <p v-if="previousStage" class="mt-1 text-xs text-muted-foreground">与{{ phaseLabels[previousStage.kind] }}比较（{{ previousStage.candidateCount }} 条）</p>

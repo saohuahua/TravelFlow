@@ -18,6 +18,13 @@ export type TraceRun = {
   status: RunSnapshot['status'] | 'needs_review'; startAt: string; updatedAt: string;
 };
 type Anchor = { versionId: string; anchorId: string };
+export type TraceSpanSummary = {
+  actionLabel?: string;
+  inputs?: Array<{ label: string; value: string }>;
+  outputs?: Array<{ label: string; value: string }>;
+  rules?: string[];
+  note?: string;
+};
 export type TraceSpan = {
   spanId: string; parentSpanId?: string; runId: string; branchId: string | null; revision: number;
   kind: 'travel' | 'policy' | 'steering' | 'trip_calculation' | 'tool' | 'receipt_extraction'
@@ -26,6 +33,7 @@ export type TraceSpan = {
   mode: TraceRun['mode']; provider?: string; fallbackFrom?: string; artifactRefs: Anchor[];
   candidateCount?: number; candidates?: (Anchor & { rank: number })[]; usage?: RetrievalUsage;
   coverage?: 'supported' | 'partial' | 'unsupported' | 'conflicted';
+  summary?: TraceSpanSummary;
 };
 export type TraceContextUsage = { provider: string; totalTokens: number; measuredRequests: number; unmeasuredRequests: number };
 export type TraceContext = {
@@ -33,3 +41,36 @@ export type TraceContext = {
   provider: TraceContextUsage | null;
 };
 export type TraceDetail = { run: TraceRun; spans: TraceSpan[]; contexts: TraceContext[]; workbenchSignInUrl: string | null };
+
+export interface AiModelChannelStatus {
+  id: 'trip_agent' | 'policy_rag' | 'receipt_vision';
+  label: string;
+  mode: 'mock' | 'live';
+  provider: string;
+  model: string;
+  configured: boolean;
+  missingEnvVars: string[];
+  scopeSummary: string;
+}
+
+export interface AiModelsReadiness {
+  channels: AiModelChannelStatus[];
+  liveReadyCount: number;
+  totalChannels: number;
+}
+
+export interface AiModelProbeChannel {
+  id: AiModelChannelStatus['id'];
+  label: string;
+  mode: 'mock' | 'live';
+  configured: boolean;
+  ok: boolean;
+  latencyMs: number | null;
+  statusCode?: number;
+  message: string;
+}
+
+export interface AiModelsProbeReport {
+  checkedAt: string;
+  channels: AiModelProbeChannel[];
+}

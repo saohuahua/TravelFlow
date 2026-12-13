@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { AlertTriangle, CheckCircle2, Play, RotateCcw, ShieldCheck } from 'lucide-vue-next';
-import type { EvalExperiment, EvalListing, EvalMode, EvalRunDetail, EvalSplit } from '@travelflow/shared/eval';
+import { AlertTriangle, CheckCircle2, GitCompare, Play, RotateCcw, Search, ShieldCheck } from 'lucide-vue-next';
+import type { DumbbellRow } from '~/components/viz/VizDumbbellCompare.vue';
+import type { EvalAttemptRecord, EvalExecutionKind, EvalExperiment, EvalListing, EvalMode, EvalRunDetail, EvalSplit } from '@travelflow/shared/eval';
 import { money } from '~/lib/ui';
 
 const props = defineProps<{ canRun: boolean }>();
@@ -16,7 +17,10 @@ const starting = ref(false);
 const message = ref('');
 const failure = ref('');
 const filterState = ref<'all' | 'failed' | 'dev' | 'holdout'>('all');
+const engineFilter = ref<'all' | EvalExecutionKind>('all');
+const searchQuery = ref('');
 const selectedCaseId = ref('');
+const inspectorTab = ref<'replay' | 'diff' | 'trials'>('replay');
 
 const selectedRunId = computed(() =>
   typeof route.query.run === 'string'
@@ -64,15 +68,31 @@ const { data: compareData } = await useAsyncData(
 );
 
 const regressionDiff = computed(() => {
-  const current = activeRun.value;
+  const cur = activeRun.value;
   const base = compareData.value;
-  if (!current || !base || base.id !== compareRunId.value
+  if (!cur || !base || cur.status !== 'succeeded' || base.id !== compareRunId.value
     || !candidateBaselines.value.some(({ id }) => id === base.id)) return null;
-  const baseById = new Map(base.cases.map(({ caseId, pass }) => [caseId, pass]));
-  if (baseById.size !== current.cases.length || current.cases.some(({ caseId }) => !baseById.has(caseId))) return null;
-  const fixed = current.cases.filter(({ caseId, pass }) => pass && !baseById.get(caseId)).length;
-  const regressed = current.cases.filter(({ caseId, pass }) => !pass && baseById.get(caseId)).length;
-  return { passDelta: current.passedCases - base.passedCases, fixed, regressed };
+  const baseMap = new Map(base.cases.map((c) => [c.caseId, c]));
+  if (baseMap.size !== cur.cases.length || cur.cases.some(({ caseId }) => !baseMap.has(caseId))) return null;
+  const fixed: string[] = [];
+  const regressed: string[] = [];
+  for (const c of cur.cases) {
+    const prev = baseMap.get(c.caseId);
+    if (!prev) continue;
+    if (!prev.pass && c.pass) fixed.push(c.caseId);
+    else if (prev.pass && !c.pass) regressed.push(c.caseId);
+  }
+  const curRate = cur.passedCases / Math.max(1, cur.totalCases);
+  const baseRate = base.passedCases / Math.max(1, base.totalCases);
+  return {
+    baseId: base.id,
+    fixed,
+    regressed,
+    passDelta: cur.passedCases - base.passedCases,
+    rateDeltaPct: Number(((curRate - baseRate) * 100).toFixed(1)),
+    e1TokenDelta: cur.e1 && base.e1 ? cur.e1.onDemand.inputTokens - base.e1.onDemand.inputTokens : null,
+    e3MrrDelta: cur.e3 && base.e3 ? Number((cur.e3.fullHybridRag.mrr - base.e3.fullHybridRag.mrr).toFixed(3)) : null,
+  };
 });
 
 let pollTimer: ReturnType<typeof setInterval> | undefined;
@@ -116,11 +136,41 @@ const familyLabels = {
   auth_recovery_write: '权限与恢复',
 } as const;
 
+const engineLabels: Record<EvalExecutionKind, { label: string; cls: string }> = {
+  live_llm: { label: '在线模型', cls: 'bg-[#08785D]/10 text-[#08785D]' },
+  deterministic_engine: { label: '规则引擎', cls: 'bg-foreground/10 text-foreground' },
+  mock_fixture: { label: '本地预设', cls: 'bg-muted text-muted-foreground' },
+};
+
+const attemptsByCase = computed(() => {
+  const map = new Map<string, EvalAttemptRecord[]>();
+  for (const a of activeRun.value?.attempts ?? []) {
+    const list = map.get(a.caseId) ?? [];
+    list.push(a);
+    map.set(a.caseId, list.sort((x, y) => x.trial - y.trial));
+  }
+  return map;
+});
+
 const filteredCases = computed(() => {
-  const cases = activeRun.value?.cases ?? [];
-  if (filterState.value === 'failed') return cases.filter((c) => !c.pass);
-  if (filterState.value === 'dev') return cases.filter((c) => c.split === 'dev');
-  if (filterState.value === 'holdout') return cases.filter((c) => c.split === 'holdout');
+  let cases = activeRun.value?.cases ?? [];
+  if (filterState.value === 'failed') cases = cases.filter((c) => !c.pass);
+  else if (filterState.value === 'dev') cases = cases.filter((c) => c.split === 'dev');
+  else if (filterState.value === 'holdout') cases = cases.filter((c) => c.split === 'holdout');
+
+  if (engineFilter.value !== 'all') {
+    cases = cases.filter((c) => (c.executionKind ?? 'mock_fixture') === engineFilter.value);
+  }
+  const q = searchQuery.value.trim().toLowerCase();
+  if (q) {
+    cases = cases.filter((c) =>
+      c.caseId.toLowerCase().includes(q)
+      || (c.inputSummary?.toLowerCase().includes(q) ?? false)
+      || (c.assertionDetail?.toLowerCase().includes(q) ?? false)
+      || c.expectedSummary.toLowerCase().includes(q)
+      || c.actualSummary.toLowerCase().includes(q),
+    );
+  }
   return cases;
 });
 
@@ -128,6 +178,109 @@ const selectedCase = computed(() => {
   const cases = activeRun.value?.cases ?? [];
   return cases.find((c) => c.caseId === selectedCaseId.value) ?? filteredCases.value[0] ?? null;
 });
+
+const selectedCaseTrials = computed(() =>
+  selectedCase.value ? (attemptsByCase.value.get(selectedCase.value.caseId) ?? []) : [],
+);
+
+// Dumbbell comparison rows for E1/E2/E3
+const e1Dumbbell = computed<DumbbellRow[]>(() => {
+  const e1 = activeRun.value?.e1;
+  if (!e1) return [];
+  const tokenSavedPct = Math.round(((e1.fullPreloaded.inputTokens - e1.onDemand.inputTokens) / Math.max(1, e1.fullPreloaded.inputTokens)) * 100);
+  return [
+    {
+      id: 'e1-tok',
+      label: '累计输入 Token（越低越优）',
+      baseline: e1.fullPreloaded.inputTokens,
+      candidate: e1.onDemand.inputTokens,
+      baselineLabel: '全量',
+      candidateLabel: '按需',
+      formattedBaseline: e1.fullPreloaded.inputTokens.toLocaleString(),
+      formattedCandidate: e1.onDemand.inputTokens.toLocaleString(),
+      deltaText: `-${tokenSavedPct}%`,
+      positive: e1.onDemand.inputTokens <= e1.fullPreloaded.inputTokens,
+    },
+    {
+      id: 'e1-succ',
+      label: '任务完成率',
+      baseline: e1.fullPreloaded.taskSuccessRate * 100,
+      candidate: e1.onDemand.taskSuccessRate * 100,
+      baselineLabel: '全量',
+      candidateLabel: '按需',
+      formattedBaseline: percent.format(e1.fullPreloaded.taskSuccessRate),
+      formattedCandidate: percent.format(e1.onDemand.taskSuccessRate),
+      deltaText: `${Math.round((e1.onDemand.taskSuccessRate - e1.fullPreloaded.taskSuccessRate) * 100)}%`,
+      positive: e1.onDemand.taskSuccessRate >= e1.fullPreloaded.taskSuccessRate,
+    },
+  ];
+});
+
+const e2Dumbbell = computed<DumbbellRow[]>(() => {
+  const e2 = activeRun.value?.e2;
+  if (!e2) return [];
+  return [
+    {
+      id: 'e2-acc',
+      label: '金额 0 分差精确率',
+      baseline: e2.mentalMathBaseline.amountExactRate * 100,
+      candidate: e2.ruleEngine.amountExactRate * 100,
+      baselineLabel: '基线',
+      candidateLabel: '引擎',
+      formattedBaseline: percent.format(e2.mentalMathBaseline.amountExactRate),
+      formattedCandidate: percent.format(e2.ruleEngine.amountExactRate),
+      deltaText: `+${((e2.ruleEngine.amountExactRate - e2.mentalMathBaseline.amountExactRate) * 100).toFixed(1)}%`,
+      positive: true,
+    },
+    {
+      id: 'e2-diff',
+      label: '平均绝对金额分差（越低越优）',
+      baseline: e2.mentalMathBaseline.meanAbsDiffFen,
+      candidate: e2.ruleEngine.meanAbsDiffFen,
+      baselineLabel: '基线',
+      candidateLabel: '引擎',
+      formattedBaseline: money(e2.mentalMathBaseline.meanAbsDiffFen),
+      formattedCandidate: money(e2.ruleEngine.meanAbsDiffFen),
+      deltaText: `-${money(Math.max(0, e2.mentalMathBaseline.meanAbsDiffFen - e2.ruleEngine.meanAbsDiffFen))}`,
+      positive: e2.ruleEngine.meanAbsDiffFen <= e2.mentalMathBaseline.meanAbsDiffFen,
+    },
+  ];
+});
+
+const e3Dumbbell = computed<DumbbellRow[]>(() => {
+  const e3 = activeRun.value?.e3;
+  if (!e3) return [];
+  return [
+    {
+      id: 'e3-mrr',
+      label: 'MRR 排序倒数均值',
+      baseline: e3.vectorOnly.mrr * 100,
+      candidate: e3.fullHybridRag.mrr * 100,
+      baselineLabel: '纯向量',
+      candidateLabel: 'Hybrid',
+      formattedBaseline: e3.vectorOnly.mrr.toFixed(3),
+      formattedCandidate: e3.fullHybridRag.mrr.toFixed(3),
+      deltaText: `${e3.fullHybridRag.mrr - e3.vectorOnly.mrr >= 0 ? '+' : ''}${(e3.fullHybridRag.mrr - e3.vectorOnly.mrr).toFixed(3)}`,
+      positive: e3.fullHybridRag.mrr >= e3.vectorOnly.mrr,
+    },
+    {
+      id: 'e3-f1',
+      label: '拒答精度 F1',
+      baseline: e3.vectorOnly.refusalF1 * 100,
+      candidate: e3.fullHybridRag.refusalF1 * 100,
+      baselineLabel: '纯向量',
+      candidateLabel: 'Hybrid',
+      formattedBaseline: percent.format(e3.vectorOnly.refusalF1),
+      formattedCandidate: percent.format(e3.fullHybridRag.refusalF1),
+      deltaText: `${Math.round((e3.fullHybridRag.refusalF1 - e3.vectorOnly.refusalF1) * 100)}%`,
+      positive: e3.fullHybridRag.refusalF1 >= e3.vectorOnly.refusalF1,
+    },
+  ];
+});
+
+function selectCase(id: string) {
+  selectedCaseId.value = id;
+}
 
 async function openRun(id: string) {
   await navigateTo({ path: '/ai', query: { tab: 'eval', run: id } }, { replace: true });
@@ -194,8 +347,8 @@ async function launchEval(override?: { experiment: EvalExperiment; split: EvalSp
               <option value="holdout">冻结留出 (20 条)</option>
             </select>
             <select v-model="mode" aria-label="选择运行模式" class="min-h-10 rounded-lg border border-border bg-background px-3 text-sm">
-              <option value="mock">Mock 离线</option>
-              <option value="live">Live 模型</option>
+              <option value="mock">本地预设</option>
+              <option value="live">在线模型</option>
             </select>
             <UiButton :disabled="!canRun || starting || isRunning" @click="launchEval()">
               <Play class="size-4" aria-hidden="true" />
@@ -207,30 +360,44 @@ async function launchEval(override?: { experiment: EvalExperiment; split: EvalSp
         <p v-if="message" role="status" class="mt-3 text-sm text-[#08785D]">{{ message }}</p>
         <p v-if="failure" role="alert" class="mt-3 text-sm text-[var(--risk)]">{{ failure }}</p>
 
-        <div v-if="listing.runs.length" class="mt-4 flex flex-wrap gap-2 border-t border-border pt-3">
-          <button
-            v-for="(item, idx) in listing.runs"
-            :key="item.id"
-            type="button"
-            class="flex min-h-9 items-center gap-2 rounded-lg border px-3 text-xs font-medium"
-            :class="activeRun?.id === item.id ? 'border-primary bg-[var(--coral-soft)] text-primary' : 'border-border bg-background hover:bg-muted'"
-            @click="openRun(item.id)"
-          >
-            <span>#{{ listing.runs.length - idx }}</span>
-            <span>{{ item.experiment }}</span>
-            <span class="uppercase">{{ item.mode }}</span>
-            <span class="tabular-nums">{{ item.status === 'succeeded' ? `${item.passedCases}/${item.totalCases}` : item.status }}</span>
-          </button>
+        <div v-if="listing.runs.length" class="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-border pt-3">
+          <div class="flex flex-wrap gap-2">
+            <button
+              v-for="(item, idx) in listing.runs"
+              :key="item.id"
+              type="button"
+              class="flex min-h-9 items-center gap-2 rounded-lg border px-3 text-xs font-medium"
+              :class="activeRun?.id === item.id ? 'border-primary bg-[var(--coral-soft)] text-primary' : 'border-border bg-background hover:bg-muted'"
+              @click="openRun(item.id)"
+            >
+              <span>#{{ listing.runs.length - idx }}</span>
+              <span>{{ item.experiment }}</span>
+              <span class="uppercase">{{ item.mode }}</span>
+              <span class="tabular-nums">{{ item.status === 'succeeded' ? `${item.passedCases}/${item.totalCases}` : item.status }}</span>
+            </button>
+          </div>
+
+          <label v-if="candidateBaselines.length" class="flex items-center gap-2 text-xs text-muted-foreground">
+            <GitCompare class="size-3.5" aria-hidden="true" />
+            <span>对比基线</span>
+            <select v-model="compareRunId" class="h-8 rounded-lg border border-border bg-background px-2 text-xs text-foreground">
+              <option value="">不对比</option>
+              <option v-for="cand in candidateBaselines" :key="cand.id" :value="cand.id">
+                {{ cand.experiment }} ({{ cand.mode }}) · {{ cand.passedCases }}/{{ cand.totalCases }} · {{ time.format(new Date(cand.createdAt)) }}
+              </option>
+            </select>
+          </label>
         </div>
       </UiCard>
 
       <UiCard v-if="!activeRun" class="p-6 text-sm text-muted-foreground">
-        暂无评测运行记录。点击上方「运行评测」启动 Promptfoo 隔离实验。
+        暂无评测运行记录。点击上方「运行评测」启动隔离评测实验。
       </UiCard>
 
       <template v-else>
-        <UiCard class="p-5">
-          <div class="flex flex-wrap items-center justify-between gap-3">
+        <!-- Run Status + Braintrust Regression Diff Banner -->
+        <div class="hairline-bento">
+          <div class="flex flex-wrap items-center justify-between gap-3 bg-card px-5 py-3.5">
             <div class="flex flex-wrap items-center gap-2">
               <span class="rounded-md bg-muted px-2 py-0.5 text-xs font-medium uppercase">{{ activeRun.mode }}</span>
               <span
@@ -251,7 +418,7 @@ async function launchEval(override?: { experiment: EvalExperiment; split: EvalSp
               </span>
             </div>
             <div class="flex flex-wrap items-center gap-3 text-xs text-muted-foreground tabular-nums">
-              <span>通过 {{ activeRun.passedCases }} / {{ activeRun.totalCases }}</span>
+              <span class="font-semibold text-foreground">通过 {{ activeRun.passedCases }} / {{ activeRun.totalCases }}</span>
               <span>失败 {{ activeRun.failedCases }}</span>
               <span>降级 {{ activeRun.degradedCases }}</span>
               <span>原始分母 {{ activeRun.rawDenominator }}</span>
@@ -266,45 +433,95 @@ async function launchEval(override?: { experiment: EvalExperiment; split: EvalSp
               </UiButton>
             </div>
           </div>
-          <div v-if="candidateBaselines.length" class="mt-3 flex flex-wrap items-center gap-3 border-t border-border pt-3 text-xs">
-            <label class="flex items-center gap-2">
-              <span>对比基线</span>
-              <select v-model="compareRunId" class="min-h-8 rounded-lg border border-border bg-background px-2">
-                <option value="">不对比</option>
-                <option v-for="candidate in candidateBaselines" :key="candidate.id" :value="candidate.id">
-                  {{ time.format(new Date(candidate.createdAt)) }} · {{ candidate.passedCases }}/{{ candidate.totalCases }}
-                </option>
-              </select>
-            </label>
-            <div v-if="regressionDiff" class="flex flex-wrap items-center gap-2 tabular-nums">
-              <strong>版本回归对比</strong>
-              <span>通过数 {{ regressionDiff.passDelta >= 0 ? '+' : '' }}{{ regressionDiff.passDelta }}</span>
-              <span>修复 {{ regressionDiff.fixed }} 项 · 退化 {{ regressionDiff.regressed }} 项</span>
+
+          <div v-if="regressionDiff" class="flex flex-wrap items-center justify-between gap-3 bg-muted/40 px-5 py-2.5 text-xs tabular-nums">
+            <div class="flex flex-wrap items-center gap-3">
+              <span class="font-semibold text-foreground">版本回归对比</span>
+              <span
+                class="rounded px-1.5 py-0.5 font-semibold"
+                :class="regressionDiff.passDelta >= 0 ? 'bg-[#08785D]/10 text-[#08785D]' : 'bg-[var(--risk)]/10 text-[var(--risk)]'"
+              >
+                通过数 {{ regressionDiff.passDelta >= 0 ? '+' : '' }}{{ regressionDiff.passDelta }}（{{ regressionDiff.rateDeltaPct >= 0 ? '+' : '' }}{{ regressionDiff.rateDeltaPct }}%）
+              </span>
+              <span v-if="regressionDiff.fixed.length" class="text-[#08785D]">
+                修复 {{ regressionDiff.fixed.length }} 项：
+                <button
+                  v-for="fid in regressionDiff.fixed"
+                  :key="fid"
+                  type="button"
+                  class="mx-0.5 font-mono underline hover:text-primary"
+                  @click="selectCase(fid)"
+                >
+                  {{ fid }}
+                </button>
+              </span>
+              <span v-if="regressionDiff.regressed.length" class="text-[var(--risk)]">
+                新回归 {{ regressionDiff.regressed.length }} 项：
+                <button
+                  v-for="rid in regressionDiff.regressed"
+                  :key="rid"
+                  type="button"
+                  class="mx-0.5 font-mono underline"
+                  @click="selectCase(rid)"
+                >
+                  {{ rid }}
+                </button>
+              </span>
+            </div>
+            <div class="flex items-center gap-3 text-muted-foreground">
+              <span v-if="regressionDiff.e1TokenDelta !== null">E1 Token Δ {{ regressionDiff.e1TokenDelta }}</span>
+              <span v-if="regressionDiff.e3MrrDelta !== null">E3 MRR {{ regressionDiff.e3MrrDelta >= 0 ? '+' : '' }}{{ regressionDiff.e3MrrDelta }}</span>
             </div>
           </div>
-          <p v-if="detailError" class="mt-2 text-xs text-[var(--risk)]">加载评测详情失败</p>
-        </UiCard>
+          <p v-if="detailError" class="bg-card px-5 py-2 text-xs text-[var(--risk)]">加载评测详情失败</p>
+        </div>
 
+        <!-- 72-Case Stability Heatstrip + Token/Latency Scatter Quadrant -->
+        <div v-if="activeRun.status === 'succeeded' && activeRun.cases.length" class="grid gap-4 xl:grid-cols-[1.35fr_1fr]">
+          <UiCard class="p-4 sm:p-5">
+            <VizStabilityGrid
+              :cases="activeRun.cases"
+              :attempts="activeRun.attempts"
+              :selected-case-id="selectedCase?.caseId"
+              @select="selectCase"
+            />
+          </UiCard>
+          <UiCard class="p-4 sm:p-5">
+            <VizScatterQuadrant
+              :cases="activeRun.cases"
+              :selected-case-id="selectedCase?.caseId"
+              @select="selectCase"
+            />
+          </UiCard>
+        </div>
+
+        <!-- E1-E4 Dumbbell Visual Comparison Cards with Explicit Attribution Badges -->
         <div v-if="activeRun.status === 'succeeded'" class="grid gap-4 lg:grid-cols-2">
-          <UiCard v-if="activeRun.e1" aria-label="E1 对照结果" class="p-5">
-            <div class="flex items-baseline justify-between gap-2">
-              <h3 class="font-semibold">E1 · Skill 按需 vs 全量预注入</h3>
+          <UiCard v-if="activeRun.e1" aria-label="E1 对照结果" class="space-y-4 p-5">
+            <div class="flex flex-wrap items-baseline justify-between gap-2">
+              <div class="flex items-center gap-2">
+                <h3 class="font-semibold">E1 · Skill 按需加载与全量注入</h3>
+                <span class="rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">
+                  {{ activeRun.e1.baselineSource === 'token_heuristic' ? '本地基线对照' : '实测对照' }}
+                </span>
+              </div>
               <span class="text-xs text-muted-foreground tabular-nums">样本 {{ activeRun.e1.fixed.sampleCount }} · {{ activeRun.e1.fixed.model }}</span>
             </div>
-            <table class="mt-3 w-full text-sm tabular-nums">
-              <thead class="border-b border-border text-left text-xs text-muted-foreground">
+            <VizDumbbellCompare :rows="e1Dumbbell" />
+            <table class="w-full border-t border-border pt-2 text-xs tabular-nums">
+              <thead class="border-b border-border text-left text-[11px] text-muted-foreground">
                 <tr><th class="py-1.5">组别</th><th>输入 Token</th><th>成功率</th><th>P50 / P95</th><th>加载失败</th></tr>
               </thead>
               <tbody class="divide-y divide-border">
                 <tr>
-                  <td class="py-2 font-medium">按需加载</td>
+                  <td class="py-1.5 font-medium">按需加载</td>
                   <td>{{ activeRun.e1.onDemand.inputTokens }}</td>
                   <td>{{ percent.format(activeRun.e1.onDemand.taskSuccessRate) }}</td>
                   <td>{{ activeRun.e1.onDemand.latencyP50Ms }} / {{ activeRun.e1.onDemand.latencyP95Ms }} ms</td>
                   <td>{{ activeRun.e1.onDemand.loadFailureCount }}</td>
                 </tr>
                 <tr>
-                  <td class="py-2 text-muted-foreground">全量预注入</td>
+                  <td class="py-1.5 text-muted-foreground">全量预注入</td>
                   <td>{{ activeRun.e1.fullPreloaded.inputTokens }}</td>
                   <td>{{ percent.format(activeRun.e1.fullPreloaded.taskSuccessRate) }}</td>
                   <td>{{ activeRun.e1.fullPreloaded.latencyP50Ms }} / {{ activeRun.e1.fullPreloaded.latencyP95Ms }} ms</td>
@@ -314,25 +531,31 @@ async function launchEval(override?: { experiment: EvalExperiment; split: EvalSp
             </table>
           </UiCard>
 
-          <UiCard v-if="activeRun.e2" aria-label="E2 对照结果" class="p-5">
-            <div class="flex items-baseline justify-between gap-2">
-              <h3 class="font-semibold">E2 · 规则引擎 vs 模型口算</h3>
+          <UiCard v-if="activeRun.e2" aria-label="E2 对照结果" class="space-y-4 p-5">
+            <div class="flex flex-wrap items-baseline justify-between gap-2">
+              <div class="flex items-center gap-2">
+                <h3 class="font-semibold">E2 · 规则引擎与模型估算</h3>
+                <span class="rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">
+                  {{ activeRun.e2.baselineSource === 'synthetic_drift' ? '无工具静态对照' : '无工具 LLM' }}
+                </span>
+              </div>
               <span class="text-xs text-muted-foreground tabular-nums">样本 {{ activeRun.e2.fixed.sampleCount }} · {{ activeRun.e2.fixed.policySnapshot }}</span>
             </div>
-            <table class="mt-3 w-full text-sm tabular-nums">
-              <thead class="border-b border-border text-left text-xs text-muted-foreground">
+            <VizDumbbellCompare :rows="e2Dumbbell" />
+            <table class="w-full border-t border-border pt-2 text-xs tabular-nums">
+              <thead class="border-b border-border text-left text-[11px] text-muted-foreground">
                 <tr><th class="py-1.5">组别</th><th>金额精确率</th><th>平均分差</th><th>最大分差</th><th>合规准确率</th></tr>
               </thead>
               <tbody class="divide-y divide-border">
                 <tr>
-                  <td class="py-2 font-medium">Rule DSL 引擎</td>
+                  <td class="py-1.5 font-medium">规则计算引擎</td>
                   <td>{{ percent.format(activeRun.e2.ruleEngine.amountExactRate) }}</td>
                   <td>{{ money(activeRun.e2.ruleEngine.meanAbsDiffFen) }}</td>
                   <td>{{ money(activeRun.e2.ruleEngine.maxAbsDiffFen) }}</td>
                   <td>{{ percent.format(activeRun.e2.ruleEngine.complianceAccuracy) }}</td>
                 </tr>
                 <tr>
-                  <td class="py-2 text-muted-foreground">隔离口算基线</td>
+                  <td class="py-1.5 text-muted-foreground">静态阈值对照</td>
                   <td>{{ percent.format(activeRun.e2.mentalMathBaseline.amountExactRate) }}</td>
                   <td>{{ money(activeRun.e2.mentalMathBaseline.meanAbsDiffFen) }}</td>
                   <td>{{ money(activeRun.e2.mentalMathBaseline.maxAbsDiffFen) }}</td>
@@ -342,25 +565,26 @@ async function launchEval(override?: { experiment: EvalExperiment; split: EvalSp
             </table>
           </UiCard>
 
-          <UiCard v-if="activeRun.e3" aria-label="E3 对照结果" class="p-5">
+          <UiCard v-if="activeRun.e3" aria-label="E3 对照结果" class="space-y-4 p-5">
             <div class="flex items-baseline justify-between gap-2">
-              <h3 class="font-semibold">E3 · 完整 RAG vs 纯向量</h3>
+              <h3 class="font-semibold">E3 · 混合检索与纯向量检索</h3>
               <span class="text-xs text-muted-foreground tabular-nums">样本 {{ activeRun.e3.fixed.sampleCount }} · {{ activeRun.e3.fixed.corpus }}</span>
             </div>
-            <table class="mt-3 w-full text-sm tabular-nums">
-              <thead class="border-b border-border text-left text-xs text-muted-foreground">
+            <VizDumbbellCompare :rows="e3Dumbbell" />
+            <table class="w-full border-t border-border pt-2 text-xs tabular-nums">
+              <thead class="border-b border-border text-left text-[11px] text-muted-foreground">
                 <tr><th class="py-1.5">组别</th><th>Recall@5</th><th>MRR</th><th>引用支持</th><th>拒答 F1</th></tr>
               </thead>
               <tbody class="divide-y divide-border">
                 <tr>
-                  <td class="py-2 font-medium">Hybrid + Rerank</td>
+                  <td class="py-1.5 font-medium">混合检索与重排</td>
                   <td>{{ percent.format(activeRun.e3.fullHybridRag.recallAt5) }}</td>
                   <td>{{ activeRun.e3.fullHybridRag.mrr.toFixed(3) }}</td>
                   <td>{{ percent.format(activeRun.e3.fullHybridRag.citationSupportRate) }}</td>
                   <td>{{ percent.format(activeRun.e3.fullHybridRag.refusalF1) }}</td>
                 </tr>
                 <tr>
-                  <td class="py-2 text-muted-foreground">纯向量基线</td>
+                  <td class="py-1.5 text-muted-foreground">纯向量基线</td>
                   <td>{{ percent.format(activeRun.e3.vectorOnly.recallAt5) }}</td>
                   <td>{{ activeRun.e3.vectorOnly.mrr.toFixed(3) }}</td>
                   <td>{{ percent.format(activeRun.e3.vectorOnly.citationSupportRate) }}</td>
@@ -370,55 +594,85 @@ async function launchEval(override?: { experiment: EvalExperiment; split: EvalSp
             </table>
           </UiCard>
 
-          <UiCard v-if="activeRun.e4" aria-label="E4 稳定性结果" class="p-5">
+          <UiCard v-if="activeRun.e4" aria-label="E4 稳定性结果" class="space-y-4 p-5">
             <div class="flex items-baseline justify-between gap-2">
               <h3 class="font-semibold">E4 · 重复运行稳定性 (3 次无缓存)</h3>
               <span class="text-xs text-muted-foreground tabular-nums">样本 {{ activeRun.e4.fixed.sampleCount }} · 分母 {{ activeRun.e4.fixed.rawDenominator }}</span>
             </div>
-            <div class="mt-3 grid grid-cols-3 gap-3 text-sm tabular-nums">
-              <div class="rounded-lg bg-muted p-3">
+            <div class="grid grid-cols-3 gap-2.5 text-sm tabular-nums">
+              <div class="rounded-lg border border-border bg-muted/40 p-3">
                 <div class="text-xs text-muted-foreground">pass@1</div>
-                <div class="mt-1 text-lg font-bold">{{ percent.format(activeRun.e4.passAt1) }}</div>
+                <div class="mt-1 text-xl font-bold">{{ percent.format(activeRun.e4.passAt1) }}</div>
               </div>
-              <div class="rounded-lg bg-muted p-3">
+              <div class="rounded-lg border border-border bg-muted/40 p-3">
                 <div class="text-xs text-muted-foreground">pass^3</div>
-                <div class="mt-1 text-lg font-bold">{{ percent.format(activeRun.e4.passPower3) }}</div>
+                <div class="mt-1 text-xl font-bold text-[#08785D]">{{ percent.format(activeRun.e4.passPower3) }}</div>
               </div>
-              <div class="rounded-lg bg-muted p-3">
-                <div class="text-xs text-muted-foreground">三次通过率</div>
-                <div class="mt-1 text-xs font-medium">
+              <div class="rounded-lg border border-border bg-muted/40 p-3">
+                <div class="text-xs text-muted-foreground">三次尝试通过率</div>
+                <div class="mt-1.5 font-mono text-xs font-semibold">
                   {{ activeRun.e4.attemptRates.map((r) => percent.format(r)).join(' / ') }}
                 </div>
               </div>
             </div>
-            <div v-if="Object.keys(activeRun.e4.failureBreakdown).length" class="mt-3 text-xs text-[var(--risk)]">
+            <VizSegmentedBar
+              :segments="[
+                { id: 'stable', label: '三次全通过 (pass^3)', value: Math.round(activeRun.e4.passPower3 * activeRun.e4.fixed.sampleCount), color: '#08785d' },
+                { id: 'flaky', label: '单次未通过/降级', value: Math.max(0, activeRun.e4.fixed.sampleCount - Math.round(activeRun.e4.passPower3 * activeRun.e4.fixed.sampleCount)), color: '#b42318' },
+              ]"
+              :total="activeRun.e4.fixed.sampleCount"
+              label="E4 稳定性分布"
+            />
+            <div v-if="Object.keys(activeRun.e4.failureBreakdown).length" class="text-xs text-[var(--risk)]">
               失败分类：{{ Object.entries(activeRun.e4.failureBreakdown).map(([k, v]) => `${k}: ${v}`).join('，') }}
             </div>
           </UiCard>
         </div>
 
-        <UiCard v-if="activeRun.cases.length" aria-label="评测样本与只读回放" class="p-5">
+        <!-- Master-Detail Sample Matrix & Multi-Tab Replay Inspector -->
+        <UiCard v-if="activeRun.cases.length" aria-label="评测样本与只读回放" class="space-y-4 p-5">
           <div class="flex flex-wrap items-center justify-between gap-3">
-            <h3 class="font-semibold">样本明细与只读回放</h3>
-            <div class="flex flex-wrap gap-1.5 text-xs">
-              <button
-                v-for="item in ([['all', '全部'], ['failed', '仅失败'], ['dev', '开发集'], ['holdout', '留出集']] as const)"
-                :key="item[0]"
-                type="button"
-                class="min-h-8 rounded-lg border px-2.5"
-                :class="filterState === item[0] ? 'border-primary bg-[var(--coral-soft)] text-primary' : 'border-border bg-background'"
-                @click="filterState = item[0]"
-              >
-                {{ item[1] }}
-              </button>
+            <h3 class="font-semibold">样本明细与只读回放（{{ filteredCases.length }} / {{ activeRun.cases.length }}）</h3>
+            <div class="flex flex-wrap items-center gap-2 text-xs">
+              <div class="relative">
+                <Search class="pointer-events-none absolute top-1/2 left-2 size-3.5 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
+                <input v-model="searchQuery" type="search" placeholder="筛选用例或输入关键词…" class="h-8 w-40 rounded-lg border border-border bg-background pr-2 pl-7 text-xs outline-none" />
+              </div>
+              <select v-model="engineFilter" aria-label="按执行口径筛选" class="h-8 rounded-lg border border-border bg-background px-2 text-xs">
+                <option value="all">全部口径</option>
+                <option value="live_llm">在线模型</option>
+                <option value="deterministic_engine">规则引擎</option>
+                <option value="mock_fixture">本地预设</option>
+              </select>
+              <div class="flex flex-wrap gap-1">
+                <button
+                  v-for="item in ([['all', '全部'], ['failed', '仅失败'], ['dev', '开发集'], ['holdout', '留出集']] as const)"
+                  :key="item[0]"
+                  type="button"
+                  class="min-h-8 rounded-lg border px-2.5"
+                  :class="filterState === item[0] ? 'border-primary bg-[var(--coral-soft)] text-primary' : 'border-border bg-background'"
+                  @click="filterState = item[0]"
+                >
+                  {{ item[1] }}
+                </button>
+              </div>
             </div>
           </div>
 
-          <div class="mt-4 grid gap-4 lg:grid-cols-[1.2fr_1fr]">
-            <div class="max-h-96 overflow-auto rounded-lg border border-border">
-              <table class="w-full text-sm">
-                <thead class="sticky top-0 border-b border-border bg-muted text-left text-xs text-muted-foreground">
-                  <tr><th class="px-3 py-2">用例</th><th>划分</th><th>场景</th><th>Token</th><th>结果</th></tr>
+          <div class="grid min-w-0 gap-4 lg:grid-cols-[1.35fr_1fr]">
+            <div class="max-h-[28rem] min-w-0 overflow-auto rounded-lg border border-border">
+              <table class="w-full text-xs">
+                <thead class="sticky top-0 z-10 border-b border-border bg-muted text-left text-[11px] text-muted-foreground">
+                  <tr>
+                    <th class="px-3 py-2">用例</th>
+                    <th>划分</th>
+                    <th>场景</th>
+                    <th>口径</th>
+                    <th>Token</th>
+                    <th>耗时</th>
+                    <th>E4</th>
+                    <th class="pr-3 text-right">结果</th>
+                  </tr>
                 </thead>
                 <tbody class="divide-y divide-border">
                   <tr
@@ -428,11 +682,29 @@ async function launchEval(override?: { experiment: EvalExperiment; split: EvalSp
                     :class="selectedCase?.caseId === item.caseId ? 'bg-[var(--coral-soft)]/50' : ''"
                     @click="selectedCaseId = item.caseId"
                   >
-                    <td class="px-3 py-2 font-mono text-xs font-medium">{{ item.caseId }}</td>
-                    <td class="text-xs">{{ item.split }}</td>
-                    <td class="text-xs">{{ familyLabels[item.family] }}</td>
-                    <td class="text-xs tabular-nums">{{ item.inputTokens }} ({{ item.tokenSource }})</td>
-                    <td class="text-xs font-medium" :class="item.pass ? 'text-[#08785D]' : 'text-[var(--risk)]'">
+                    <td class="px-3 py-2 font-mono font-semibold">{{ item.caseId }}</td>
+                    <td>{{ item.split }}</td>
+                    <td>{{ familyLabels[item.family] }}</td>
+                    <td>
+                      <span class="rounded px-1.5 py-0.5 text-[10px] font-medium" :class="engineLabels[item.executionKind ?? 'mock_fixture'].cls">
+                        {{ engineLabels[item.executionKind ?? 'mock_fixture'].label }}
+                      </span>
+                    </td>
+                    <td class="tabular-nums">{{ item.inputTokens }} <span class="text-muted-foreground">({{ item.tokenSource }})</span></td>
+                    <td class="font-mono tabular-nums">{{ item.latencyMs }}ms</td>
+                    <td>
+                      <span v-if="attemptsByCase.get(item.caseId)?.length" class="inline-flex gap-1">
+                        <span
+                          v-for="att in attemptsByCase.get(item.caseId)?.slice(0, 3)"
+                          :key="att.attemptId"
+                          class="size-2 rounded-full"
+                          :class="att.pass ? 'bg-[#08785D]' : 'bg-[var(--risk)]'"
+                          :title="`Trial ${att.trial}: ${att.pass ? '通过' : '失败'}`"
+                        />
+                      </span>
+                      <span v-else class="text-muted-foreground">—</span>
+                    </td>
+                    <td class="pr-3 text-right font-medium" :class="item.pass ? 'text-[#08785D]' : 'text-[var(--risk)]'">
                       {{ item.pass ? '通过' : item.failureCategory ?? '失败' }}
                     </td>
                   </tr>
@@ -440,26 +712,78 @@ async function launchEval(override?: { experiment: EvalExperiment; split: EvalSp
               </table>
             </div>
 
-            <div v-if="selectedCase" class="space-y-3 rounded-lg border border-border bg-muted/40 p-4 text-sm">
-              <div class="flex items-center justify-between gap-2">
-                <span class="font-mono font-semibold">{{ selectedCase.caseId }}</span>
-                <span class="rounded bg-card px-2 py-0.5 text-xs">只读回放 · 禁用写入</span>
-              </div>
-              <div class="text-xs text-muted-foreground">Grader：{{ selectedCase.graderIds.join(', ') }} · {{ selectedCase.graderReason }}</div>
-              <div class="grid gap-1 text-xs">
-                <div><span class="text-muted-foreground">期望：</span>{{ selectedCase.expectedSummary }}</div>
-                <div><span class="text-muted-foreground">实际：</span>{{ selectedCase.actualSummary }}</div>
-                <div v-if="selectedCase.amountDiffFen !== undefined"><span class="text-muted-foreground">金额差：</span>{{ money(selectedCase.amountDiffFen) }}</div>
-                <div v-if="selectedCase.requiredEvidenceIds.length">
-                  <span class="text-muted-foreground">制度锚点：</span>{{ selectedCase.matchedEvidenceIds.join(', ') || '无' }}
+            <div v-if="selectedCase" class="flex flex-col justify-between gap-3 rounded-lg border border-border bg-muted/35 p-4 text-sm">
+              <div class="space-y-3">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <div class="flex items-center gap-2">
+                    <span class="font-mono text-base font-bold">{{ selectedCase.caseId }}</span>
+                    <span class="rounded px-1.5 py-0.5 text-[10px] font-medium" :class="engineLabels[selectedCase.executionKind ?? 'mock_fixture'].cls">
+                      {{ engineLabels[selectedCase.executionKind ?? 'mock_fixture'].label }}
+                    </span>
+                  </div>
+                  <span class="rounded border border-border bg-card px-2 py-0.5 text-xs">只读回放 · 禁用写入</span>
+                </div>
+
+                <div v-if="selectedCase.inputSummary || selectedCase.assertionDetail" class="grid gap-1.5 rounded-lg border border-border bg-card p-3 text-xs">
+                  <div v-if="selectedCase.inputSummary">
+                    <span class="font-semibold text-foreground">测试输入：</span>
+                    <span class="text-muted-foreground">{{ selectedCase.inputSummary }}</span>
+                  </div>
+                  <div v-if="selectedCase.assertionDetail">
+                    <span class="font-semibold text-foreground">判定依据：</span>
+                    <span class="text-muted-foreground">{{ selectedCase.assertionDetail }}</span>
+                  </div>
+                </div>
+
+                <div class="inline-flex rounded-lg border border-border bg-card p-0.5 text-xs font-medium">
+                  <button type="button" class="rounded-md px-2.5 py-1" :class="inspectorTab === 'replay' ? 'bg-muted font-semibold text-foreground' : 'text-muted-foreground'" @click="inspectorTab = 'replay'">回放步骤</button>
+                  <button type="button" class="rounded-md px-2.5 py-1" :class="inspectorTab === 'diff' ? 'bg-muted font-semibold text-foreground' : 'text-muted-foreground'" @click="inspectorTab = 'diff'">预期与实际对照</button>
+                  <button type="button" class="rounded-md px-2.5 py-1" :class="inspectorTab === 'trials' ? 'bg-muted font-semibold text-foreground' : 'text-muted-foreground'" @click="inspectorTab = 'trials'">
+                    3 次试运行 ({{ selectedCaseTrials.length }})
+                  </button>
+                </div>
+
+                <div v-if="inspectorTab === 'replay'" class="space-y-2.5 text-xs">
+                  <div class="text-muted-foreground">校验项：{{ selectedCase.graderIds.join(', ') }} · {{ selectedCase.graderReason }}</div>
+                  <ol class="space-y-1.5 border-t border-border pt-2.5">
+                    <li v-for="(step, idx) in selectedCase.replaySteps" :key="idx" class="flex items-start gap-2 rounded bg-card px-2.5 py-1.5">
+                      <span class="font-mono font-semibold">{{ idx + 1 }}.</span>
+                      <div>
+                        <span class="font-medium">{{ step.step }}</span>
+                        <span class="ml-1.5 text-muted-foreground">{{ step.detail }}</span>
+                      </div>
+                    </li>
+                  </ol>
+                </div>
+
+                <div v-else-if="inspectorTab === 'diff'" class="grid gap-2 text-xs">
+                  <div class="rounded border border-[#08785D]/30 bg-[#08785D]/5 p-2.5">
+                    <div class="micro-label text-[#08785D]">预期结果</div>
+                    <div class="mt-0.5 text-foreground">{{ selectedCase.expectedSummary }}</div>
+                  </div>
+                  <div class="rounded border p-2.5" :class="selectedCase.pass ? 'border-border bg-card' : 'border-[var(--risk)]/35 bg-[var(--risk)]/5'">
+                    <div class="micro-label">实际输出</div>
+                    <div class="mt-0.5 text-foreground">{{ selectedCase.actualSummary }}</div>
+                  </div>
+                  <div v-if="selectedCase.amountDiffFen !== undefined" class="font-mono text-muted-foreground tabular-nums">
+                    金额差：{{ money(selectedCase.amountDiffFen) }}
+                  </div>
+                  <div v-if="selectedCase.requiredEvidenceIds.length" class="font-mono text-muted-foreground">
+                    制度锚点：{{ selectedCase.matchedEvidenceIds.join(', ') || '无' }}
+                  </div>
+                </div>
+
+                <div v-else class="space-y-2 text-xs">
+                  <p v-if="!selectedCaseTrials.length" class="text-muted-foreground">该用例未纳入 E4 稳定性三轮测试。</p>
+                  <div v-for="att in selectedCaseTrials" :key="att.attemptId" class="flex items-center justify-between rounded border border-border bg-card px-3 py-2 tabular-nums">
+                    <span class="font-mono font-semibold">第 {{ att.trial }} 轮</span>
+                    <span>{{ att.latencyMs }}ms · {{ att.inputTokens }} Token</span>
+                    <span class="font-semibold" :class="att.pass ? 'text-[#08785D]' : 'text-[var(--risk)]'">
+                      {{ att.pass ? '通过' : att.failureCategory ?? '失败' }}
+                    </span>
+                  </div>
                 </div>
               </div>
-              <ol class="space-y-1.5 border-t border-border pt-2.5 text-xs">
-                <li v-for="(step, idx) in selectedCase.replaySteps" :key="idx" class="flex items-start gap-2">
-                  <span class="font-medium">{{ idx + 1 }}. {{ step.step }}</span>
-                  <span class="text-muted-foreground">{{ step.detail }}</span>
-                </li>
-              </ol>
             </div>
           </div>
         </UiCard>

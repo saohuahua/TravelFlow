@@ -9,6 +9,8 @@ export type EvalExperiment = typeof evalExperiments[number];
 export type EvalSplit = typeof evalSplits[number];
 export type EvalMode = typeof evalModes[number];
 export type EvalFamily = typeof evalFamilies[number];
+export type EvalExecutionKind = 'live_llm' | 'deterministic_engine' | 'mock_fixture';
+export type EvalBaselineSource = 'synthetic_drift' | 'live_no_tool' | 'token_heuristic';
 
 export const EvalStartSchema = z.strictObject({
   experiment: z.enum(evalExperiments).default('all'),
@@ -38,6 +40,7 @@ export interface EvalAttemptRecord {
   trial: number;
   pass: boolean;
   mode: EvalMode;
+  executionKind?: EvalExecutionKind;
   degraded: boolean;
   latencyMs: number;
   tokenSource: 'estimated' | 'provider' | 'none';
@@ -53,6 +56,7 @@ export interface EvalCaseReport {
   experimentTags: ('E1' | 'E2' | 'E3' | 'E4')[];
   pass: boolean;
   mode: EvalMode;
+  executionKind?: EvalExecutionKind;
   degraded: boolean;
   latencyMs: number;
   tokenSource: 'estimated' | 'provider' | 'none';
@@ -60,6 +64,8 @@ export interface EvalCaseReport {
   failureCategory: string | null;
   graderIds: string[];
   graderReason: string;
+  inputSummary?: string;
+  assertionDetail?: string;
   expectedSummary: string;
   actualSummary: string;
   amountDiffFen?: number;
@@ -70,12 +76,14 @@ export interface EvalCaseReport {
 
 export interface EvalE1Metrics {
   fixed: { model: string; toolPermissions: string; budget: string; sampleCount: number };
+  baselineSource?: EvalBaselineSource;
   onDemand: { inputTokens: number; taskSuccessRate: number; latencyP50Ms: number; latencyP95Ms: number; loadFailureCount: number };
   fullPreloaded: { inputTokens: number; taskSuccessRate: number; latencyP50Ms: number; latencyP95Ms: number; loadFailureCount: number };
 }
 
 export interface EvalE2Metrics {
   fixed: { scope: string; policySnapshot: string; sampleCount: number };
+  baselineSource?: EvalBaselineSource;
   ruleEngine: { amountExactRate: number; meanAbsDiffFen: number; maxAbsDiffFen: number; complianceAccuracy: number };
   mentalMathBaseline: { amountExactRate: number; meanAbsDiffFen: number; maxAbsDiffFen: number; complianceAccuracy: number };
 }

@@ -4,4 +4,4 @@ import { input } from '../../../lib/demo-http';
 import { sandboxProposal } from '../../../lib/policy-sandbox';
 
 export default aiApi('sandbox.run', async (event, db, scope) =>
-  sandboxProposal(db, scope, (await input(event, SandboxInstructionSchema)).instruction));
+  sandboxProposal(db, scope, await input(event, SandboxInstructionSchema)));

@@ -193,6 +193,7 @@ export function computeE1Metrics(
   };
   return {
     fixed: { model: modelName, toolPermissions: 'read-only-trip-and-policy', budget: 'max 8 turns / 60s', sampleCount: onDemand.length },
+    baselineSource: 'token_heuristic',
     onDemand: summarize(onDemand),
     fullPreloaded: summarize(fullPreloaded),
   };
@@ -214,6 +215,7 @@ export function computeE2Metrics(
   };
   return {
     fixed: { scope: 'lanxu / solutions / P5', policySnapshot: snapshotId, sampleCount: ruleGroup.length },
+    baselineSource: 'synthetic_drift',
     ruleEngine: summarize(ruleGroup),
     mentalMathBaseline: summarize(mentalGroup),
   };

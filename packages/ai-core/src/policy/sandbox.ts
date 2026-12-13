@@ -1,8 +1,18 @@
-import { SandboxPatchSchema, type SandboxDiff, type SandboxPatch, type SandboxResult } from '@travelflow/shared/sandbox';
+import { SandboxPatchSchema, type SandboxDiff, type SandboxPatch, type SandboxResult, type SandboxStructuredPatch } from '@travelflow/shared/sandbox';
 import type { PolicyRule } from '@travelflow/shared/protocol';
 import { decideStay, policyHash, type PolicyScope, type ScopedVersion } from './rules.ts';
 
-export type FrozenStay = { sampleId: string; serviceDate: string; checkOut: string; level: string; cityTier: number; actualFen: number };
+export type FrozenStay = {
+  sampleId: string;
+  serviceDate: string;
+  checkOut: string;
+  level: string;
+  cityTier: number;
+  actualFen: number;
+  cityName?: string;
+  departmentId?: string;
+  note?: string;
+};
 export type SandboxBaseline = { version: ScopedVersion; rules: PolicyRule[]; sourceHash: string };
 type LodgingCap = PolicyRule & { effect: { kind: 'capFen'; amountFen: number } };
 function lodgingCap(rule?: PolicyRule): rule is LodgingCap {
@@ -48,6 +58,19 @@ export function proposeLodgingPatch(baseline: SandboxBaseline, input: string) {
   return { status: 'ok', patch: patch.data } as const;
 }
 
+export function proposeStructuredLodgingPatch(baseline: SandboxBaseline, structured: SandboxStructuredPatch) {
+  const normalizedLevels = structured.levels.map((item) => item.trim().toUpperCase()).filter(Boolean);
+  const candidates = baseline.rules.filter((rule) => {
+    const { levels, tier } = capTarget(rule);
+    return lodgingCap(rule) && tier === structured.cityTier && levels.join('/') === normalizedLevels.join('/');
+  });
+  const rule = candidates[0];
+  if (candidates.length !== 1 || !lodgingCap(rule)) return { status: 'invalid' } as const;
+  const patch = SandboxPatchSchema.safeParse({ op: 'replace', path: patchPath(rule.id), value: structured.newCapFen });
+  if (!patch.success || !checkSandboxPatch(baseline, patch.data)) return { status: 'invalid' } as const;
+  return { status: 'ok', patch: patch.data } as const;
+}
+
 export function replayPolicy(baseline: SandboxBaseline, patch: SandboxPatch, samples: readonly FrozenStay[], scope: PolicyScope): SandboxResult {
   const change = checkSandboxPatch(baseline, patch);
   if (!change || !samples.length) throw new Error('Invalid frozen replay input');
@@ -59,7 +82,7 @@ export function replayPolicy(baseline: SandboxBaseline, patch: SandboxPatch, sam
   }));
   const rows = samples.map((sample): SandboxDiff => {
     const context = { category: 'hotel' as const, serviceDate: sample.serviceDate, level: sample.level,
-      cityTier: sample.cityTier, departmentId: scope.departmentId };
+      cityTier: sample.cityTier, departmentId: sample.departmentId ?? scope.departmentId };
     const old = decideStay([baseline.version], baseline.rules, scope, context, sample.serviceDate, sample.checkOut, sample.actualFen).nights[0];
     const next = decideStay([candidate], rules, scope, context, sample.serviceDate, sample.checkOut, sample.actualFen).nights[0];
     const oldRule = old?.decision.kind === 'matched' ? old.decision.rules.find(lodgingCap) : undefined;
@@ -71,7 +94,11 @@ export function replayPolicy(baseline: SandboxBaseline, patch: SandboxPatch, sam
       oldExceeded: sample.actualFen > old.capFen, newExceeded: sample.actualFen > next.capFen,
       deltaFen: next.reimbursableFen - old.reimbursableFen,
       oldAnchor: { versionId: oldRule.versionId, anchorId: oldRule.anchorId },
-      newAnchor: { versionId: nextRule.versionId, anchorId: nextRule.anchorId } };
+      newAnchor: { versionId: nextRule.versionId, anchorId: nextRule.anchorId },
+      ...(sample.cityTier ? { cityTier: sample.cityTier } : {}),
+      ...(sample.cityName ? { cityName: sample.cityName } : {}),
+      ...(sample.departmentId ? { departmentId: sample.departmentId } : {}),
+      ...(sample.note ? { note: sample.note } : {}) };
   });
   const oldExceeded = rows.filter((row) => row.oldExceeded).length;
   const newExceeded = rows.filter((row) => row.newExceeded).length;

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ArrowRight, FlaskConical, RotateCcw } from 'lucide-vue-next';
-import type { SandboxDraft, SandboxListing, SandboxProposal, SandboxRun } from '@travelflow/shared/sandbox';
+import type { SandboxDatasetId, SandboxDraft, SandboxListing, SandboxProposal, SandboxRun } from '@travelflow/shared/sandbox';
 import { money, moneyChange } from '~/lib/ui';
 
 const props = defineProps<{ canRun: boolean }>();
@@ -10,6 +10,11 @@ const endpoint = '/api/ai/sandbox';
 const { data: listing, error: listError, refresh } = await useAsyncData('sandbox-list', () => request<SandboxListing>(endpoint));
 const example = '把深圳一线城市 P5–P6 的住宿限额从 500 元降到 450 元/晚';
 const instruction = ref(example);
+const selectedDatasetId = ref<SandboxDatasetId>('lodging-replay-v1');
+const structuredCityTier = ref<1 | 2>(1);
+const structuredLevelBand = ref<'P3-P4' | 'P5-P6' | 'P7-P8'>('P5-P6');
+const structuredCapYuan = ref(450);
+const useStructuredInput = ref(false);
 const preview = ref<SandboxProposal>();
 const selectedDraft = ref(listing.value?.drafts[0]?.id ?? '');
 const runId = computed(() => typeof route.query.run === 'string' ? route.query.run : listing.value?.runs[0]?.id);
@@ -87,13 +92,31 @@ function clearPreview() {
 function openRun(id: string) {
   return navigateTo({ path: '/ai', query: { tab: 'sandbox', run: id } }, { replace: true });
 }
+function syncInstructionFromForm() {
+  useStructuredInput.value = true;
+  const tierLabel = structuredCityTier.value === 1 ? '一线城市' : '二线城市';
+  const band = structuredLevelBand.value.replace('-', '–');
+  instruction.value = `把${tierLabel} ${band} 的住宿限额调整为 ${structuredCapYuan.value} 元/晚`;
+  clearPreview();
+}
+
 async function propose() {
   if (pending.value || !props.canRun || !instruction.value.trim()) return;
   pending.value = 'preview';
   message.value = failure.value = '';
   clearPreview();
   try {
-    preview.value = await $fetch<SandboxProposal>(endpoint + '/proposals', { method: 'POST', body: { instruction: instruction.value } });
+    const body = useStructuredInput.value
+      ? {
+          datasetId: selectedDatasetId.value,
+          structuredPatch: {
+            cityTier: structuredCityTier.value,
+            levels: structuredLevelBand.value.split('-'),
+            newCapFen: Math.max(100, Math.round(structuredCapYuan.value * 100)),
+          },
+        }
+      : { instruction: instruction.value, datasetId: selectedDatasetId.value };
+    preview.value = await $fetch<SandboxProposal>(endpoint + '/proposals', { method: 'POST', body });
     confirmKey.value = crypto.randomUUID();
   } catch (cause) { report(cause); }
   finally { pending.value = undefined; }
@@ -103,9 +126,11 @@ async function confirm() {
   pending.value = 'confirm';
   message.value = failure.value = '';
   try {
-    const { proposalHash, baselineHash, patch } = preview.value;
+    const { proposalHash, baselineHash, patch, dataset: propDataset } = preview.value;
+    const confirmDataset = propDataset.version === 'enterprise-mix-v1' ? 'enterprise-mix-v1' : 'lodging-replay-v1';
     const saved = await $fetch<SandboxDraft>(endpoint + '/drafts', { method: 'POST',
-      headers: { 'Idempotency-Key': confirmKey.value }, body: { proposalHash, baselineHash, patch } });
+      headers: { 'Idempotency-Key': confirmKey.value },
+      body: { proposalHash, baselineHash, patch, ...(confirmDataset !== 'lodging-replay-v1' ? { datasetId: confirmDataset } : {}) } });
     await refresh();
     selectedDraft.value = saved.id;
     clearPreview();
@@ -134,29 +159,71 @@ const rerunDraft = computed(() => listing.value?.drafts.find(({ id }) => id === 
 <template>
   <section aria-label="规则沙盒" class="grid items-start gap-4 xl:grid-cols-[minmax(18rem,24rem)_minmax(0,1fr)]">
     <div class="grid min-w-0 gap-4">
-      <UiCard class="space-y-4 p-4 sm:p-5">
+      <UiCard class="min-w-0 space-y-4 overflow-hidden p-4 sm:p-5">
         <div class="flex flex-wrap items-start justify-between gap-2">
           <div>
             <h2 class="flex items-center gap-2 text-lg font-semibold">规则沙盒 <FlaskConical class="size-4 text-primary" aria-hidden="true" /></h2>
-            <p v-if="listing" class="mt-1 text-sm text-muted-foreground">住宿限额 V3 → V4 · {{ listing.dataset.count }} 条冻结样本</p>
+            <p v-if="listing" class="mt-1 text-sm text-muted-foreground">
+              住宿限额 V3 → V4 · {{ (listing.datasets?.find((d) => d.version === selectedDatasetId) ?? listing.dataset).count }} 条样本
+            </p>
           </div>
-          <span class="rounded-md bg-muted px-2 py-1 text-xs font-medium">Replay</span>
+          <span class="rounded-md bg-muted px-2 py-1 text-xs font-medium">只读回放</span>
         </div>
         <p v-if="listError" role="alert" class="text-sm text-[var(--risk)]">读取沙盒失败。<button type="button" class="ml-1 underline" @click="refresh()">重试</button></p>
         <p v-else-if="listing && !listing.baselineAvailable" class="text-sm text-muted-foreground">当前租户没有可回放的 V3 基线。</p>
         <p v-else-if="!canRun" class="text-sm text-muted-foreground">当前账号只有读取权限。</p>
-        <form v-else class="grid gap-2" @submit.prevent="propose">
+        <form v-else class="grid min-w-0 gap-3" @submit.prevent="propose">
+          <label class="grid min-w-0 gap-1 text-xs text-muted-foreground">回放样本集
+            <select v-model="selectedDatasetId" class="h-9 w-full min-w-0 rounded-lg border border-border bg-background px-2 text-xs text-foreground" @change="clearPreview">
+              <option v-for="ds in (listing?.datasets ?? [listing!.dataset])" :key="ds.version" :value="ds.version">
+                {{ ds.label ?? ds.version }}（{{ ds.count }} 笔）
+              </option>
+            </select>
+          </label>
+
+          <div class="grid min-w-0 grid-cols-3 gap-2 rounded-lg border border-border bg-muted/35 p-2.5 text-xs">
+            <label class="grid min-w-0 gap-1">
+              <span class="truncate text-muted-foreground">城市等级</span>
+              <select v-model.number="structuredCityTier" class="h-8 w-full min-w-0 rounded border border-border bg-background px-1.5" @change="syncInstructionFromForm">
+                <option :value="1">一线城市</option>
+                <option :value="2">二线城市</option>
+              </select>
+            </label>
+            <label class="grid min-w-0 gap-1">
+              <span class="truncate text-muted-foreground">职级区间</span>
+              <select v-model="structuredLevelBand" class="h-8 w-full min-w-0 rounded border border-border bg-background px-1.5" @change="syncInstructionFromForm">
+                <option value="P3-P4">P3–P4</option>
+                <option value="P5-P6">P5–P6</option>
+                <option value="P7-P8">P7–P8</option>
+              </select>
+            </label>
+            <label class="grid min-w-0 gap-1">
+              <span class="truncate text-muted-foreground">新上限(元)</span>
+              <input v-model.number="structuredCapYuan" type="number" min="100" step="10" class="h-8 w-full min-w-0 rounded border border-border bg-background px-2 tabular-nums" @change="syncInstructionFromForm" />
+            </label>
+          </div>
+
           <label for="sandbox-instruction" class="text-sm font-medium">修改说明</label>
-          <textarea id="sandbox-instruction" v-model="instruction" maxlength="160" rows="3" :disabled="Boolean(pending)"
+          <textarea id="sandbox-instruction" v-model="instruction" maxlength="160" rows="2" :disabled="Boolean(pending)"
             class="w-full rounded-lg border border-border bg-background p-2.5 text-sm focus-visible:outline-2 focus-visible:outline-primary"
-            @input="clearPreview" />
+            @input="useStructuredInput = false; clearPreview()" />
+          <div class="flex flex-wrap items-center gap-1.5 text-[11px]">
+            <button v-for="preset in [
+              { label: '一线 P5–P6 ¥420', tier: 1 as const, band: 'P5-P6' as const, cap: 420, text: '把深圳一线城市 P5–P6 的住宿限额从 500 元降到 420 元/晚' },
+              { label: '一线 P5–P6 ¥450', tier: 1 as const, band: 'P5-P6' as const, cap: 450, text: '把深圳一线城市 P5–P6 的住宿限额从 500 元降到 450 元/晚' },
+              { label: '一线 P5–P6 ¥480', tier: 1 as const, band: 'P5-P6' as const, cap: 480, text: '把深圳一线城市 P5–P6 的住宿限额从 500 元降到 480 元/晚' },
+            ]" :key="preset.label" type="button" class="rounded border border-border px-2 py-0.5 text-muted-foreground hover:bg-muted hover:text-foreground"
+              @click="useStructuredInput = false; structuredCityTier = preset.tier; structuredLevelBand = preset.band; structuredCapYuan = preset.cap; instruction = preset.text; clearPreview()">
+              {{ preset.label }}
+            </button>
+          </div>
           <UiButton type="submit" variant="outline" class="justify-self-start" :disabled="!instruction.trim() || Boolean(pending)">
             {{ pending === 'preview' ? '正在预览' : '预览改动' }}
           </UiButton>
         </form>
         <div v-if="preview" class="space-y-2 rounded-xl border border-border bg-muted/50 p-3 text-sm">
           <div class="flex flex-wrap items-center justify-between gap-2">
-            <h3 class="font-semibold">V3 → V4 改动</h3><span class="text-xs text-muted-foreground">Mock 提案</span>
+            <h3 class="font-semibold">V3 → V4 改动</h3><span class="text-xs text-muted-foreground">待确认提案</span>
           </div>
           <p>{{ levelSummary(preview) }}</p>
           <p class="flex flex-wrap items-center gap-2 font-semibold">
@@ -280,6 +347,9 @@ const rerunDraft = computed(() => listing.value?.drafts.find(({ id }) => id === 
               <th scope="row" class="px-3 py-1 text-left font-medium">
                 <button type="button" :aria-pressed="entry.sampleId === activeSample"
                   class="min-h-9 rounded-sm text-primary underline underline-offset-4" @click="activeSample = entry.sampleId">{{ entry.sampleId }}</button>
+                <div v-if="entry.cityName || entry.note" class="text-[11px] font-normal text-muted-foreground">
+                  {{ [entry.cityName, entry.level, entry.departmentId].filter(Boolean).join(' · ') }}
+                </div>
               </th>
               <td class="px-2 tabular-nums">{{ money(entry.actualFen) }}</td>
               <td class="px-2 tabular-nums">{{ money(entry.oldPayableFen) }} / {{ money(entry.oldCapFen) }}</td>

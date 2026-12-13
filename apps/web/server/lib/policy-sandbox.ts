@@ -1,18 +1,63 @@
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { policyHash } from '@travelflow/ai-core/policy/rules';
-import { checkSandboxPatch, proposeLodgingPatch, replayPolicy, type FrozenStay, type SandboxBaseline } from '@travelflow/ai-core/policy/sandbox';
-import type { SandboxConfirm, SandboxDataset, SandboxDraft, SandboxListing, SandboxPatch,
-  SandboxProposal, SandboxResult, SandboxRun, SandboxRunInput, SandboxRunSummary } from '@travelflow/shared/sandbox';
+import {
+  checkSandboxPatch,
+  proposeLodgingPatch,
+  proposeStructuredLodgingPatch,
+  replayPolicy,
+  type FrozenStay,
+  type SandboxBaseline,
+} from '@travelflow/ai-core/policy/sandbox';
+import type {
+  SandboxConfirm,
+  SandboxDataset,
+  SandboxDatasetId,
+  SandboxDraft,
+  SandboxListing,
+  SandboxPatch,
+  SandboxProposal,
+  SandboxResult,
+  SandboxRun,
+  SandboxRunInput,
+  SandboxRunSummary,
+  SandboxStructuredPatch,
+} from '@travelflow/shared/sandbox';
 import type { Scope } from './demo-identity';
 import { fail } from './demo-http';
 import { policyReadModel } from './policy-store';
-import { frozenLodgingStays, lodgingFixtureVersion } from './sandbox-fixture';
+import { buildEnterpriseMixStays, enterpriseMixVersion, frozenLodgingStays, lodgingFixtureVersion } from './sandbox-fixture';
 import { transaction } from './sqlite';
 
-const dataset: SandboxDataset = { version: lodgingFixtureVersion, count: frozenLodgingStays.length, hash: policyHash(frozenLodgingStays) };
+const defaultDataset: SandboxDataset = {
+  version: lodgingFixtureVersion,
+  count: frozenLodgingStays.length,
+  hash: policyHash(frozenLodgingStays),
+  label: '标准 20 条基线',
+  source: 'fixture',
+};
 const replayEngineVersion = 1;
 type FrozenDraft = { baseline: SandboxBaseline; samples: readonly FrozenStay[] };
+
+function resolveDataset(db: DatabaseSync, tenantId: string, datasetId?: SandboxDatasetId): {
+  meta: SandboxDataset;
+  samples: readonly FrozenStay[];
+} {
+  if (datasetId === enterpriseMixVersion) {
+    const samples = buildEnterpriseMixStays(db, tenantId);
+    return {
+      meta: {
+        version: enterpriseMixVersion,
+        count: samples.length,
+        hash: policyHash(samples),
+        label: '库内真实混合样本',
+        source: 'database',
+      },
+      samples,
+    };
+  }
+  return { meta: defaultDataset, samples: frozenLodgingStays };
+}
 
 function activeBaseline(db: DatabaseSync, tenantId: string): SandboxBaseline | null {
   const model = policyReadModel(db, { tenantId, departmentId: 'solutions' });
@@ -23,14 +68,14 @@ function activeBaseline(db: DatabaseSync, tenantId: string): SandboxBaseline | n
   return { version, rules, sourceHash: String(row.source_hash) };
 }
 
-function project(baseline: SandboxBaseline, patch: SandboxPatch): SandboxProposal {
+function project(baseline: SandboxBaseline, patch: SandboxPatch, datasetMeta: SandboxDataset): SandboxProposal {
   const validated = checkSandboxPatch(baseline, patch);
-  if (!validated) fail(422, 'SANDBOX_PATCH_INVALID', '只能修改 V3 现有的每晚住宿限额');
+  if (!validated) fail(422, 'SANDBOX_PATCH_INVALID', '只能修改 V3 现有的每晚住宿限额，且新限额需与原值不同');
   const baselineHash = policyHash(baseline);
   const { rule, target } = validated;
-  return { baselineHash, patch, proposalHash: policyHash({ baselineHash, patch, dataset }),
+  return { baselineHash, patch, proposalHash: policyHash({ baselineHash, patch, dataset: datasetMeta }),
     oldCapFen: rule.effect.amountFen, newCapFen: patch.value, basis: { versionId: rule.versionId, anchorId: rule.anchorId },
-    target, dataset, mode: 'mock', baseline: 'V3', candidate: 'V4' };
+    target, dataset: datasetMeta, mode: 'mock', baseline: 'V3', candidate: 'V4' };
 }
 
 function requireBaseline(db: DatabaseSync, tenantId: string) {
@@ -39,12 +84,20 @@ function requireBaseline(db: DatabaseSync, tenantId: string) {
   return baseline;
 }
 
-export function sandboxProposal(db: DatabaseSync, scope: Scope, instruction: string) {
+export function sandboxProposal(
+  db: DatabaseSync,
+  scope: Scope,
+  input: string | { instruction?: string; datasetId?: SandboxDatasetId; structuredPatch?: SandboxStructuredPatch },
+) {
   const baseline = requireBaseline(db, scope.tenantId);
-  const proposal = proposeLodgingPatch(baseline, instruction);
+  const params = typeof input === 'string' ? { instruction: input } : input;
+  const resolved = resolveDataset(db, scope.tenantId, params.datasetId);
+  const proposal = params.structuredPatch
+    ? proposeStructuredLodgingPatch(baseline, params.structuredPatch)
+    : proposeLodgingPatch(baseline, params.instruction ?? '');
   if (proposal.status === 'stale') fail(409, 'SANDBOX_BASELINE_CHANGED', '填写的原限额与 V3 基线不一致');
-  if (proposal.status !== 'ok') fail(422, 'SANDBOX_INSTRUCTION_INVALID', '请填写职级、城市等级和一项有效的每晚住宿限额');
-  return project(baseline, proposal.patch);
+  if (proposal.status !== 'ok') fail(422, 'SANDBOX_INSTRUCTION_INVALID', '请填写有效的城市等级、职级区间与调整后限额');
+  return project(baseline, proposal.patch, resolved.meta);
 }
 
 export function sandboxList(db: DatabaseSync, scope: Scope): SandboxListing {
@@ -52,7 +105,11 @@ export function sandboxList(db: DatabaseSync, scope: Scope): SandboxListing {
     .all(scope.tenantId).map((row) => JSON.parse(String(row.projection_json)) as SandboxDraft);
   const runs = db.prepare('SELECT projection_json FROM sandbox_runs WHERE tenant_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 30')
     .all(scope.tenantId).map((row) => JSON.parse(String(row.projection_json)) as SandboxRunSummary);
-  return { dataset, baselineAvailable: Boolean(activeBaseline(db, scope.tenantId)), drafts, runs };
+  const datasets = [
+    defaultDataset,
+    resolveDataset(db, scope.tenantId, enterpriseMixVersion).meta,
+  ];
+  return { dataset: defaultDataset, datasets, baselineAvailable: Boolean(activeBaseline(db, scope.tenantId)), drafts, runs };
 }
 
 function readDraft(db: DatabaseSync, scope: Scope, id: string) {
@@ -103,9 +160,10 @@ export function confirmSandboxDraft(db: DatabaseSync, scope: Scope, body: Sandbo
   return sandboxWriteOnce(db, scope, 'draft', key, body, (id) => sandboxDraft(db, scope, id), () => {
     const baseline = requireBaseline(db, scope.tenantId);
     if (body.baselineHash !== policyHash(baseline)) fail(409, 'SANDBOX_BASELINE_CHANGED', '制度基线已更新，请重新预览');
-    const proposal = project(baseline, body.patch);
+    const resolved = resolveDataset(db, scope.tenantId, body.datasetId);
+    const proposal = project(baseline, body.patch, resolved.meta);
     if (body.proposalHash !== proposal.proposalHash) fail(409, 'SANDBOX_PROPOSAL_CHANGED', '提案已变更，请重新预览');
-    const frozen = { baseline, samples: frozenLodgingStays };
+    const frozen = { baseline, samples: resolved.samples };
     replay(frozen, body.patch, scope.tenantId); // Reject rule conflicts before saving the confirmed candidate.
     const draft: SandboxDraft = { ...proposal, id: randomUUID(), createdAt: new Date().toISOString(),
       draftHash: policyHash({ proposalHash: proposal.proposalHash, frozen }) };

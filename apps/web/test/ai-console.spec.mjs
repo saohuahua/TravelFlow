@@ -68,6 +68,8 @@ test('console routes enforce permissions and the authorized account can rerun V3
     await expect(evalSection.getByLabel('对比基线')).toBeHidden();
     await expect(evalSection.getByText('版本回归对比')).toBeHidden();
     await evalSection.getByRole('button', { name: '仅失败', exact: true }).click();
+    const comparisonTab = evalSection.getByRole('button', { name: '预期与实际对照' });
+    if (await comparisonTab.isVisible()) await comparisonTab.click();
     await expect(evalSection.getByText(/LIVE_UNCONFIGURED: 缺少 NUXT_TRIP_API_KEY$/)).toBeVisible();
     await page.getByRole('link', { name: '规则沙盒' }).click();
     const compare = page.getByRole('region', { name: '规则沙盒' });
