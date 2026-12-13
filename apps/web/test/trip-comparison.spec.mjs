@@ -1,6 +1,8 @@
 import { expect, test } from '@playwright/test';
 
 test('the agent compares the two scenarios and opens the exact policy cell after refresh', async ({ page }) => {
+  let trajectories = 0;
+  page.on('request', req => { if (req.url().endsWith('/trajectory')) trajectories++; });
   await page.goto('/agent?trip=TRIP-001');
   await page.getByRole('button', { name: '以 陈宇 登录演示' }).click();
   await page.getByRole('button', { name: '会议延期两天，帮我看下行程受哪些影响', exact: true }).click();
@@ -11,6 +13,7 @@ test('the agent compares the two scenarios and opens the exact policy cell after
   await expect(compare.getByRole('region', { name: 'A · 原酒店' }).getByText(/3,800/)).toBeVisible();
   const alternative = compare.getByRole('region', { name: 'B · 协议酒店' });
   await expect(alternative.getByText(/3,460/)).toBeVisible();
+  await expect.poll(() => trajectories).toBe(1);
   await page.reload();
   await expect(alternative.getByText(/超预算.*460/)).toBeVisible();
   await alternative.getByRole('button', { name: /查看B/ }).click();
@@ -26,7 +29,9 @@ test('the agent compares the two scenarios and opens the exact policy cell after
   await expect(page.getByRole('region', { name: '变更试算记录' })).toContainText('B · 协议酒店');
   await page.goto('/home');
   await expect(page.getByRole('region', { name: '差旅核心指标' })).toContainText('¥5,000');
-  await expect(page.getByText(/核对「华南客户交付」A\/B 变更试算方案/)).toBeVisible();
+  const more = page.getByRole('button', { name: /查看全部 .* 项/ });
+  if (await more.count()) await more.click();
+  await expect(page.getByText(/核对「华南客户交付」A\/B 变更试算方案/).first()).toBeVisible();
 });
 
 test('the employee can revise one hotel quote and recover the revised comparison after refresh', async ({ page }) => {
@@ -36,10 +41,15 @@ test('the employee can revise one hotel quote and recover the revised comparison
   await page.getByRole('button', { name: '发送消息' }).click();
   const alternate = page.getByRole('region', { name: 'B · 协议酒店' });
   await expect(alternate.getByText(/3,460/)).toBeVisible();
-  await page.getByText('调整试算条件', { exact: true }).click();
-  await page.getByLabel('每晚报价（元）').fill('300');
-  await page.getByRole('button', { name: '重新试算' }).click();
+  let posts = 0;
+  page.on('request', req => { if (req.url().endsWith('/steering') && req.method() === 'POST') posts++; });
+  await alternate.getByLabel('每晚报价（元）').fill('300');
+  await expect(alternate).toContainText('未应用');
+  expect(posts).toBe(0);
+  await alternate.getByRole('button', { name: '应用报价' }).click();
   await expect(alternate.getByText(/3,500/)).toBeVisible();
+  expect(posts).toBe(1);
+  await expect(alternate).toContainText('600');
   await expect(page.getByRole('region', { name: 'A · 原酒店' }).getByText(/3,800/)).toBeVisible();
   await page.reload();
   await expect(alternate.getByText(/超预算.*500/)).toBeVisible();
@@ -59,7 +69,7 @@ test('a trip checkpoint opens a new branch and keeps the two comparisons separat
   await expect.poll(() => new URL(page.url()).searchParams.get('branch')).not.toBe(original);
   await expect(alternate.getByText(/3,460/)).toBeVisible();
   await page.getByText('调整试算条件', { exact: true }).click();
-  await page.getByLabel('每晚报价（元）').fill('300');
+  await page.locator('details').filter({ hasText: '调整试算条件' }).getByLabel('每晚报价（元）').fill('300');
   await page.getByRole('button', { name: '重新试算' }).click();
   await expect(alternate.getByText(/3,500/)).toBeVisible();
   await page.getByRole('button', { name: '打开会话分支' }).click();
@@ -68,4 +78,48 @@ test('a trip checkpoint opens a new branch and keeps the two comparisons separat
   await expect(page.getByLabel('分支试算对比')).toContainText('3,500');
   await page.getByRole('button', { name: '主分支', exact: true }).click();
   await expect(alternate.getByText(/3,460/)).toBeVisible();
+});
+
+test('clarification applies the date and resolves an original ticket conflict in place', async ({ page }) => {
+  await page.goto('/agent?trip=TRIP-001');
+  await page.getByRole('button', { name: '以 陈宇 登录演示' }).click();
+  const prompt = page.getByRole('textbox', { name: '差旅消息' });
+  await prompt.fill('会议延期，但保留原机票');
+  await prompt.press('Enter');
+  const card = page.getByRole('region', { name: '补充试算条件' });
+  await card.getByLabel('新会议日期').fill('2026-12-04');
+  const original = page.url();
+  await card.getByRole('button', { name: '应用日期' }).click();
+  await card.getByRole('button', { name: '允许改签并试算' }).click();
+  await expect(page.getByRole('region', { name: 'B · 协议酒店' })).toContainText('3,460');
+  await expect(page).toHaveURL(original);
+});
+
+test('frozen budget and isolated late-return options stay read-only', async ({ page }) => {
+  await page.goto('/agent?trip=TRIP-001');
+  await page.getByRole('button', { name: '以 陈宇 登录演示' }).click();
+  const prompt = page.getByRole('textbox', { name: '差旅消息' });
+  await prompt.fill('会议延期两天');
+  await prompt.press('Enter');
+  await expect(page.getByRole('region', { name: '方案对比' })).toBeVisible();
+  await prompt.fill('预算不超过3000元，同时保留原酒店，并且晚上十点前到家');
+  await prompt.press('Enter');
+  const card = page.getByRole('region', { name: '行程决策' });
+  await expect(card).toContainText('住宿最多 ¥50/晚');
+  await expect(card).toContainText('缺少出发');
+  await card.getByRole('button', { name: '探索当晚返程样本' }).click();
+  await expect(card).toContainText('仍差 ¥95');
+  await expect(card).toContainText('仍差 ¥460');
+  await expect(card).toContainText('允许换酒店、允许 12/04 23:40 抵达，合计 ¥2,925');
+  await card.getByLabel('保留原酒店').uncheck();
+  await card.getByLabel('每日最晚抵达').fill('23:40');
+  await card.getByRole('button', { name: '重新比较' }).click();
+  await expect(card).toContainText('费用最低 · 当晚返程 · 协议酒店');
+  await expect(card).toContainText('¥2,925');
+  await expect(card.getByText(/提交|生成确认单/)).toHaveCount(0);
+  await prompt.fill('预算4000元');
+  await prompt.press('Enter');
+  await card.getByRole('button', { name: '预览选中方案申请' }).click();
+  await expect(page.getByText(/申请预览 ·/)).toContainText('3,460');
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy();
 });

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { quoteToFen } from '~/lib/quote';
 import { SlidersHorizontal } from 'lucide-vue-next';
 import type { TripSteering } from '@travelflow/shared/trip';
 
@@ -9,11 +10,7 @@ const scenario = ref<'A' | 'B'>('B');
 const quote = ref('');
 const date = ref('');
 const keep = ref(false);
-const quoteFen = computed(() => {
-  if (!/^\d{1,5}(?:\.\d{1,2})?$/.test(quote.value)) return 0;
-  const [yuan = '', fraction = ''] = quote.value.split('.');
-  return Number(yuan) * 100 + Number(fraction.padEnd(2, '0'));
-});
+const quoteFen = computed(() => quoteToFen(quote.value));
 const valid = computed(() => kind.value === 'hotel_quote' ? quoteFen.value > 0 && quoteFen.value <= 1_000_000
   : kind.value === 'meeting_date' ? Boolean(date.value) : true);
 

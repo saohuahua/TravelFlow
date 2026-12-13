@@ -27,6 +27,18 @@ test('employee submits an over-budget change and finance approves it after a ref
     await page.reload();
     await page.getByRole('button', { name: '确认提交变更' }).click();
     await expect(page.getByRole('region', { name: '财务审批' })).toContainText('待财务批准');
+    const prompt = page.getByRole('textbox', { name: '差旅消息' });
+    let newRuns = 0;
+    page.on('request', r => { if (r.url().endsWith('/api/runs') && r.method() === 'POST') newRuns++; });
+    await prompt.fill('我的预算还剩多少？');
+    await prompt.press('Enter');
+    const lookup = page.getByRole('region', { name: '只读查询' });
+    await expect(lookup).toContainText('行程剩余预算 ¥500');
+    await expect(lookup).toContainText('¥5,000');
+    expect(newRuns).toBe(0);
+    await lookup.getByRole('button', { name: '收起' }).click();
+    const waiting = (await (await page.request.get(origin + '/api/home')).json()).todos;
+    expect(waiting.map(item => [item.kind, item.audience])).toEqual([['pending_change', 'waiting']]);
     const trip = await page.context().request.get(`${origin}/api/trips/TRIP-001`);
     expect(await trip.json()).toMatchObject({ estimatedFen: 250000, endDate: '2026-12-03' });
 
@@ -39,9 +51,22 @@ test('employee submits an over-budget change and finance approves it after a ref
     await reviewer.getByRole('button', { name: '批准行程变更' }).click();
     await expect(reviewer.getByRole('status')).toContainText('已批准');
     await expect(page.getByRole('region', { name: '财务审批' })).toContainText('已批准');
+    if (info.project.name !== 'desktop') await page.getByRole('button', { name: '行程信息' }).click();
+    const latest = page.getByRole('region', { name: '最新行程' });
+    await expect(latest).toContainText('3,460');
+    await expect(latest).toContainText('4,040');
+    await expect(latest).toContainText('12-05');
+    expect((await (await page.request.get(origin + '/api/home')).json()).todos
+      .filter(item => ['trip_comparison','pending_change'].includes(item.kind))).toEqual([]);
     await page.goto(`${origin}/trips/TRIP-001`);
     await expect(page.getByRole('region', { name: '行程变更申请' })).toContainText('已批准');
     await expect(page.getByRole('region', { name: '行程变更申请' })).toContainText('3,460');
+    const report = page.getByRole('region', { name: '费用对账' });
+    await expect(report).toContainText('¥2,500');
+    await expect(report).toContainText('¥3,460');
+    await expect(report).toContainText('¥960');
+    await report.getByText('分类、凭证与批准依据').click();
+    await expect(report).toContainText('当时另一方案估算 ¥3,800');
   } finally {
     await finance?.close();
     try { await stop?.(); } finally { await rm(directory, { recursive: true, force: true }); }

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ArrowUpRight } from 'lucide-vue-next';
 import type { TripCalculationView } from '@travelflow/shared/trip';
-import { money } from '~/lib/ui';
+import { money, moneyChange } from '~/lib/ui';
 
 const props = defineProps<{ runId: string; calculationId: string; label: string }>();
 const open = ref(false);
@@ -40,6 +40,11 @@ watch(open, (value) => { if (value) void load(); });
         <dt>项目月度可用余额</dt><dd class="text-right">{{ money(detail.totals.projectAvailableFen) }}</dd>
         <dt v-if="detail.totals.excessFen" class="text-[var(--risk)]">超批准预算</dt>
         <dd v-if="detail.totals.excessFen" class="text-right font-semibold text-[var(--risk)]">{{ money(detail.totals.excessFen) }}</dd>
+      </dl>
+      <dl class="divide-y text-sm tabular-nums" aria-label="变更费用拆解">
+        <div v-for="line in detail.lines" :key="line.label" class="flex justify-between py-2">
+          <dt>{{ line.label }}</dt><dd>{{ moneyChange(line.deltaFen) }} · 合计 {{ money(line.amountFen) }}</dd>
+        </div>
       </dl>
       <TripDependencyGraph :recomputed-nodes="detail.recomputedNodes" :return-date="detail.schedule.returnDate"
         :transport-fen="detail.lines[0]?.amountFen" :hotel-fen="detail.lines[1]?.amountFen" :incidentals-fen="detail.lines[2]?.amountFen"

@@ -1,15 +1,22 @@
 <script setup lang="ts">
 import type { AgentUIBlock } from '@travelflow/shared/protocol';
+import type { TripSteering } from '@travelflow/shared/trip';
 import { money, moneyChange } from '~/lib/ui';
 
 const props = defineProps<{
   scenarios: Extract<AgentUIBlock, { kind: 'scenario_compare' }>['data']['scenarios'];
+  hotel?: 'A' | 'B';
   runId: string;
   canChoose?: boolean;
+  pending?: boolean;
   selectedId?: string;
 }>();
-const emit = defineEmits<{ select: [calculationId: string] }>();
+const emit = defineEmits<{ select: [calculationId: string]; adjust: [intent: TripSteering['intent']]; dirty: [value: boolean] }>();
 
+const detailId = ref(props.scenarios.find(s => s.scenario === (props.hotel ?? 'B'))?.calculationId ?? props.scenarios[0]?.calculationId);
+const edits = reactive<Record<string, boolean>>({});
+const dirty = computed(() => Object.values(edits).some(Boolean));
+watch(dirty, value => emit('dirty', value));
 const insight = computed(() => {
   if (props.scenarios.length < 2) return '';
   const sorted = [...props.scenarios].sort((a, b) => a.totalFen - b.totalFen);
@@ -25,16 +32,16 @@ const insight = computed(() => {
 </script>
 
 <template>
-  <section aria-label="方案对比" class="grid min-w-0 gap-3">
+  <section aria-label="方案对比" class="@container grid min-w-0 gap-3">
     <div class="flex flex-wrap items-baseline justify-between gap-2">
       <h3 class="text-sm font-semibold">方案对比</h3>
       <p v-if="insight" class="text-xs text-muted-foreground">{{ insight }}</p>
     </div>
-    <div class="grid min-w-0 gap-3 min-[800px]:grid-cols-2">
+    <div class="scenario-grid grid min-w-0 gap-3">
       <UiCard v-for="scenario in scenarios" :key="scenario.draftId"
-        class="flex min-w-0 flex-col justify-between gap-3 p-4 transition-colors sm:p-5"
+        class="scenario flex min-w-0 flex-col justify-between gap-3 p-4 transition-colors sm:p-5" :data-open="detailId === scenario.calculationId"
         :class="selectedId === scenario.calculationId ? 'border-primary ring-1 ring-primary/30' : ''"
-        :aria-label="scenario.label">
+        :aria-label="scenario.label" :data-hotel="scenario.scenario" tabindex="-1">
         <div>
           <div class="flex items-center justify-between gap-2">
             <h4 class="text-sm font-semibold">{{ scenario.label }}</h4>
@@ -49,6 +56,10 @@ const insight = computed(() => {
             <p class="text-2xl font-semibold tracking-tight tabular-nums">{{ money(scenario.totalFen) }}</p>
             <p v-if="scenario.deltaFen !== undefined" class="text-xs text-muted-foreground tabular-nums">较原方案 {{ moneyChange(scenario.deltaFen) }}</p>
           </div>
+          <button type="button" class="toggle hidden min-h-11 w-full items-center justify-between text-sm font-medium text-primary"
+            :disabled="dirty && !edits[scenario.calculationId]" :aria-expanded="detailId === scenario.calculationId" @click="detailId = scenario.calculationId">
+            {{ detailId === scenario.calculationId ? '当前明细' : '展开费用明细' }}
+          </button>
           <dl class="mt-3 divide-y divide-border border-t border-border text-sm tabular-nums">
             <div v-for="line in scenario.lines" :key="line.label" class="flex items-baseline justify-between gap-2 py-2">
               <dt class="text-muted-foreground">{{ line.label }}</dt>
@@ -61,9 +72,11 @@ const insight = computed(() => {
           </dl>
           <p v-for="conflict in scenario.conflicts" :key="conflict" class="mt-2 text-xs text-[var(--risk)]">{{ conflict }}</p>
         </div>
+        <TripQuote v-if="canChoose && scenario.scenario && scenario.nightFen !== undefined" :scenario="scenario.scenario"
+          :night-fen="scenario.nightFen" :pending="pending || (dirty && !edits[scenario.calculationId])" @adjust="emit('adjust', $event)" @dirty="edits[scenario.calculationId] = $event" />
         <div class="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-2">
           <TripCalculation :run-id="runId" :calculation-id="scenario.calculationId" :label="`查看${scenario.label}明细`" />
-          <UiButton v-if="canChoose" type="button" variant="outline" class="h-9 min-h-9 px-3 text-xs"
+          <UiButton v-if="canChoose" type="button" variant="outline" class="min-h-11 px-3 text-sm" :disabled="dirty || pending"
             @click="emit('select', scenario.calculationId)">
             {{ selectedId === scenario.calculationId ? '已选定' : '选用此方案' }}
           </UiButton>
@@ -72,3 +85,13 @@ const insight = computed(() => {
     </div>
   </section>
 </template>
+
+<style scoped>
+@container (max-width: 35.999rem) {
+  .toggle { display: flex; }
+  .scenario[data-open="false"] dl, .scenario[data-open="false"] > :not(:first-child) { display: none; }
+}
+@container (min-width: 36rem) {
+  .scenario-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+</style>

@@ -18,6 +18,9 @@ defineProps<{ impact: Extract<AgentUIBlock, { kind: 'trip_change_impact' }>['dat
         <span class="tabular-nums">返程 {{ impact.schedule.oldReturnDate }} → {{ impact.schedule.returnDate }}</span>
         <span class="rounded bg-muted px-2 py-0.5 text-xs">多住 {{ impact.schedule.extraNights }} 晚</span>
       </div>
+      <details>
+        <summary class="min-h-11 cursor-pointer py-3 text-sm font-medium">日期变化与原酒店费用</summary>
+        <p v-if="impact.schedule" class="mb-2 text-sm">会议 {{ impact.schedule.meetingDate }} · 返程 {{ impact.schedule.returnDate }}</p>
       <dl class="divide-y divide-border border-t border-border text-sm tabular-nums">
         <div v-for="line in impact.lines" :key="line.label" class="flex items-baseline justify-between gap-2 py-2">
           <dt class="text-muted-foreground">{{ line.label }}</dt>
@@ -34,6 +37,7 @@ defineProps<{ impact: Extract<AgentUIBlock, { kind: 'trip_change_impact' }>['dat
         </div>
       </dl>
       <UiComplianceMeter :actual-fen="impact.totalFen" :budget-fen="impact.budgetFen" compact />
+      </details>
     </div>
     <div class="flex flex-wrap items-center justify-between gap-2 border-t border-border bg-muted/30 px-4 py-2 sm:px-5">
       <p v-if="impact.excessFen > 0" class="flex items-center gap-1.5 text-sm font-medium text-[var(--risk)] tabular-nums">
