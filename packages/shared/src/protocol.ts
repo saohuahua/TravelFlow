@@ -220,6 +220,12 @@ export interface HomeBudgetPool {
   allocatedFen: number;
 }
 
+// Synthetic calendar changes only, no external provider payloads.
+export const CalendarPreviewSchema = z.strictObject({
+  tenant: z.string().min(1), eventId: z.string().min(1), version: z.int().positive(),
+  end: z.iso.datetime({offset:true}).optional(), cancelled: z.boolean().optional(),
+});
+
 export interface HomeNotice {
   id: string;
   kind: 'claim_approved' | 'change_approved' | 'change_rejected';
