@@ -193,6 +193,9 @@ importers:
       clsx:
         specifier: 2.1.1
         version: 2.1.1
+      fflate:
+        specifier: 0.8.3
+        version: 0.8.3
       h3:
         specifier: 1.15.11
         version: 1.15.11
@@ -205,6 +208,9 @@ importers:
       reka-ui:
         specifier: 2.12.0
         version: 2.12.0(vue@3.5.47(typescript@5.9.3))
+      saxes:
+        specifier: 6.0.0
+        version: 6.0.0
       tailwind-merge:
         specifier: 3.7.3
         version: 3.7.3
@@ -8913,8 +8919,7 @@ snapshots:
 
   fetchdts@0.2.2: {}
 
-  fflate@0.8.3:
-    optional: true
+  fflate@0.8.3: {}
 
   file-uri-to-path@1.0.0: {}
 

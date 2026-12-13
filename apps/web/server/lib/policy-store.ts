@@ -1,7 +1,8 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { Identity, PolicyRule } from '@travelflow/shared/protocol';
-import type { EmployeeAllowanceItem, EmployeeAllowances, PolicyDocument, PolicySnapshot, PolicyVersion } from '@travelflow/shared/policy';
-import { buildPolicySnapshot, decidePolicy, policyHash, type PolicyScope, type RuleContext, type ScopedVersion } from '@travelflow/ai-core/policy/rules';
+import type { EmployeeAllowanceItem, EmployeeAllowances, PolicyDocument, PolicyMatrixCell, PolicyMatrixRow, PolicyMatrixView,
+  PolicySimulationInput, PolicySimulationNight, PolicySimulationResult, PolicySnapshot, PolicySource, PolicyVersion } from '@travelflow/shared/policy';
+import { buildPolicySnapshot, decidePolicy, decideStay, policyHash, type PolicyScope, type RuleContext, type ScopedVersion } from '@travelflow/ai-core/policy/rules';
 import { businessDate, hashEmbedding, indexTokens, type Chunk } from '@travelflow/ai-core/policy/retrieval';
 import { policyTenant, seedPolicies, type SeedSection } from './policy-seed';
 import { transaction } from './sqlite';
@@ -157,6 +158,212 @@ export function resolveEmployeeAllowances(db: DatabaseSync, identity: Pick<Ident
     level: identity.level,
     effectiveDate,
     items,
+  };
+}
+
+export function resolvePolicyMatrix(db: DatabaseSync, identity: Pick<Identity, 'tenantId' | 'department' | 'level'>,
+  effectiveDate = businessDate()): PolicyMatrixView {
+  const scope = policyScope(identity);
+  const resolver = createPolicyResolver(db, scope);
+  const versionsById = new Map(resolver.versions.map((v) => [v.versionId, v]));
+  const levelGroups = [
+    { group: 'P3–P4', sampleLevel: 'P3' },
+    { group: 'P5–P6', sampleLevel: 'P5' },
+    { group: 'P7–P8', sampleLevel: 'P7' },
+  ] as const;
+
+  const evalCell = (
+    id: string,
+    category: PolicyRule['category'],
+    levelGroup: string,
+    sampleLevel: string,
+    cityTier: 1 | 2 | null,
+    cityLabel: string,
+    subcategory?: string,
+  ): PolicyMatrixCell | null => {
+    const cur = resolver.decide({
+      category,
+      ...(subcategory ? { subcategory } : {}),
+      ...(cityTier ? { cityTier } : {}),
+      level: sampleLevel,
+      departmentId: scope.departmentId,
+      serviceDate: effectiveDate,
+    });
+    if (cur.kind !== 'matched' || !cur.rules[0]) return null;
+    const rule = cur.rules[0];
+    const ver = versionsById.get(rule.versionId);
+    const v3Fen = rule.effect.kind === 'capFen' ? rule.effect.amountFen : null;
+    let v2Fen: number | null = null;
+    let diffFen: number | null = null;
+    if (category === 'hotel' && cityTier) {
+      const prev = resolver.decide({ category, cityTier, level: sampleLevel, departmentId: scope.departmentId, serviceDate: '2025-12-31' });
+      if (prev.kind === 'matched' && prev.rules[0]?.effect.kind === 'capFen') {
+        v2Fen = prev.rules[0].effect.amountFen;
+        if (v3Fen !== null) diffFen = v3Fen - v2Fen;
+      }
+    }
+    return {
+      id,
+      levelGroup,
+      cityTier,
+      cityLabel,
+      v3Fen,
+      v2Fen,
+      diffFen,
+      limitText: formatRuleLimit(rule),
+      versionId: rule.versionId,
+      anchorId: rule.anchorId,
+      departmentScoped: Boolean(ver?.departmentId),
+    };
+  };
+
+  const rows: PolicyMatrixRow[] = [];
+  for (const [tier, cityLabel] of [[1, '一线城市'] as const, [2, '二线城市'] as const]) {
+    const cells = levelGroups.flatMap(({ group, sampleLevel }) => {
+      const cell = evalCell(`hotel-t${tier}-${sampleLevel}`, 'hotel', group, sampleLevel, tier, cityLabel);
+      return cell ? [cell] : [];
+    });
+    rows.push({ id: `hotel-tier${tier}`, category: 'hotel', label: `酒店住宿 · ${cityLabel}`, unitLabel: '晚', cells });
+  }
+
+  const flatSpecs: { id: string; category: PolicyRule['category']; label: string; unitLabel: string; subcategory?: string }[] = [
+    { id: 'meal-cap', category: 'meal', label: '差旅餐补标准', unitLabel: '日', subcategory: 'meal' },
+    { id: 'taxi-cap', category: 'taxi', label: '市内交通打车', unitLabel: '笔' },
+    { id: 'flight-class', category: 'flight', label: '民航客机舱位', unitLabel: '程', subcategory: 'economy' },
+    { id: 'rail-class', category: 'rail', label: '高铁动车座席', unitLabel: '程', subcategory: 'second' },
+    { id: 'entertainment-app', category: 'meal', label: '商务招待审批', unitLabel: '笔', subcategory: 'entertainment' },
+  ];
+  for (const spec of flatSpecs) {
+    const cells = levelGroups.flatMap(({ group, sampleLevel }) => {
+      const cell = evalCell(`${spec.id}-${sampleLevel}`, spec.category, group, sampleLevel, null, '全城市通用', spec.subcategory);
+      return cell ? [cell] : [];
+    });
+    if (cells.length) rows.push({ id: spec.id, category: spec.category, label: spec.label, unitLabel: spec.unitLabel, cells });
+  }
+
+  return { snapshotId: resolver.snapshot?.id ?? null, department: identity.department, effectiveDate, rows };
+}
+
+export function simulatePolicyRule(db: DatabaseSync, identity: Pick<Identity, 'tenantId' | 'department' | 'level'>,
+  input: PolicySimulationInput): PolicySimulationResult {
+  const scope = policyScope(identity);
+  const resolver = createPolicyResolver(db, scope);
+  const versionsById = new Map(resolver.versions.map((v) => [v.versionId, v]));
+  const sub = input.subcategory ?? (input.category === 'flight' ? 'economy' : input.category === 'rail' ? 'second' : input.category === 'meal' ? 'meal' : undefined);
+  const toSource = (versionId: string, anchorId: string, applicableOn: string): PolicySource => {
+    const v = versionsById.get(versionId);
+    return { versionId, anchorId, applicableOn, title: v?.title, versionLabel: v?.versionLabel };
+  };
+
+  if (input.category === 'hotel' && input.checkOut) {
+    let stay: ReturnType<typeof decideStay>;
+    try {
+      stay = decideStay(resolver.versions, resolver.rules, scope, {
+        category: 'hotel',
+        cityTier: input.cityTier ?? 1,
+        level: input.level,
+        departmentId: scope.departmentId,
+        serviceDate: input.serviceDate,
+      }, input.serviceDate, input.checkOut);
+    } catch {
+      fail(422, 'INVALID_STAY_DATES', '离店日期必须晚于入住日期（最多 366 晚）');
+    }
+    const nights: PolicySimulationNight[] = [];
+    const sourceMap = new Map<string, PolicySource>();
+    let totalCapFen = 0;
+    let missingCap = false;
+    let conflicted = false;
+    for (const n of stay.nights) {
+      if (n.decision.kind === 'conflicted') conflicted = true;
+      const rule = n.decision.kind === 'matched' ? n.decision.rules[0] : undefined;
+      if (rule && n.capFen !== null) {
+        totalCapFen += n.capFen;
+        if (!sourceMap.has(`${rule.versionId}:${rule.anchorId}:${n.date}`)) {
+          sourceMap.set(`${rule.versionId}:${rule.anchorId}:${n.date}`, toSource(rule.versionId, rule.anchorId, n.date));
+        }
+      } else {
+        missingCap = true;
+      }
+      nights.push({ date: n.date, capFen: n.capFen, versionId: rule?.versionId ?? null, anchorId: rule?.anchorId ?? null });
+    }
+    if (conflicted) {
+      return { status: 'conflicted', capFen: null, totalCapFen: null, nightsCount: nights.length, excessFen: 0, deltaFen: 0, unitLabel: '晚',
+        explanation: '存在同优先级冲突条款，须人工核对。', sources: [...sourceMap.values()], nights };
+    }
+    if (missingCap) {
+      return { status: 'needs_information', capFen: null, totalCapFen: null, nightsCount: nights.length, excessFen: 0, deltaFen: 0, unitLabel: '晚',
+        explanation: '部分日期缺少适用住宿标准或城市等级信息。', sources: [...sourceMap.values()], nights };
+    }
+    const excessFen = Math.max(0, input.amountFen - totalCapFen);
+    const avgCap = Math.round(totalCapFen / Math.max(1, nights.length));
+    return {
+      status: excessFen > 0 ? 'exceeds_limit' : 'within_limit',
+      capFen: avgCap,
+      totalCapFen,
+      nightsCount: nights.length,
+      excessFen,
+      deltaFen: input.amountFen - totalCapFen,
+      unitLabel: `${nights.length} 晚`,
+      explanation: excessFen > 0
+        ? `按入离日期逐晚叠加适用制度，总限额 ¥${totalCapFen / 100}（${nights.length} 晚），超出 ¥${excessFen / 100}。`
+        : `符合多日住宿差标，总限额 ¥${totalCapFen / 100}（结余 ¥${(totalCapFen - input.amountFen) / 100}）。`,
+      sources: [...sourceMap.values()],
+      nights,
+    };
+  }
+
+  const decision = resolver.decide({
+    category: input.category,
+    ...(sub ? { subcategory: sub } : {}),
+    ...(input.cityTier ? { cityTier: input.cityTier } : {}),
+    level: input.level,
+    departmentId: scope.departmentId,
+    serviceDate: input.serviceDate,
+  });
+
+  if (decision.kind === 'conflicted') {
+    return { status: 'conflicted', capFen: null, totalCapFen: null, nightsCount: 1, excessFen: 0, deltaFen: 0, unitLabel: '笔',
+      explanation: '命中多条同优先级冲突条款，需人工核对。',
+      sources: decision.competing.map((r) => toSource(r.versionId, r.anchorId, input.serviceDate)) };
+  }
+  if (decision.kind === 'needs_information') {
+    return { status: 'needs_information', capFen: null, totalCapFen: null, nightsCount: 1, excessFen: 0, deltaFen: 0, unitLabel: '笔',
+      explanation: `缺少适用规则字段：${decision.missing.join(', ')}`, sources: [] };
+  }
+  if (decision.kind === 'unsupported') {
+    return { status: 'missing_rule', capFen: null, totalCapFen: null, nightsCount: 1, excessFen: 0, deltaFen: 0, unitLabel: '笔',
+      explanation: `${input.serviceDate} 无适用标准规则，请查验日期与部门范围。`, sources: [] };
+  }
+
+  const rule = decision.rules[0]!;
+  const source = toSource(rule.versionId, rule.anchorId, input.serviceDate);
+  const unitLabel = unitLabels[rule.unit];
+  if (rule.effect.kind === 'capFen') {
+    const capFen = rule.effect.amountFen;
+    const excessFen = Math.max(0, input.amountFen - capFen);
+    return {
+      status: excessFen > 0 ? 'exceeds_limit' : 'within_limit',
+      capFen,
+      totalCapFen: capFen,
+      nightsCount: 1,
+      excessFen,
+      deltaFen: input.amountFen - capFen,
+      unitLabel,
+      explanation: excessFen > 0
+        ? `超出限额 ¥${capFen / 100}/${unitLabel}，超额 ¥${excessFen / 100}。`
+        : `未超限额（标准 ¥${capFen / 100}/${unitLabel}，结余 ¥${(capFen - input.amountFen) / 100}）。`,
+      sources: [source],
+    };
+  }
+  if (rule.effect.kind === 'requiresApproval') {
+    return {
+      status: 'requires_approval', capFen: null, totalCapFen: null, nightsCount: 1, excessFen: 0, deltaFen: 0, unitLabel,
+      explanation: '该类目无自动免审限额，按制度要求须提交财务审批。', sources: [source],
+    };
+  }
+  return {
+    status: 'allowed', capFen: null, totalCapFen: null, nightsCount: 1, excessFen: 0, deltaFen: 0, unitLabel,
+    explanation: `符合制度允许范围：${formatRuleLimit(rule)}。`, sources: [source],
   };
 }
 
