@@ -297,6 +297,8 @@ test('a conflict between extension and keeping the ticket creates no calculation
   await (await request(ref.eventsUrl.slice(4), { cookie })).text();
   const data = await json(await request(ref.snapshotUrl.slice(4), { cookie }), 200);
   assert.match(data.messages.at(-1).text, /返程日期冲突/);
+  const home = await json(await request('/home', { cookie }), 200);
+  assert.equal(home.todos.filter(t => t.kind === 'return_conflict' && t.to.includes(ref.runId)).length,1);
   assert.deepEqual(data.approvals, []);
   assert.ok(data.blocks.some(({ kind }) => kind === 'missing_information'));
   const db = new DatabaseSync(database, { readOnly: true });
@@ -401,7 +403,11 @@ test('employee confirmation and finance approval survive restart, deduplicate an
   const expiring = await json(await post('/actions', employee, 'expiring-create', timed.body), 201);
   using db = new DatabaseSync(database);
   db.prepare('UPDATE demo_trip_actions SET expires_at = ? WHERE id = ?').run('2000-01-01T00:00:00.000Z', expiring.actionId);
+  const expiredReminder = async () => (await json(await request('/home', { cookie: employee }),200))
+    .todos.filter(t => t.kind === 'expired_confirmation' && t.to.includes(timed.ref.runId));
+  assert.equal((await expiredReminder()).length,1);
   assert.equal((await resolve(expiring, employee, 'expiring-resolve')).status, 410);
+  assert.equal((await expiredReminder()).length,1);
   assert.equal(db.prepare('SELECT status FROM demo_trip_actions WHERE id = ?').get(expiring.actionId).status, 'expired');
 
   const obsolete = await trial('replaced-action');

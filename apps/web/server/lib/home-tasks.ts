@@ -20,7 +20,10 @@ export function homeTasks(db: DatabaseSync, scope: Scope): HomeTodoItem[] {
     } });
   }
   const rows = db.prepare(`SELECT COALESCE(s.root_session_id,s.id) session, s.branch_id, s.title, s.kind,
-      r.id, r.status, r.revision, r.updated_at, a.stage, c.id change_id, t.title trip_title,
+      r.id, r.status, r.revision, r.updated_at, a.stage, a.status action_status, a.expires_at,
+      EXISTS (SELECT 1 FROM json_each(r.snapshot_json, '$.blocks') block, json_each(block.value, '$.data.fields') field
+        WHERE json_extract(block.value,'$.kind')='missing_information' AND json_extract(block.value,'$.revision')=r.revision
+          AND field.value='return_ticket') ticket_conflict, c.id change_id, t.title trip_title,
       EXISTS (SELECT 1 FROM demo_trip_drafts d JOIN demo_trip_calculations k ON k.draft_id=d.id AND k.run_id=d.run_id
         WHERE d.run_id=r.id AND d.branch_id=r.branch_id AND d.revision=r.revision AND d.business_snapshot_id=b.id
         AND b.base_trip_version=t.version AND EXISTS (
@@ -32,13 +35,13 @@ export function homeTasks(db: DatabaseSync, scope: Scope): HomeTodoItem[] {
     LEFT JOIN demo_trip_business_snapshots b ON b.run_id=r.id AND b.tenant_id=s.tenant_id
     LEFT JOIN demo_trips t ON t.tenant_id=s.tenant_id AND t.actor_id=s.actor_id AND t.id=COALESCE(s.trip_id,b.trip_id)
     LEFT JOIN demo_trip_actions a ON a.run_id=r.id AND a.revision=r.revision AND a.tenant_id=s.tenant_id
-      AND a.actor_id=s.actor_id AND a.status='pending' AND a.expires_at>?
+      AND a.actor_id=s.actor_id AND a.status IN ('pending','expired','stale') AND a.rowid=(SELECT max(z.rowid) FROM demo_trip_actions z WHERE z.run_id=r.id AND z.revision=r.revision)
     LEFT JOIN demo_trip_change_requests c ON c.id=a.change_id AND c.tenant_id=s.tenant_id AND c.trip_id=t.id AND c.status='pending'
     WHERE s.tenant_id=? AND s.actor_id=? AND (s.trip_id IS NULL OR t.id IS NOT NULL)
       AND (b.trip_id IS NULL OR b.trip_id=t.id) AND json_extract(r.snapshot_json,'$.mode') <> 'replay'
       AND (r.status IN ('interrupted','failed','running','waiting_approval') OR
-        (r.status='succeeded' AND NOT EXISTS (SELECT 1 FROM demo_trip_actions x WHERE x.run_id=r.id
-          AND x.tenant_id=s.tenant_id AND x.actor_id=s.actor_id AND x.revision=r.revision)))`).all(new Date().toISOString(), ...owner);
+        (r.status='succeeded' AND (a.status IN ('expired','stale') OR NOT EXISTS (SELECT 1 FROM demo_trip_actions x WHERE x.run_id=r.id
+          AND x.tenant_id=s.tenant_id AND x.actor_id=s.actor_id AND x.revision=r.revision))))`).all(...owner);
   for (const row of rows) {
     const policy = row.kind === 'policy';
     const to = (policy ? '/ask?' : '/agent?') + new URLSearchParams({
@@ -48,7 +51,12 @@ export function homeTasks(db: DatabaseSync, scope: Scope): HomeTodoItem[] {
       items.push({ priority, at: String(row.updated_at), task: { kind, label, meta, to,
         id: row.change_id ? 'change-' + row.change_id : 'run-' + row.id,
         sourceVersion: Number(row.revision), audience: priority >= 4 ? 'waiting' : 'mine' } });
-    if (row.status === 'waiting_approval') {
+    if (row.action_status === 'expired' || row.action_status === 'stale' ||
+        (row.action_status === 'pending' && Date.parse(String(row.expires_at)) <= Date.now())) {
+      add(1, 'expired_confirmation', '确认失效 · ' + (row.trip_title ?? row.title), '请重新试算并核对最新版本');
+    } else if (row.ticket_conflict && row.status === 'succeeded') {
+      add(1, 'return_conflict', '返程日期冲突 · ' + (row.trip_title ?? row.title), '延期与保留原票冲突，请核对改签条件');
+    } else if (row.status === 'waiting_approval') {
       if (row.stage === 'employee') add(1, 'active_run', '确认行程变更 · ' + row.trip_title, '核对确认单');
       else if (row.stage === 'finance' && row.change_id) add(4, 'pending_change', '跟踪审批 · ' + row.trip_title, '待财务批准');
     } else if (row.status === 'interrupted' || row.status === 'failed') {
@@ -57,6 +65,12 @@ export function homeTasks(db: DatabaseSync, scope: Scope): HomeTodoItem[] {
       add(3, 'trip_comparison', '核对「' + row.trip_title + '」A/B 变更试算方案', '查看费用和预算');
     } else if (row.status === 'running') add(4, 'active_run', String(row.title), '处理中');
   }
+  const seen = new Set<string>();
   return items.sort((a,b) => a.priority - b.priority || b.at.localeCompare(a.at) || a.task.id.localeCompare(b.task.id))
-    .map(item => item.task);
+    .map(item => item.task).filter(task => {
+      const key = [task.id,task.kind,task.sourceVersion].join(':');
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
 }

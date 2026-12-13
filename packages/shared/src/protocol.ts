@@ -198,7 +198,7 @@ export interface HomeTodoItem {
   audience?: 'mine' | 'waiting';
   sourceVersion?: number;
   id: string;
-  kind: 'trip_comparison' | 'interrupted_run' | 'active_run' | 'returned_claim' | 'pending_change';
+  kind: 'trip_comparison' | 'interrupted_run' | 'active_run' | 'returned_claim' | 'pending_change' | 'return_conflict' | 'expired_confirmation';
   label: string;
   meta: string;
   to: string;

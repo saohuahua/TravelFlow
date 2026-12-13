@@ -10,6 +10,12 @@ const identity = useState<Identity | null>('identity');
 const request = useRequestFetch();
 const { data, error, refresh } = await useAsyncData('employee-home', () => request<HomeOverview>('/api/home'));
 
+function refreshTasks() {
+  if (!document.hidden) void refresh({ dedupe: 'defer' });
+}
+onMounted(() => document.addEventListener('visibilitychange', refreshTasks));
+onScopeDispose(() => { if (import.meta.client) document.removeEventListener('visibilitychange', refreshTasks); });
+
 const trips = computed(() => data.value?.trips ?? (data.value?.trip ? [data.value.trip] : []));
 const expanded = ref(false);
 const waiting = computed(() => data.value?.todos.filter(t => t.audience === 'waiting').length ?? 0);
