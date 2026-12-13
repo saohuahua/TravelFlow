@@ -98,6 +98,8 @@ Skill Registry 保存 ID、版本、摘要、适用场景和工具说明。基�
 
 **政策沙盒。** 控制台输入有界自然语言修改，Agent 只生成白名单 JSON Patch 提议。MVP 只执行已有住宿限额规则 `capFen` 的替换（按 rule ID 定位），服务端校验范围、冲突与基线版本，显示差异并确认后保存独立草案。V3 与 V4 使用同一批冻结历史样本，由相同 Rule DSL 逐条计算；模型最多参与提议与汇总解释，不参与样本执行。输出新增超标数、新旧超标率、理论可报额度差和逐条证据。统计口径为 `actualFen > capFen` 算超标，`min(actualFen, capFen)` 是理论可报额。沙盒草案、索引与结果按权限隔离，正式规则和历史业务快照保持原值。
 
+**冻结样本对比。** 按租户读取同一草案及其冻结样本，核对样本集版本、来源、输入、规则与结果哈希。逐笔按 sampleId 对齐，不允许用重复行填补缺样。只对当前筛选结果汇总服务端逐笔理论可报额。原来超标且新规则下不超标计为解除，等于上限计为合规。不得将差额外推为年度节省或审批次数。
+
 ## 6. API、事件与 Trace
 
 URL 是 MVP 对接面。除上传格式和事件流外使用 JSON。API 错误为 `{code, message, retryable, requestId}`，未登录 `401`，缺能力 `403`，跨租户或不可见对象 `404`，版本或幂等冲突 `409`，过期审批 `410`，不合法业务输入 `422`。所有写命令接受 `Idempotency-Key`，有关联资源时同时提交期望版本。
@@ -138,6 +140,8 @@ URL 是 MVP 对接面。除上传格式和事件流外使用 JSON。API 错误�
 | 业务与工具 | `tool.status`、`retrieval.stage`、`ui.block.upsert`、`approval.requested`、`approval.resolved`、`steering.accepted`、`revision.changed` |
 
 **Trace。** 用 runId 贯穿 span 与事件。每个 span 存 `{spanId,parentSpanId?,runId,branchId,revision,kind,startAt,endAt?,status,errorCode?,artifactRefs,usage?}`。差旅视图按运行推进显示瀑布与重试；RAG 展示过滤、词法/向量、融合、重排、证据检查与补检的候选变化。上下文 Token 卡显示 Skill、聊天压缩前后、证据和工具定义的分项估算及 provider 实测值，缺失标为不可用。会话树放在员工工作台，Trace 只保留分支引用及授权后的导航。工程端详情只读脱敏投影与经过权限校验的产物引用。
+
+**站内结果通知。** `GET /api/home` 的 notices 仅向当前员工返回本人行程变更批准、拒绝和当前报销单批准结果，按时间倒序最多 5 条，不增加待办计数。退回补件沿用原待办。通知是业务状态的只读投影，不代表外部送达、用户已读或已付款。D6 确认前不创建正式投递表、订阅和后台任务。
 
 ## 7. Eval 契约
 
