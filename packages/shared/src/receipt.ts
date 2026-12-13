@@ -94,9 +94,31 @@ export interface ReceiptLedger {
   unlinked: { attachmentId: string; amountFen: number | null; reason: 'excluded' | 'unreadable' | 'ambiguous' | 'orphan' }[];
   totalFen: number;
 }
+export type CostSplit = { transportFen: number; hotelFen: number; incidentalsFen: number };
+export type ApprovedCost = CostSplit & {
+  tripVersion: number; baselineFen: number; totalFen: number; scenario: string;
+  calculationId: string; runId: string; alternativeFen?: number;
+};
+export interface Reconciliation {
+  baselineFen: number | null; approvedFen: number | null; actualFen: number | null;
+  changeFen: number | null; deltaFen: number | null; partial: boolean;
+  chain: ApprovedCost[]; ambiguous: boolean; pending: boolean;
+  lines: { category: keyof CostSplit | 'unallocated'; baselineFen: number | null; approvedFen: number | null;
+    actualFen: number | null; eligibleFen: number | null; deltaFen: number | null; eventIds: string[]; evidenceIds: string[];
+    status: 'missing' | 'conflict' | 'ambiguous' | 'grouped' }[];
+}
+export interface SupplementCheck {
+  kind: string; targetRef?: string; eventId?: string;
+  state: 'missing' | 'processing' | 'ambiguous' | 'matched';
+  evidenceIds: string[]; otherOrders: string[];
+}
 export interface ReceiptPrecheck extends ReceiptLedger {
+  supplementChecks?: SupplementCheck[];
+  reconciliation?: Reconciliation;
   version: string;
   attachments: ReceiptAttachment[];
+  /** Active attempt only. Original fields and source locations remain on attachments. */
+  corrections?: Record<string, NonNullable<ReceiptCorrection['fields']>>;
   tripVersion: number;
   policySnapshotId: string | null;
   budget: { tripBudgetFen: number; projectAvailableFen: number | null; additionalNeededFen: number };
@@ -140,6 +162,7 @@ export interface ReimbursementDetail extends ReimbursementSummary {
   pendingAction?: ApprovalProjection;
   returnReason?: string;
   missingItems: string[];
+  supplementChecks?: SupplementCheck[];
   canReview: boolean;
 }
 export interface ReimbursementReceipt {

@@ -8,13 +8,17 @@
     "./policy/sandbox": "./src/policy/sandbox.ts",
     "./policy/retrieval": "./src/policy/retrieval.ts",
     "./policy/model-studio": "./src/policy/model-studio.ts",
+    "./trip/optimize": "./src/trip/optimize.ts",
     "./trip/calculate": "./src/trip/calculate.ts",
     "./trip/harness": "./src/trip/harness.ts",
     "./trip/context": "./src/trip/context.ts",
     "./tools/registry": "./src/tools/registry.ts",
     "./tools/gateway": "./src/tools/gateway.ts",
     "./tools/trip-tools": "./src/tools/trip-tools.ts",
+    "./receipt/batch": "./src/receipt/batch.ts",
     "./receipt/extract": "./src/receipt/extract.ts",
+    "./receipt/supplements": "./src/receipt/supplements.ts",
+    "./receipt/reconcile": "./src/receipt/reconcile.ts",
     "./receipt/ledger": "./src/receipt/ledger.ts"
   },
   "dependencies": {

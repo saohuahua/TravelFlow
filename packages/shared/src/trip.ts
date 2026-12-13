@@ -171,6 +171,48 @@ export interface TripOverview {
   allowances: EmployeeAllowanceItem[];
   calculations: TripSavedCalculation[];
   sessions: SessionSummary[];
-  changeRequests: { id: string; status: 'pending' | 'approved' | 'rejected' | 'stale' | 'expired';
+  changeRequests: { id: string; submittedActionId?: string; status: 'pending' | 'approved' | 'rejected' | 'stale' | 'expired';
     title: string; returnDate: string; totalFen: number; createdAt: string }[];
+}
+
+const clock = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/);
+export const DecisionSchema = z.strictObject({
+  budgetFen: z.int().nonnegative().max(100_000_000).optional(),
+  sameHotel: z.boolean(), allowChange: z.boolean(), acceptLate: z.boolean(),
+  latest: clock.optional(), meetingEnd: clock.optional(), buffer: z.int().min(0).max(720).optional(),
+  priority: z.enum(['cost','changes','arrival','balanced']),
+  meetingDate: z.iso.date().optional(),
+  extendDays: z.int().positive().max(366).optional(),
+  context: z.strictObject({ runId: z.string().min(1).max(160), revision: z.int().positive() }).optional(),
+  quotes: z.strictObject({ A: z.int().positive().max(1000000).optional(), B: z.int().positive().max(1000000).optional() }).optional(),
+});
+export type DecisionInput = z.infer<typeof DecisionSchema>;
+export interface DecisionRow {
+  id: string;
+  hotel: 'same' | 'alt';
+  totalFen: number;
+  gapFen: number;
+  changes: number;
+  arrivalText?: string;
+  nightFen: number;
+  nights: number;
+  feeFen: number;
+  extrasFen: number;
+  reasons: string[];
+  relax: string[];
+  risks: string[];
+  status: 'eligible' | 'needs_approval' | 'unknown' | 'blocked';
+}
+export interface TripDecision {
+  basis: 'fixture' | 'snapshot' | 'trial';
+  baseFen: number;
+  budgetFen: number;
+  approvedFen: number;
+  meetingDate?: string;
+  returnDate?: string;
+  maxNightFen: number | null;
+  rows: DecisionRow[];
+  frontier: string[];
+  alternatives: { condition: string; gapFen: number; savingFen: number; id: string }[];
+  minimumDeltaFen: number | null;
 }
