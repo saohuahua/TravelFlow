@@ -17,6 +17,7 @@ test('console routes enforce permissions and the authorized account can rerun V3
     const login = (name) => page.getByRole('button', { name: '以 ' + name + ' 登录演示' }).click();
     await page.goto(origin + '/ai?tab=trace');
     await login('陈宇');
+    await expect(page).toHaveURL(/\/home$/);
     // Employee login selects workbench home. A direct console route still checks the session role.
     await page.goto(origin + '/ai?tab=trace');
     await expect(page.getByRole('heading', { name: '当前账号无法访问 AI 控制台' })).toBeVisible();
@@ -24,6 +25,7 @@ test('console routes enforce permissions and the authorized account can rerun V3
     const runs = await demoTraceRuns(origin, employeeCookie.name + '=' + employeeCookie.value);
     await page.getByRole('link', { name: '切换账号' }).click();
     await login('Trace 只读账号');
+    await expect(page).toHaveURL(/\/ai(?:\?|$)/);
     await page.goto(origin + '/ai?tab=sandbox');
     await expect(page.getByRole('heading', { name: '当前账号没有此功能的读取权限' })).toBeVisible();
     await page.goto(origin + '/ai?tab=eval');
@@ -33,6 +35,13 @@ test('console routes enforce permissions and the authorized account can rerun V3
     expect(tracePage.headers()['cache-control']).toBe('no-store');
     await expect(page.getByRole('region', { name: 'Trace 运行概览' })).toBeVisible();
     await expect(page.getByRole('heading', { name: '制度问答瀑布图' })).toBeVisible();
+    const writes = [];
+    page.on('request', req => { if (req.method() === 'POST') writes.push(req.url()); });
+    await page.getByRole('button', { name: '下一步', exact: true }).click();
+    await expect(page.getByLabel('只读回放')).toContainText('第 2 步');
+    await page.getByRole('button', { name: '上一步', exact: true }).click();
+    await expect(page.getByLabel('只读回放')).toContainText('第 1 步');
+    expect(writes).toEqual([]);
     await page.getByRole('button', { name: /重排/ }).focus();
     await page.keyboard.press('Enter');
     await expect(page.getByRole('columnheader', { name: '上阶段' })).toBeVisible();

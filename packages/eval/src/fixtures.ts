@@ -30,7 +30,7 @@ import { seedPolicies } from '../../../apps/web/server/lib/policy-seed.ts';
 import type { GoldenCase } from './dataset.ts';
 import type { CaseExecutionOutput } from './graders.ts';
 
-const tripBaseline: TripBaseline = {
+export const tripBaseline: TripBaseline = {
   tripId: 'TRIP-001',
   version: 1,
   startDate: '2026-12-01',
@@ -77,7 +77,7 @@ const allChunks: Chunk[] = seedPolicies.flatMap((policy) =>
   })),
 );
 
-function createPolicyInputForDates(dates: readonly string[], level = 'P5', departmentId = 'solutions'): TripPolicyInput {
+export function createPolicyInputForDates(dates: readonly string[], level = 'P5', departmentId = 'solutions'): TripPolicyInput {
   const scope = { tenantId: 'lanxu', departmentId };
   const snapshot = buildPolicySnapshot(allVersions.filter((v) => v.tenantId === 'lanxu'), allRules, 'eval-index-v1');
   const hotelNights = dates.map((date) => {

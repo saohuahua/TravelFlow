@@ -19,9 +19,9 @@ const { data: detail, status: detailState, error: detailError, refresh: refreshD
 );
 const run = computed(() => detail.value?.detail?.run);
 const spans = computed(() => detail.value?.detail?.spans ?? []);
-const selectedSpan = ref('');
+const selectedSpan = ref(typeof route.query.span === 'string' ? route.query.span : '');
 watch(query, () => { if (route.query.run) void navigateTo({ path: '/ai', query: { tab: 'trace' } }, { replace: true }); });
-watch(selectedRun, () => { selectedSpan.value = ''; viewMode.value = 'waterfall'; });
+watch([selectedRun, () => route.query.span], () => { selectedSpan.value = typeof route.query.span === 'string' ? route.query.span : ''; viewMode.value = 'waterfall'; });
 const span = computed(() => spans.value.find(({ spanId }) => spanId === selectedSpan.value) ?? spans.value[0]);
 const previousStage = computed(() => {
   const selected = span.value;
@@ -130,7 +130,7 @@ async function selectRun(id: string) {
         </p>
       </div>
       <div class="bg-card px-4 py-3">
-        <p class="text-xs text-muted-foreground">平均耗时</p>
+        <p class="text-xs text-muted-foreground">平均记录跨度</p>
         <p class="mt-0.5 text-lg font-semibold tabular-nums">{{ summaryMetrics.avgMs.toLocaleString() }} ms</p>
       </div>
       <div class="bg-card px-4 py-3">
@@ -207,7 +207,7 @@ async function selectRun(id: string) {
                 </span>
               </div>
               <p class="mt-1 text-xs text-muted-foreground tabular-nums">
-                第 {{ run.revision }} 次修订／尝试 · 共 {{ spans.length }} 个阶段 · 总耗时 {{ width.toLocaleString() }} ms
+                第 {{ run.revision }} 次修订／尝试 · 共 {{ spans.length }} 个阶段 · 记录跨度 {{ runDuration(run).toLocaleString() }} ms
               </p>
             </div>
             <div class="flex flex-wrap items-center gap-2">
@@ -226,6 +226,8 @@ async function selectRun(id: string) {
             </div>
           </div>
 
+          <AiReplay v-if="span" :key="run.runId" :run="run" :spans="spans" :current="span" :runs="listing?.runs ?? []" @select="selectedSpan = $event" />
+          <p v-if="selectedSpan && span?.spanId !== selectedSpan" class="text-sm">指定步骤缺失，已定位到首个可读步骤。</p>
           <template v-if="viewMode === 'waterfall'">
             <div class="mt-4 grid grid-cols-[minmax(7rem,10.5rem)_1fr_auto] items-center gap-2 border-b border-border pb-2 text-[11px] text-muted-foreground tabular-nums">
               <span>阶段 / 修订</span>
@@ -253,7 +255,7 @@ async function selectRun(id: string) {
                     <span class="absolute top-0.5 bottom-0.5 min-w-1 max-w-full rounded-sm" :class="spanBarTone(entry)" :style="bar(entry)" />
                   </span>
                   <span class="min-w-16 text-right font-mono text-xs tabular-nums text-muted-foreground">
-                    {{ duration(entry) === null ? '进行中' : `${duration(entry)} ms` }}
+                    {{ duration(entry) === null ? '未记录' : `${duration(entry)} ms` }}
                     <span v-if="duration(entry) !== null" class="ml-1 text-[10px] text-muted-foreground/75">({{ Math.round(((duration(entry) ?? 0) / width) * 100) }}%)</span>
                   </span>
                 </button>
@@ -296,6 +298,12 @@ async function selectRun(id: string) {
                   </div>
                 </dl>
               </div>
+              <div v-if="span.summary.rules?.length" class="flex flex-wrap items-center gap-1.5">
+                <span class="text-muted-foreground">判定依据：</span>
+                <span v-for="ruleId in span.summary.rules" :key="ruleId" class="rounded border border-border bg-card px-2 py-0.5 font-mono text-[11px] text-foreground">
+                  {{ ruleId }}
+                </span>
+              </div>
               <div v-if="span.summary.outputs?.length" class="rounded-lg border border-[#08785D]/25 bg-[#08785D]/5 p-3">
                 <div class="mb-1.5 font-semibold text-[#08785D]">执行结果</div>
                 <dl class="grid gap-1 sm:grid-cols-2">
@@ -305,13 +313,8 @@ async function selectRun(id: string) {
                   </div>
                 </dl>
               </div>
-              <div v-if="span.summary.rules?.length" class="flex flex-wrap items-center gap-1.5">
-                <span class="text-muted-foreground">判定依据：</span>
-                <span v-for="ruleId in span.summary.rules" :key="ruleId" class="rounded border border-border bg-card px-2 py-0.5 font-mono text-[11px] text-foreground">
-                  {{ ruleId }}
-                </span>
-              </div>
             </div>
+            <p class="mt-3 text-xs text-muted-foreground">后续影响 · {{ span.summary?.note ?? (span.status === 'superseded' ? '后续判断请使用新修订' : span.errorCode ? '请核对错误与后续恢复点' : '回放仅查看记录，不执行工具或审批') }}</p>
             <template v-if="span.candidateCount !== undefined">
               <p class="mt-3 text-sm">候选 {{ span.candidateCount }} 条<span v-if="span.coverage"> · {{ coverageLabels[span.coverage] }}</span></p>
               <p v-if="previousStage" class="mt-1 text-xs text-muted-foreground">与{{ phaseLabels[previousStage.kind] }}比较（{{ previousStage.candidateCount }} 条）</p>

@@ -218,6 +218,7 @@ test('Model readiness probe, structured Trace summary and enterprise-mix sandbox
   assert.ok(calcSpan?.summary?.actionLabel);
   assert.ok((calcSpan?.summary?.inputs?.length ?? 0) > 0);
   assert.ok((calcSpan?.summary?.outputs?.length ?? 0) > 0);
+  assert.deepEqual(calcSpan.summary.outputs.filter(o => o.label.endsWith('总费用')).map(o => o.label), ['方案 A 总费用','方案 B 总费用']);
 
   // Sandbox structured patch + enterprise-mix-v1 database-linked dataset
   const listing = await (await request('/api/ai/sandbox', { cookie: admin })).json();

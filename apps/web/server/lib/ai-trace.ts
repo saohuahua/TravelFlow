@@ -130,6 +130,7 @@ export function traceDetail(db: DatabaseSync, scope: Scope, id: string): TraceDe
     FROM demo_runs r JOIN demo_sessions s ON s.id=r.session_id WHERE s.tenant_id=? AND r.id=?`).get(scope.tenantId, id);
   const intent = routeInput(String(question?.question ?? ''));
   const tools = new Map<string, TraceSpan>();
+  const toolLabels = new Map<string,string>();
   let root: TraceSpan | undefined;
   let phaseAt = run.startAt;
   for (const record of stored) {
@@ -138,7 +139,7 @@ export function traceDetail(db: DatabaseSync, scope: Scope, id: string): TraceDe
     const event = result.data;
     const base = { runId: id, branchId: row.branch_id, revision: event.revision, mode: row.mode, artifactRefs: [] };
     if (event.type === 'run.started' || event.type === 'revision.changed') {
-      if (root && !root.endAt) { root.status = 'superseded'; root.endAt = event.at; }
+      if (root && root.revision < event.revision) root.status = 'superseded';
       root = { ...base, spanId: `${id}:rev:${event.revision}`, kind: event.revision > 1 ? 'steering' : row.kind,
         status: 'running', startAt: event.at };
       phaseAt = event.at;
@@ -163,6 +164,8 @@ export function traceDetail(db: DatabaseSync, scope: Scope, id: string): TraceDe
           endAt: status === 'running' ? undefined : event.at, errorCode };
         spans.push(entry);
         tools.set(key, entry);
+        if (event.payload.name === 'read_trip') toolLabels.set(entry.spanId,'读取行程');
+        if (event.payload.name === 'search_policy') toolLabels.set(entry.spanId,'检索制度');
       }
     } else if (event.type === 'retrieval.stage') {
       const { payload } = event;
@@ -180,9 +183,9 @@ export function traceDetail(db: DatabaseSync, scope: Scope, id: string): TraceDe
   const parents = new Map(spans.map((span) => [span.spanId, span]));
   for (const span of tools.values()) {
     const parent = span.parentSpanId ? parents.get(span.parentSpanId) : undefined;
-    if (span.status === 'running' && parent?.endAt) {
+    if (span.status === 'running' && (parent?.endAt || parent?.status === 'superseded')) {
       span.status = ['interrupted', 'cancelled', 'superseded'].includes(parent.status) ? parent.status : 'interrupted';
-      span.endAt = parent.endAt;
+      // The enclosing revision ended; the tool itself did not report an end time.
     }
   }
   const storedDetails = new Map<string, TraceSpanSummary>();
@@ -200,17 +203,20 @@ export function traceDetail(db: DatabaseSync, scope: Scope, id: string): TraceDe
       draftByRev.set(Number(dr.revision), { scenario: dr.scenario, constraints: parsed.constraints ?? {} });
     } catch { /* ignore */ }
   }
-  const calcByRev = new Map<number, { title: string; evidenceIds: string[]; budget?: { totalFen?: number; deltaFen?: number; excessFen?: number }; hotel?: { totalFen?: number }; transport?: { totalFen?: number } }>();
-  for (const cr of db.prepare('SELECT d.revision, c.calculation_json FROM demo_trip_calculations c JOIN demo_trip_drafts d ON d.id = c.draft_id WHERE c.run_id = ?').all(id) as Array<{ revision: number; calculation_json: string }>) {
+  const totals = new Map<number, { label: string; value: string }[]>();
+  const evidenceByRev = new Map<number, Set<string>>();
+  for (const cr of db.prepare('SELECT d.revision, d.scenario, c.calculation_json FROM demo_trip_calculations c JOIN demo_trip_drafts d ON d.id = c.draft_id WHERE c.run_id = ? ORDER BY d.revision,d.scenario').all(id) as Array<{ revision: number; scenario: string; calculation_json: string }>) {
     try {
       const parsed = JSON.parse(cr.calculation_json) as { title?: string; evidenceIds?: string[]; result?: { nodes?: { budget?: { totalFen?: number; deltaFen?: number; excessFen?: number }; hotel?: { totalFen?: number }; transport?: { totalFen?: number } } } };
-      calcByRev.set(Number(cr.revision), {
-        title: parsed.title ?? '变更试算',
-        evidenceIds: Array.isArray(parsed.evidenceIds) ? parsed.evidenceIds.filter((e) => safeRef(e)) : [],
-        budget: parsed.result?.nodes?.budget,
-        hotel: parsed.result?.nodes?.hotel,
-        transport: parsed.result?.nodes?.transport,
-      });
+      const total = parsed.result?.nodes?.budget?.totalFen;
+      if (total !== undefined) {
+        const entries = totals.get(cr.revision) ?? [];
+        entries.push({ label: '方案 ' + cr.scenario + ' 总费用', value: formatYuan(total) ?? '-' });
+        totals.set(cr.revision, entries);
+      }
+      const refs = evidenceByRev.get(cr.revision) ?? new Set<string>();
+      for (const ref of parsed.evidenceIds ?? []) if (safeRef(ref)) refs.add(ref);
+      evidenceByRev.set(cr.revision, refs);
     } catch { /* ignore */ }
   }
 
@@ -222,7 +228,7 @@ export function traceDetail(db: DatabaseSync, scope: Scope, id: string): TraceDe
       continue;
     }
     const draft = draftByRev.get(span.revision);
-    const calc = calcByRev.get(span.revision);
+    const evidence = [...evidenceByRev.get(span.revision) ?? []];
     if (span.kind in stageActionLabels) {
       const coverageMap: Record<string, string> = {
         supported: '全量支持', partial: '部分支持', conflicted: '规则冲突', unsupported: '未覆盖/拒答',
@@ -246,16 +252,12 @@ export function traceDetail(db: DatabaseSync, scope: Scope, id: string): TraceDe
       if (tripInfo) inputs.push({ label: '关联行程', value: `${tripInfo.id} (${tripInfo.from_city} → ${tripInfo.to_city})` });
       if (draft?.constraints.extendDays !== undefined) inputs.push({ label: '延长天数', value: `${String(draft.constraints.extendDays)} 天` });
       if (draft?.constraints.keepOriginalTicket !== undefined) inputs.push({ label: '保留原票', value: draft.constraints.keepOriginalTicket ? '是' : '否' });
-      if (draft?.scenario) inputs.push({ label: '试算方案', value: `方案 ${draft.scenario}` });
-      const outputs: Array<{ label: string; value: string }> = [];
-      if (calc?.budget?.totalFen !== undefined) outputs.push({ label: '方案总费用', value: formatYuan(calc.budget.totalFen) ?? '-' });
-      if (calc?.budget?.deltaFen !== undefined) outputs.push({ label: '较基准增减', value: formatYuan(calc.budget.deltaFen) ?? '-' });
-      if (calc?.budget?.excessFen !== undefined) outputs.push({ label: '超出预算', value: formatYuan(calc.budget.excessFen) ?? '¥0' });
+      const outputs = span.kind === 'trip_calculation' ? totals.get(span.revision) ?? [] : [];
       span.summary = {
-        actionLabel: span.kind === 'trip_calculation' ? '差旅依赖图重算（6 节点）' : '工具执行',
+        actionLabel: span.kind === 'trip_calculation' ? '差旅依赖图重算（6 节点）' : toolLabels.get(span.spanId) ?? '工具执行',
         inputs,
         outputs,
-        rules: calc?.evidenceIds ?? [],
+        rules: evidence,
       };
     } else if (span.kind === 'travel' || span.kind === 'steering' || span.kind === 'policy') {
       const inputs: Array<{ label: string; value: string }> = [
@@ -265,13 +267,13 @@ export function traceDetail(db: DatabaseSync, scope: Scope, id: string): TraceDe
       const outputs: Array<{ label: string; value: string }> = [
         { label: '阶段结果', value: span.status },
       ];
-      if (calc?.budget?.totalFen !== undefined) outputs.push({ label: '最终测算总额', value: formatYuan(calc.budget.totalFen) ?? '-' });
+      outputs.push(...totals.get(span.revision) ?? []);
       if (span.coverage) outputs.push({ label: '制度覆盖', value: span.coverage });
       span.summary = {
         actionLabel: span.kind === 'steering' ? `第 ${span.revision} 次条件修订重算` : span.kind === 'policy' ? '制度合规问答主流程' : '差旅变更分析主流程',
         inputs,
         outputs,
-        rules: calc?.evidenceIds ?? [],
+        rules: evidence,
       };
     }
   }
