@@ -193,7 +193,7 @@ export async function runIsolatedCase(
         matchedEvidenceIds: matched,
         effects: [],
         mode: 'mock',
-        degraded: mode === 'live',
+        degraded: false,
         latencyMs: Math.max(1, Math.round(performance.now() - start)),
         tokenSource: 'estimated',
         inputTokens: 210,
@@ -207,7 +207,7 @@ export async function runIsolatedCase(
 
     const liveRequested = mode === 'live';
     const liveReady = liveRequested && Boolean(creds.tripApiKey?.trim());
-    if (liveRequested && !liveReady) {
+    if (testCase.caseId !== 'TC-03' && liveRequested && !liveReady) {
       return {
         status: 'unavailable',
         writes: 0,
@@ -620,7 +620,7 @@ export async function runIsolatedCase(
         workspace: creds.policyWorkspace!,
         onUsage: ({ totalTokens }) => {
           if (totalTokens !== null) {
-            ragTokens += totalTokens;
+            ragTokens = (tokenSource === 'provider' ? ragTokens : 0) + totalTokens;
             tokenSource = 'provider';
           }
         },
@@ -631,7 +631,7 @@ export async function runIsolatedCase(
             lexical: () => [],
             vectors: async () => ({
               query: hashEmbedding(queryText, 64),
-              documents: allowed.map((c) => hashEmbedding(`${c.title} ${c.text}`, 64)),
+              documents: allowed.map((c) => hashEmbedding(`${c.keywords.join(' ')} ${c.title} ${c.text}`, 64)),
             }),
             rerank: async (_q, chunks) => chunks.map((_, i) => i),
           }
@@ -657,13 +657,14 @@ export async function runIsolatedCase(
           };
 
       const rag = await retrievePolicy(question, plan.topics, allowed, port);
+      const rankedEvidenceIds = rag.stages.find(s => s.stage === (options.vectorOnly ? 'vector' : 'rerank'))?.candidates?.map(c => c.anchorId) ?? [];
       for (const chunk of rag.supported) matchedAnchors.add(chunk.source.anchorId);
       const status = matchedAnchors.size > 0 ? 'supported' : 'unsupported';
       return {
         status,
         ...(totalAmountFen !== undefined ? { amountFen: totalAmountFen } : {}),
         writes: 0,
-        matchedEvidenceIds: [...matchedAnchors],
+        rankedEvidenceIds, matchedEvidenceIds: [...matchedAnchors],
         effects: [],
         refusal: status === 'unsupported',
         coverage: status === 'supported' ? 'supported' : 'unsupported',

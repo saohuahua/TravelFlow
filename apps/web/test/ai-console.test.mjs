@@ -125,6 +125,9 @@ test('Eval runs 72 golden cases via controlled subprocess and recovers interrupt
   assert.equal(detail.status, 'succeeded');
   assert.equal(detail.totalCases, 72);
   assert.equal(detail.passedCases, 72);
+  assert.equal(detail.exitCode, 0);
+  assert.equal(detail.e4Attempts.length, detail.e4.fixed.rawDenominator);
+  assert.equal(detail.coverage.missingAssertions, 0);
   assert.equal(detail.failedCases, 0);
   assert.ok(detail.e1 && detail.e2 && detail.e3 && detail.e4);
   assert.equal(detail.e4.passPower3, 1);

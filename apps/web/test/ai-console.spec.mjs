@@ -60,6 +60,7 @@ test('console routes enforce permissions and the authorized account can rerun V3
     await expect(evalSection.getByText('金标数据集 · golden-v1')).toBeVisible();
     await evalSection.getByRole('button', { name: '运行评测' }).click();
     await expect(evalSection.getByRole('region', { name: 'E1 对照结果' })).toBeVisible({ timeout: 25_000 });
+    await expect(evalSection.getByLabel('执行来源')).toContainText('计费去重 3/3');
     await expect(evalSection.getByRole('region', { name: 'E4 稳定性结果' })).toContainText('pass^3');
     await expect(evalSection.getByText('通过 72 / 72')).toBeVisible();
     await expect(evalSection.getByText('只读回放 · 禁用写入')).toBeVisible();

@@ -9,7 +9,7 @@ export type EvalExperiment = typeof evalExperiments[number];
 export type EvalSplit = typeof evalSplits[number];
 export type EvalMode = typeof evalModes[number];
 export type EvalFamily = typeof evalFamilies[number];
-export type EvalExecutionKind = 'live_llm' | 'deterministic_engine' | 'mock_fixture';
+export type EvalExecutionKind = 'live_llm' | 'deterministic_engine' | 'mock_fixture' | 'protocol_stub' | 'live_retrieval' | 'unavailable';
 export type EvalBaselineSource = 'synthetic_drift' | 'live_no_tool' | 'token_heuristic';
 
 export const EvalStartSchema = z.strictObject({
@@ -35,6 +35,11 @@ export interface EvalReplayStep {
 }
 
 export interface EvalAttemptRecord {
+  requestedMode?: EvalMode;
+  actualMode?: EvalMode | 'local' | 'protocol' | 'unavailable';
+  assertion?: 'passed' | 'failed' | 'missing';
+  effects?: string[];
+  writes?: number;
   attemptId: string;
   caseId: string;
   trial: number;
@@ -94,6 +99,9 @@ export interface EvalE3Metrics {
     recallAt5: number;
     mrr: number;
     citationSupportRate: number;
+    rankedCount?: number;
+    versionCount?: number;
+    versionAccuracy?: number;
     refusalPrecision: number;
     refusalRecall: number;
     refusalF1: number;
@@ -104,6 +112,9 @@ export interface EvalE3Metrics {
     recallAt5: number;
     mrr: number;
     citationSupportRate: number;
+    rankedCount?: number;
+    versionCount?: number;
+    versionAccuracy?: number;
     refusalPrecision: number;
     refusalRecall: number;
     refusalF1: number;
@@ -149,6 +160,11 @@ export interface EvalRunDetail extends EvalRunSummary {
   e4?: EvalE4Metrics;
   cases: EvalCaseReport[];
   attempts: EvalAttemptRecord[];
+  e4Attempts?: EvalAttemptRecord[];
+  coverage?: { eligible: number; measured: number; protocol: number; missingAssertions: number };
+  businessChecks?: { label: string; passed: number; total: number }[];
+  manifest?: Record<string, string>;
+  exitCode?: number;
 }
 
 export interface EvalListing {

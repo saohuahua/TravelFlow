@@ -34,7 +34,7 @@ if (output) {
 } else {
   const summary = {
     datasetVersion: meta.version,
-    totalCases: meta.totalCases,
+    totalCases: report.totalCases,
     devCases: meta.devCases,
     holdoutCases: meta.holdoutCases,
     holdoutHash: meta.holdoutHash,
@@ -42,6 +42,8 @@ if (output) {
     split: report.split,
     mode: report.mode,
     passedCases: report.passedCases,
+    coverage: report.coverage,
+    businessChecks: report.businessChecks,
     failedCases: report.failedCases,
     degradedCases: report.degradedCases,
     liveGateStatus: report.liveGateStatus,

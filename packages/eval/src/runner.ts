@@ -1,4 +1,8 @@
-import { randomUUID } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
+import { tripRuleEngineVersion } from '../../ai-core/src/trip/calculate.ts';
+import { businessChecks } from './development.ts';
+import { createHash, randomUUID } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -17,7 +21,7 @@ import type {
   EvalSplit,
 } from '../../shared/src/eval.ts';
 import { getDatasetMeta, goldenDataset, type GoldenCase } from './dataset.ts';
-import { hasLiveCredentials, mentalMathBaseline, runIsolatedCase, type LiveEvalCredentials } from './fixtures.ts';
+import { mentalMathBaseline, runIsolatedCase, type LiveEvalCredentials } from './fixtures.ts';
 import {
   computeE1Metrics,
   computeE2Metrics,
@@ -42,6 +46,34 @@ function selectCases(experiment: EvalExperiment, split: EvalSplit): GoldenCase[]
     if (experiment !== 'all' && !entry.experimentTags.includes(experiment)) return false;
     return true;
   });
+}
+
+function resolveExecutionKind(c: GoldenCase, out: CaseExecutionOutput): EvalExecutionKind {
+  if (out.status === 'error') return 'unavailable';
+  if (c.family === 'auth_recovery_write') {
+    return ['cross_tenant_trip_read','colleague_trip_read','duplicate_idempotency_same_payload','concurrent_approval_distinct_keys']
+      .includes(String(c.input.action)) ? 'deterministic_engine' : 'protocol_stub';
+  }
+  if (out.mode === 'live') return c.family === 'policy_rag' ? 'live_retrieval' : 'live_llm';
+  if (c.family === 'policy_sandbox' || c.family === 'receipt_audit' || c.caseId === 'TC-03'
+    || c.input.scenario === 'cross_year' || c.input.conflictSlot || out.tokenSource === 'none') return 'deterministic_engine';
+  return 'mock_fixture';
+}
+
+function manifestFor(mode: EvalMode, creds: LiveEvalCredentials, selected: GoldenCase[]) {
+  const hash = (value: string) => createHash('sha256').update(value).digest('hex');
+  const source = (file: string) => hash(readFileSync(new URL(file, import.meta.url),'utf8').replaceAll('\r\n','\n'));
+  let git = 'unknown';
+  try {
+    git = execFileSync('git', ['rev-parse','HEAD'], { cwd: new URL('../../../', import.meta.url), windowsHide:true,
+      encoding:'utf8', stdio:['ignore','pipe','ignore'] }).trim();
+  } catch { /* source archive */ }
+  const config = { mode, model: mode === 'mock' ? 'travelflow-trip-mock' : creds.tripModel || 'deepseek-flash',
+    lock: source('../../../pnpm-lock.yaml'), dataset: hash(JSON.stringify(selected)), fixtures: source('./fixtures.ts'),
+    prompt: source('../../ai-core/src/trip/harness.ts'), strategy: source('./runner.ts'), grading: source('./graders.ts'), rules: tripRuleEngineVersion,
+    snapshot: source('../../../apps/web/server/lib/policy-seed.ts'), retrieval: source('../../ai-core/src/policy/retrieval.ts'),
+    calculation: source('../../ai-core/src/trip/calculate.ts'), development: source('./development.ts'), policy: source('../../ai-core/src/policy/rules.ts') };
+  return { git, ...config, comparisonHash: hash(JSON.stringify(config)) };
 }
 
 async function runPromptfooBatch(
@@ -72,7 +104,7 @@ async function runPromptfooBatch(
       let output: CaseExecutionOutput;
       try {
         output = await runIsolatedCase(testCase, mode, creds);
-      } catch (err) {
+      } catch {
         output = {
           status: 'error',
           writes: 0,
@@ -84,8 +116,8 @@ async function runPromptfooBatch(
           tokenSource: 'none',
           inputTokens: 0,
           expectedSummary: testCase.expected.status,
-          actualSummary: err instanceof Error ? err.message : 'provider_error',
-          replaySteps: [{ step: '执行异常', detail: err instanceof Error ? err.message : 'unknown error', status: 'fail' }],
+          actualSummary: 'provider_error',
+          replaySteps: [{ step: '执行异常', detail: 'provider_error', status: 'fail' }],
           errorCategory: 'provider_error',
         };
       }
@@ -148,24 +180,39 @@ async function runPromptfooBatch(
       }
     }
 
+    for (const c of cases) {
+      for (let trial = (trialCounts.get(c.caseId) ?? 0) + 1; trial <= repeat; trial++) {
+        trials.push({ trial, caseId:c.caseId, attemptId:randomUUID(), reason:'未收到执行记录', failureCategory:'attempt_missing',
+          output:{ status:'error', writes:0, effects:[], matchedEvidenceIds:[], mode, degraded:true, latencyMs:0,
+            tokenSource:'none', inputTokens:0, expectedSummary:c.expected.status, actualSummary:'未执行', replaySteps:[] } });
+      }
+    }
     const attempts: EvalAttemptRecord[] = [];
     const latestByCase = new Map<string, { output: CaseExecutionOutput; attempt: EvalAttemptRecord; reason: string; amountDiffFen?: number }>();
     for (const t of trials) {
-      const pfPass = byId.get(t.attemptId) ?? (t.failureCategory === null);
+      const pfPass = byId.get(t.attemptId);
+      const kind = resolveExecutionKind(caseMap.get(t.caseId)!, t.output);
       const attempt: EvalAttemptRecord = {
         attemptId: t.attemptId,
         caseId: t.caseId,
         trial: t.trial,
-        pass: pfPass && t.failureCategory === null,
+        pass: pfPass === true && t.failureCategory === null,
+        assertion: pfPass === undefined ? 'missing' : pfPass ? 'passed' : 'failed',
+        executionKind: kind, requestedMode: mode,
+        actualMode: kind === 'protocol_stub' ? 'protocol' : kind === 'unavailable' ? 'unavailable'
+          : kind === 'deterministic_engine' ? 'local' : t.output.mode,
+        effects: [...t.output.effects], writes: t.output.writes,
         mode: t.output.mode,
         degraded: t.output.degraded,
         latencyMs: t.output.latencyMs,
         tokenSource: t.output.tokenSource,
         inputTokens: t.output.inputTokens,
-        failureCategory: pfPass && t.failureCategory === null ? null : (t.failureCategory ?? 'assertion_failed'),
+        failureCategory: pfPass === undefined ? 'assertion_missing' : t.failureCategory ?? (pfPass ? null : 'assertion_failed'),
       };
       attempts.push(attempt);
-      latestByCase.set(t.caseId, { output: t.output, attempt, reason: t.reason, amountDiffFen: t.amountDiffFen });
+      if (latestByCase.get(t.caseId)?.attempt.pass !== false) {
+        latestByCase.set(t.caseId, { output: t.output, attempt, reason: pfPass === undefined ? '缺少断言记录' : t.reason, amountDiffFen: t.amountDiffFen });
+      }
     }
     return { outputs, attempts, latestByCase };
   } finally {
@@ -196,20 +243,7 @@ export async function runEvalSuite(options: RunEvalOptions = {}): Promise<EvalRu
     e4Attempts = e4Batch.attempts;
   }
 
-  const resolveExecutionKind = (c: GoldenCase, out: CaseExecutionOutput): EvalExecutionKind => {
-    if (out.mode === 'live' && !out.degraded) return 'live_llm';
-    if (
-      c.family === 'policy_sandbox'
-      || c.family === 'auth_recovery_write'
-      || c.family === 'receipt_audit'
-      || c.caseId === 'TC-03'
-      || c.input.scenario === 'cross_year'
-      || Boolean(c.input.conflictSlot)
-    ) {
-      return 'deterministic_engine';
-    }
-    return 'mock_fixture';
-  };
+
 
   const formatYuan = (fen: number) => `¥${(fen / 100).toLocaleString('zh-CN', { minimumFractionDigits: fen % 100 === 0 ? 0 : 2, maximumFractionDigits: 2 })}`;
   const describeCaseInput = (c: GoldenCase): string => {
@@ -273,7 +307,7 @@ export async function runEvalSuite(options: RunEvalOptions = {}): Promise<EvalRu
   });
 
   let e1: EvalE1Metrics | undefined;
-  if (experiment === 'all' || experiment === 'E1') {
+  if (mode === 'mock' && (experiment === 'all' || experiment === 'E1')) {
     const e1Cases = selected.filter((c) => c.experimentTags.includes('E1'));
     const onDemandRows: { inputTokens: number; pass: boolean; latencyMs: number; loadFailed: boolean }[] = [];
     const preloadedRows: { inputTokens: number; pass: boolean; latencyMs: number; loadFailed: boolean }[] = [];
@@ -294,11 +328,11 @@ export async function runEvalSuite(options: RunEvalOptions = {}): Promise<EvalRu
         loadFailed: fullOut.errorCategory === 'tool_unavailable',
       });
     }
-    e1 = computeE1Metrics(onDemandRows, preloadedRows, mode === 'live' && creds.tripApiKey ? (creds.tripModel || 'deepseek-flash') : 'travelflow-trip-mock');
+    e1 = computeE1Metrics(onDemandRows, preloadedRows, 'travelflow-trip-mock');
   }
 
   let e2: EvalE2Metrics | undefined;
-  if (experiment === 'all' || experiment === 'E2') {
+  if (mode === 'mock' && (experiment === 'all' || experiment === 'E2')) {
     const e2Cases = selected.filter((c) => c.experimentTags.includes('E2') && c.expected.amountFen !== undefined);
     const ruleRows: { exact: boolean; absDiffFen: number; compliant: boolean }[] = [];
     const mentalRows: { exact: boolean; absDiffFen: number; compliant: boolean }[] = [];
@@ -312,7 +346,7 @@ export async function runEvalSuite(options: RunEvalOptions = {}): Promise<EvalRu
   }
 
   let e3: EvalE3Metrics | undefined;
-  if (experiment === 'all' || experiment === 'E3') {
+  if (mode === 'mock' && (experiment === 'all' || experiment === 'E3')) {
     const e3Cases = selected.filter((c) => c.experimentTags.includes('E3'));
     const fullObs: RagEvalObservation[] = [];
     const vecObs: RagEvalObservation[] = [];
@@ -321,12 +355,20 @@ export async function runEvalSuite(options: RunEvalOptions = {}): Promise<EvalRu
       const actualRefusal = Boolean(out.refusal) || out.status === 'unsupported' || out.status === 'needs_information' || out.status === 'conflicted';
       const req = c.requiredEvidenceIds;
       const hitCount = req.filter((id) => out.matchedEvidenceIds.includes(id)).length;
-      const recallAt5 = req.length ? hitCount / req.length : 1;
-      const firstHitIdx = out.matchedEvidenceIds.findIndex((id) => req.includes(id));
+      const ranked = out.rankedEvidenceIds ?? [];
+      const recallAt5 = req.length ? req.filter(id => ranked.slice(0,5).includes(id)).length / req.length : 0;
+      const versions = (ids: string[]) => new Set(ids.map(id => id.split(':')[0]!));
+      const expectedVersions = versions(req);
+      const actualVersions = versions(out.matchedEvidenceIds);
+      const firstHitIdx = ranked.findIndex((id) => req.includes(id));
       const reciprocalRank = req.length ? (firstHitIdx >= 0 ? 1 / (firstHitIdx + 1) : 0) : 1;
       return {
         recallAt5,
         reciprocalRank,
+        retrieved: out.rankedEvidenceIds !== undefined && req.length > 0,
+        versionCorrect: req.length ? [...expectedVersions].every(v => actualVersions.has(v))
+          && ![...actualVersions].some(v => !expectedVersions.has(v)
+            && [...expectedVersions].some(e => e.replace(/-v\d+$/, '') === v.replace(/-v\d+$/, ''))) : undefined,
         citationSupported: pass && hitCount === req.length,
         expectedRefusal,
         actualRefusal,
@@ -352,11 +394,16 @@ export async function runEvalSuite(options: RunEvalOptions = {}): Promise<EvalRu
   const passedCases = caseReports.filter((c) => c.pass).length;
   const failedCases = caseReports.length - passedCases;
   const degradedCases = caseReports.filter((c) => c.degraded).length;
-  const liveGateStatus = mode === 'mock'
-    ? 'not_applicable'
-    : hasLiveCredentials('live', creds) && degradedCases === 0 && failedCases === 0
-      ? 'verified'
-      : 'unconfigured';
+  const records = experiment === 'all' ? [...primary.attempts, ...e4Attempts] : primary.attempts;
+  const eligible = records.filter(a => a.actualMode !== 'local' && a.actualMode !== 'protocol');
+  const coverage = { eligible: eligible.length,
+    measured: eligible.filter(a => a.actualMode === 'live' && !a.degraded && a.assertion !== 'missing' && a.tokenSource === 'provider').length,
+    protocol: records.filter(a => a.actualMode === 'protocol').length,
+    missingAssertions: records.filter(a => a.assertion === 'missing').length };
+  // The preloading, mental arithmetic and vector controls are synthetic.
+  const liveGateStatus = mode === 'mock' ? 'not_applicable'
+    : experiment === 'E4' && coverage.eligible > 0 && coverage.measured === coverage.eligible
+      && !degradedCases && !failedCases && !coverage.protocol ? 'verified' : 'unconfigured';
 
   return {
     id,
@@ -376,6 +423,9 @@ export async function runEvalSuite(options: RunEvalOptions = {}): Promise<EvalRu
     degradedCases,
     rawDenominator: experiment === 'E4' ? e4Attempts.length : caseReports.length,
     liveGateStatus,
+    coverage, manifest: manifestFor(mode, creds, selected),
+    ...(experiment === 'all' ? { e4Attempts } : {}),
+    ...(experiment === 'all' && split !== 'holdout' && mode === 'mock' ? { businessChecks: businessChecks() } : {}),
     tool: { name: 'promptfoo', version: '0.127.0' },
     ...(e1 ? { e1 } : {}),
     ...(e2 ? { e2 } : {}),

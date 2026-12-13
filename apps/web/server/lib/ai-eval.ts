@@ -193,10 +193,7 @@ async function executeEvalChild(
         stdio: ['ignore', 'ignore', 'pipe'],
       });
       activeChildren.set(runId, child);
-      let stderr = '';
-      child.stderr.on('data', (chunk) => {
-        if (stderr.length < 4096) stderr += String(chunk);
-      });
+      child.stderr.resume();
       const timer = setTimeout(() => {
         try { child.kill(); } catch { /* ignore */ }
         rejectPromise(new Error('EVAL_TIMEOUT'));
@@ -208,7 +205,7 @@ async function executeEvalChild(
       child.on('exit', (code) => {
         clearTimeout(timer);
         if (code === 0) resolvePromise();
-        else rejectPromise(new Error(`EVAL_CHILD_EXIT_${code ?? 'SIGNAL'}: ${stderr.slice(0, 200)}`));
+        else rejectPromise(new Error(`EVAL_CHILD_EXIT_${code ?? 'SIGNAL'}`));
       });
     });
 
@@ -217,10 +214,10 @@ async function executeEvalChild(
     const finishedAt = new Date().toISOString();
     db.prepare(`UPDATE demo_eval_runs SET status = 'succeeded', updated_at = ?, finished_at = ?, error_code = NULL, summary_json = ?
       WHERE tenant_id = ? AND id = ? AND status = 'running'`)
-      .run(finishedAt, finishedAt, JSON.stringify({ ...detail, status: 'succeeded', finishedAt }), scope.tenantId, runId);
+      .run(finishedAt, finishedAt, JSON.stringify({ ...detail, exitCode: 0, status: 'succeeded', finishedAt }), scope.tenantId, runId);
   } catch (error) {
     const finishedAt = new Date().toISOString();
-    const errorCode = error instanceof Error && error.message.startsWith('EVAL_TIMEOUT') ? 'EVAL_TIMEOUT' : 'EVAL_CHILD_FAILED';
+    const errorCode = error instanceof Error && /^(EVAL_TIMEOUT|EVAL_CHILD_EXIT_(?:-?\d+|SIGNAL))$/.test(error.message) ? error.message : 'EVAL_CHILD_FAILED';
     try {
       db.prepare(`UPDATE demo_eval_runs SET status = 'failed', updated_at = ?, finished_at = ?, error_code = ?
         WHERE tenant_id = ? AND id = ? AND status = 'running'`)

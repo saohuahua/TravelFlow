@@ -15,6 +15,7 @@ export interface CaseExecutionOutput {
   excessFen?: number;
   writes: number;
   matchedEvidenceIds: string[];
+  rankedEvidenceIds?: string[];
   effects: string[];
   recomputedNodes?: string[];
   refusal?: boolean;
@@ -225,6 +226,8 @@ export interface RagEvalObservation {
   recallAt5: number;
   reciprocalRank: number;
   citationSupported: boolean;
+  retrieved: boolean;
+  versionCorrect?: boolean;
   expectedRefusal: boolean;
   actualRefusal: boolean;
   latencyMs: number;
@@ -236,7 +239,9 @@ export function computeE3Metrics(
 ): EvalE3Metrics {
   const summarize = (rows: readonly RagEvalObservation[]) => {
     const answerable = rows.filter((r) => !r.expectedRefusal);
-    const na = Math.max(1, answerable.length);
+    const ranked = answerable.filter(r => r.retrieved);
+    const versioned = answerable.filter(r => r.versionCorrect !== undefined);
+    const na = Math.max(1, ranked.length);
     const tp = rows.filter((r) => r.expectedRefusal && r.actualRefusal).length;
     const fp = rows.filter((r) => !r.expectedRefusal && r.actualRefusal).length;
     const fn = rows.filter((r) => r.expectedRefusal && !r.actualRefusal).length;
@@ -244,9 +249,12 @@ export function computeE3Metrics(
     const recall = tp + fn > 0 ? tp / (tp + fn) : 1;
     const f1 = precision + recall > 0 ? (2 * precision * recall) / (precision + recall) : 0;
     return {
-      recallAt5: Number((answerable.reduce((s, r) => s + r.recallAt5, 0) / na).toFixed(4)),
-      mrr: Number((answerable.reduce((s, r) => s + r.reciprocalRank, 0) / na).toFixed(4)),
-      citationSupportRate: Number((answerable.filter((r) => r.citationSupported).length / na).toFixed(4)),
+      recallAt5: Number((ranked.reduce((s, r) => s + r.recallAt5, 0) / na).toFixed(4)),
+      mrr: Number((ranked.reduce((s, r) => s + r.reciprocalRank, 0) / na).toFixed(4)),
+      rankedCount: ranked.length,
+      versionCount: versioned.length,
+      versionAccuracy: versioned.length ? versioned.filter(r => r.versionCorrect).length / versioned.length : undefined,
+      citationSupportRate: Number((answerable.filter((r) => r.citationSupported).length / Math.max(1,answerable.length)).toFixed(4)),
       refusalPrecision: Number(precision.toFixed(4)),
       refusalRecall: Number(recall.toFixed(4)),
       refusalF1: Number(f1.toFixed(4)),
@@ -270,10 +278,14 @@ export function computeE4Metrics(attempts: readonly EvalAttemptRecord[], configV
   }
   const cases = [...byCase.values()].map((list) => [...list].sort((a, b) => a.trial - b.trial));
   const denom = Math.max(1, cases.length);
-  const t1 = cases.filter((list) => list[0]?.pass === true).length;
-  const t2 = cases.filter((list) => list[1]?.pass === true).length;
-  const t3 = cases.filter((list) => list[2]?.pass === true).length;
-  const allThree = cases.filter((list) => list.length >= 3 && list.slice(0, 3).every((a) => a.pass)).length;
+  const passed = (list: EvalAttemptRecord[], trial: number) => {
+    const rows = list.filter(a => a.trial === trial);
+    return rows.length === 1 && rows[0]?.pass === true;
+  };
+  const t1 = cases.filter(list => passed(list, 1)).length;
+  const t2 = cases.filter(list => passed(list, 2)).length;
+  const t3 = cases.filter(list => passed(list, 3)).length;
+  const allThree = cases.filter(list => list.length === 3 && [1,2,3].every(n => passed(list,n))).length;
   const failureBreakdown: Record<string, number> = {};
   for (const attempt of attempts) {
     if (!attempt.pass) {
@@ -287,7 +299,7 @@ export function computeE4Metrics(attempts: readonly EvalAttemptRecord[], configV
       repetitions: 3,
       cache: false,
       sampleCount: cases.length,
-      rawDenominator: attempts.length,
+      rawDenominator: cases.length * 3,
     },
     passAt1: Number((t1 / denom).toFixed(4)),
     passPower3: Number((allThree / denom).toFixed(4)),

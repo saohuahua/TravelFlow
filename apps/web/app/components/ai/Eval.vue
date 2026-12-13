@@ -72,6 +72,8 @@ const regressionDiff = computed(() => {
   const base = compareData.value;
   if (!cur || !base || cur.status !== 'succeeded' || base.id !== compareRunId.value
     || !candidateBaselines.value.some(({ id }) => id === base.id)) return null;
+  if (cur.manifest?.comparisonHash !== base.manifest?.comparisonHash) return null;
+  if (cur.mode === 'live' && (!cur.manifest || cur.liveGateStatus !== 'verified' || base.liveGateStatus !== 'verified')) return null;
   const baseMap = new Map(base.cases.map((c) => [c.caseId, c]));
   if (baseMap.size !== cur.cases.length || cur.cases.some(({ caseId }) => !baseMap.has(caseId))) return null;
   const fixed: string[] = [];
@@ -137,14 +139,23 @@ const familyLabels = {
 } as const;
 
 const engineLabels: Record<EvalExecutionKind, { label: string; cls: string }> = {
+  protocol_stub: { label: '协议桩', cls: 'bg-muted text-muted-foreground' },
+  unavailable: { label: '未执行或异常', cls: 'bg-muted text-muted-foreground' },
+  live_retrieval: { label: '在线检索', cls: 'bg-muted text-muted-foreground' },
   live_llm: { label: '在线模型', cls: 'bg-[#08785D]/10 text-[#08785D]' },
   deterministic_engine: { label: '规则引擎', cls: 'bg-foreground/10 text-foreground' },
   mock_fixture: { label: '本地预设', cls: 'bg-muted text-muted-foreground' },
 };
 
+const displayAttempts = computed(() => {
+  const run = activeRun.value;
+  const repeated = run?.e4Attempts ?? [];
+  const ids = new Set(repeated.map(a => a.caseId));
+  return [...(run?.attempts ?? []).filter(a => !ids.has(a.caseId)), ...repeated];
+});
 const attemptsByCase = computed(() => {
   const map = new Map<string, EvalAttemptRecord[]>();
-  for (const a of activeRun.value?.attempts ?? []) {
+  for (const a of displayAttempts.value) {
     const list = map.get(a.caseId) ?? [];
     list.push(a);
     map.set(a.caseId, list.sort((x, y) => x.trial - y.trial));
@@ -411,7 +422,7 @@ async function launchEval(override?: { experiment: EvalExperiment; split: EvalSp
                 {{ activeRun.status === 'succeeded' ? '已完成' : activeRun.status === 'running' ? '运行中' : activeRun.status === 'interrupted' ? '已中断' : '失败' }}
               </span>
               <span v-if="activeRun.liveGateStatus === 'unconfigured'" class="flex items-center gap-1 rounded-md bg-[var(--risk)]/10 px-2 py-0.5 text-xs text-[var(--risk)]">
-                <AlertTriangle class="size-3.5" aria-hidden="true" />Live 门槛未通过（缺少凭据或存在降级）
+                <AlertTriangle class="size-3.5" aria-hidden="true" />Live 门槛未通过（通道、对照或断言未通过）
               </span>
               <span v-else-if="activeRun.liveGateStatus === 'verified'" class="flex items-center gap-1 rounded-md bg-[#08785D]/10 px-2 py-0.5 text-xs text-[#08785D]">
                 <CheckCircle2 class="size-3.5" aria-hidden="true" />Live 门槛已验证
@@ -477,11 +488,25 @@ async function launchEval(override?: { experiment: EvalExperiment; split: EvalSp
         </div>
 
         <!-- 72-Case Stability Heatstrip + Token/Latency Scatter Quadrant -->
+        <UiCard v-if="activeRun.coverage" class="space-y-2 p-4 text-sm" aria-label="执行来源">
+          <p>固定样本通过 {{ activeRun.passedCases }}/{{ activeRun.totalCases }} · Live 覆盖（含重复轮次）
+            {{ activeRun.mode === 'live' && activeRun.coverage.eligible ? activeRun.coverage.measured + '/' + activeRun.coverage.eligible : '未测' }}
+            · 协议桩 {{ activeRun.coverage.protocol }} · 缺失断言 {{ activeRun.coverage.missingAssertions }}</p>
+          <p v-if="activeRun.mode === 'live' && activeRun.experiment !== 'E4'">在线配对对照未测，未计入合成基线。</p>
+          <div v-if="activeRun.businessChecks" class="flex flex-wrap gap-3">
+            <strong>开发夹具</strong>
+            <span v-for="check in activeRun.businessChecks" :key="check.label" :class="{ 'text-[var(--risk)]': check.passed !== check.total }">{{ check.label }} {{ check.passed }}/{{ check.total }}</span>
+            <span class="text-muted-foreground">界面另验 · 真人复核耗时未测</span>
+          </div>
+          <details v-if="activeRun.manifest"><summary class="cursor-pointer">复现实验配置</summary>
+            <p v-for="(value,key) in activeRun.manifest" :key="key" class="break-all font-mono text-xs">{{ key }} · {{ value }}</p>
+          </details>
+        </UiCard>
         <div v-if="activeRun.status === 'succeeded' && activeRun.cases.length" class="grid gap-4 xl:grid-cols-[1.35fr_1fr]">
           <UiCard class="p-4 sm:p-5">
             <VizStabilityGrid
               :cases="activeRun.cases"
-              :attempts="activeRun.attempts"
+              :attempts="displayAttempts"
               :selected-case-id="selectedCase?.caseId"
               @select="selectCase"
             />
@@ -502,7 +527,7 @@ async function launchEval(override?: { experiment: EvalExperiment; split: EvalSp
               <div class="flex items-center gap-2">
                 <h3 class="font-semibold">E1 · Skill 按需加载与全量注入</h3>
                 <span class="rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">
-                  {{ activeRun.e1.baselineSource === 'token_heuristic' ? '本地基线对照' : '实测对照' }}
+                  {{ activeRun.e1.baselineSource === 'token_heuristic' ? '本地基线对照' : '来源未记录' }}
                 </span>
               </div>
               <span class="text-xs text-muted-foreground tabular-nums">样本 {{ activeRun.e1.fixed.sampleCount }} · {{ activeRun.e1.fixed.model }}</span>
@@ -536,7 +561,7 @@ async function launchEval(override?: { experiment: EvalExperiment; split: EvalSp
               <div class="flex items-center gap-2">
                 <h3 class="font-semibold">E2 · 规则引擎与模型估算</h3>
                 <span class="rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">
-                  {{ activeRun.e2.baselineSource === 'synthetic_drift' ? '无工具静态对照' : '无工具 LLM' }}
+                  {{ activeRun.e2.baselineSource === 'synthetic_drift' ? '无工具静态对照' : activeRun.e2.baselineSource === 'live_no_tool' ? '无工具 LLM' : '来源未记录' }}
                 </span>
               </div>
               <span class="text-xs text-muted-foreground tabular-nums">样本 {{ activeRun.e2.fixed.sampleCount }} · {{ activeRun.e2.fixed.policySnapshot }}</span>
@@ -573,21 +598,23 @@ async function launchEval(override?: { experiment: EvalExperiment; split: EvalSp
             <VizDumbbellCompare :rows="e3Dumbbell" />
             <table class="w-full border-t border-border pt-2 text-xs tabular-nums">
               <thead class="border-b border-border text-left text-[11px] text-muted-foreground">
-                <tr><th class="py-1.5">组别</th><th>Recall@5</th><th>MRR</th><th>引用支持</th><th>拒答 F1</th></tr>
+                <tr><th class="py-1.5">组别</th><th>Recall@5</th><th>MRR</th><th>引用支持</th><th>版本命中</th><th>拒答 F1</th></tr>
               </thead>
               <tbody class="divide-y divide-border">
                 <tr>
                   <td class="py-1.5 font-medium">混合检索与重排</td>
-                  <td>{{ percent.format(activeRun.e3.fullHybridRag.recallAt5) }}</td>
-                  <td>{{ activeRun.e3.fullHybridRag.mrr.toFixed(3) }}</td>
+                  <td>{{ activeRun.e3.fullHybridRag.rankedCount === 0 ? '未测' : percent.format(activeRun.e3.fullHybridRag.recallAt5) }}<small v-if="activeRun.e3.fullHybridRag.rankedCount"> ({{ activeRun.e3.fullHybridRag.rankedCount }})</small></td>
+                  <td>{{ activeRun.e3.fullHybridRag.rankedCount === 0 ? '未测' : activeRun.e3.fullHybridRag.mrr.toFixed(3) }}</td>
                   <td>{{ percent.format(activeRun.e3.fullHybridRag.citationSupportRate) }}</td>
+                  <td>{{ activeRun.e3.fullHybridRag.versionAccuracy == null ? '未测' : percent.format(activeRun.e3.fullHybridRag.versionAccuracy) + ' (' + activeRun.e3.fullHybridRag.versionCount + ')' }}</td>
                   <td>{{ percent.format(activeRun.e3.fullHybridRag.refusalF1) }}</td>
                 </tr>
                 <tr>
                   <td class="py-1.5 text-muted-foreground">纯向量基线</td>
-                  <td>{{ percent.format(activeRun.e3.vectorOnly.recallAt5) }}</td>
-                  <td>{{ activeRun.e3.vectorOnly.mrr.toFixed(3) }}</td>
+                  <td>{{ activeRun.e3.vectorOnly.rankedCount === 0 ? '未测' : percent.format(activeRun.e3.vectorOnly.recallAt5) }}<small v-if="activeRun.e3.vectorOnly.rankedCount"> ({{ activeRun.e3.vectorOnly.rankedCount }})</small></td>
+                  <td>{{ activeRun.e3.vectorOnly.rankedCount === 0 ? '未测' : activeRun.e3.vectorOnly.mrr.toFixed(3) }}</td>
                   <td>{{ percent.format(activeRun.e3.vectorOnly.citationSupportRate) }}</td>
+                  <td>{{ activeRun.e3.vectorOnly.versionAccuracy == null ? '未测' : percent.format(activeRun.e3.vectorOnly.versionAccuracy) + ' (' + activeRun.e3.vectorOnly.versionCount + ')' }}</td>
                   <td>{{ percent.format(activeRun.e3.vectorOnly.refusalF1) }}</td>
                 </tr>
               </tbody>
@@ -687,7 +714,7 @@ async function launchEval(override?: { experiment: EvalExperiment; split: EvalSp
                     <td>{{ familyLabels[item.family] }}</td>
                     <td>
                       <span class="rounded px-1.5 py-0.5 text-[10px] font-medium" :class="engineLabels[item.executionKind ?? 'mock_fixture'].cls">
-                        {{ engineLabels[item.executionKind ?? 'mock_fixture'].label }}
+                        {{ item.executionKind ? engineLabels[item.executionKind].label : '来源未记录' }}
                       </span>
                     </td>
                     <td class="tabular-nums">{{ item.inputTokens }} <span class="text-muted-foreground">({{ item.tokenSource }})</span></td>
@@ -718,7 +745,7 @@ async function launchEval(override?: { experiment: EvalExperiment; split: EvalSp
                   <div class="flex items-center gap-2">
                     <span class="font-mono text-base font-bold">{{ selectedCase.caseId }}</span>
                     <span class="rounded px-1.5 py-0.5 text-[10px] font-medium" :class="engineLabels[selectedCase.executionKind ?? 'mock_fixture'].cls">
-                      {{ engineLabels[selectedCase.executionKind ?? 'mock_fixture'].label }}
+                      {{ selectedCase.executionKind ? engineLabels[selectedCase.executionKind].label : '来源未记录' }}
                     </span>
                   </div>
                   <span class="rounded border border-border bg-card px-2 py-0.5 text-xs">只读回放 · 禁用写入</span>
@@ -777,7 +804,9 @@ async function launchEval(override?: { experiment: EvalExperiment; split: EvalSp
                   <p v-if="!selectedCaseTrials.length" class="text-muted-foreground">该用例未纳入 E4 稳定性三轮测试。</p>
                   <div v-for="att in selectedCaseTrials" :key="att.attemptId" class="flex items-center justify-between rounded border border-border bg-card px-3 py-2 tabular-nums">
                     <span class="font-mono font-semibold">第 {{ att.trial }} 轮</span>
-                    <span>{{ att.latencyMs }}ms · {{ att.inputTokens }} Token</span>
+                    <span class="break-all">{{ att.requestedMode ?? '未知' }} → {{ att.actualMode ?? '来源未记录' }} · {{ att.tokenSource }}
+                      · {{ att.latencyMs }}ms · {{ att.inputTokens }} Token
+                      <br>写入 {{ att.writes ?? '未知' }} · {{ att.effects?.join('、') || (att.effects ? '无副作用' : '副作用未记录') }}</span>
                     <span class="font-semibold" :class="att.pass ? 'text-[#08785D]' : 'text-[var(--risk)]'">
                       {{ att.pass ? '通过' : att.failureCategory ?? '失败' }}
                     </span>
