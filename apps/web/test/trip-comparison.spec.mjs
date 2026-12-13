@@ -107,6 +107,9 @@ test('frozen budget and isolated late-return options stay read-only', async ({ p
   const card = page.getByRole('region', { name: '行程决策' });
   await expect(card).toContainText('住宿最多 ¥50/晚');
   await expect(card).toContainText('缺少出发');
+  await card.getByText('最晚 22:00 抵达 · 忽略').click();
+  await expect(card.getByLabel('每日最晚抵达')).toHaveValue('');
+  await card.getByText('恢复 22:00').click();
   await card.getByRole('button', { name: '探索当晚返程样本' }).click();
   await expect(card).toContainText('仍差 ¥95');
   await expect(card).toContainText('仍差 ¥460');

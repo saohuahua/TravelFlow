@@ -8,7 +8,7 @@ export function routeInput(text: string) {
   if (/^(查|查看|我的|当前)?(行程|差旅)(详情|信息|安排)?$/.test(s)) return 'trip';
   if (/^(查|查看|我的|当前)?(报销|审批|申请|变更)(单)?(进度|状态|到哪了|通过了吗|进展)$/.test(s)) return s.includes('报销') ? 'claim' : 'approval';
   if (/^(?:会议)?(?:延期|推迟|延后)[一二两三四五六七八九十\d]+天(?:[，,]?(?:保留原机票|重新试算|帮我试算方案))?$|^会议改到\d{4}-\d{2}-\d{2}(?:，帮我试算方案)?$/.test(s)) return 'change';
-  if (/预算.{0,5}\d|最多.{0,4}\d|控制在\d|最低费用|最便宜|保留原酒店|最晚.{0,5}(?:到|点)|方案[AB]能省/.test(s)) return 'decision';
+  if (/预算.{0,5}\d|最多.{0,4}\d|控制在\d|最低费用|最便宜|保留原酒店|不换酒店|允许换酒店|最晚.{0,7}(?:到|点)|方案[AB]能省/.test(s)) return 'decision';
   if (/住宿|酒店/.test(s) && /\d+(?:\.\d+)?元|[¥￥]\d+|住几晚|超标怎么办/.test(s) && !/延期|改签|航班|改到/.test(s)) return 'stay';
   if (/制度|差标|住宿标准|限额|报销规定/.test(s)) return 'policy';
   if (/凭证|发票|补件/.test(s)) return 'receipt';
@@ -23,4 +23,27 @@ export function stayLabel(status: string) {
     case 'needs_information': return '待补信息';
     default: return '暂无法判断';
   }
+}
+
+type Preferences = { latestArrivalMinute?: number; preferSameHotel?: boolean };
+type Owner = { tenant: string; actor: string };
+type Stored = Owner & Preferences & { expiresAt?: number; trip?: string };
+type Choice<T> = { value: T; source: 'turn' | 'trip' | 'personal' };
+
+// Only explicit turn values are wired to the application. Other scopes are for isolated fixtures.
+export function resolvePreferences(scope: (Owner & { trip: string; now: number }) | null, turn: Preferences, trip?: Stored, personal?: Stored) {
+  const valid = (row?: Stored) => !!scope && row?.tenant === scope.tenant && row.actor === scope.actor
+    && (row.expiresAt === undefined || row.expiresAt > scope.now);
+  const sources = [
+    ['turn', turn], ['trip', valid(trip) && trip?.trip === scope?.trip ? trip : undefined],
+    ['personal', valid(personal) && personal?.trip === undefined ? personal : undefined],
+  ] as const;
+  const out: { latestArrivalMinute?: Choice<number>; preferSameHotel?: Choice<boolean> } = {};
+  for (const [source,row] of sources) {
+    const minute = row?.latestArrivalMinute;
+    if (minute !== undefined && Number.isInteger(minute) && minute >= 0 && minute < 1440)
+      out.latestArrivalMinute ??= { value: minute, source };
+    if (typeof row?.preferSameHotel === 'boolean') out.preferSameHotel ??= { value: row.preferSameHotel, source };
+  }
+  return out;
 }

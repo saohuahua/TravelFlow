@@ -2,16 +2,29 @@
 import type { DecisionInput, DecisionRow, TripDecision, TripSteering } from '@travelflow/shared/trip';
 import type { RunSnapshot } from '@travelflow/shared/protocol';
 import { money, errorPayload } from '~/lib/ui';
+import { resolvePreferences } from '@travelflow/shared/assistant';
 import { quoteToFen } from '~/lib/quote';
 
 const props = defineProps<{ question: string; tripId: string; run: RunSnapshot | null; editable?: boolean }>();
 const emit = defineEmits<{ preview: [id: string]; adjust: [intent: TripSteering['intent']] }>();
 const text = props.question.replace(/\s/g, '').replace(/(\d)[,，](?=\d{3}(?!\d))/g, '$1');
 const budget = ref(text.match(/(?:预算|最多|控制在)[^\d]{0,6}(\d+(?:\.\d+)?)/)?.[1] ?? '');
-const sameHotel = ref(/保留原酒店|不换酒店|只住原酒店/.test(text));
+const arrival = text.match(/(?:最晚|不晚于)([01]?\d|2[0-3]):[0-5]\d/)?.[0].replace(/^\D+/, '')
+  ?? text.match(/([01]?\d|2[0-3]):[0-5]\d(?=前|到)/)?.[0] ?? (/晚上十点|22点/.test(text) ? '22:00' : '');
+const preferences = resolvePreferences(null, {
+  latestArrivalMinute: arrival ? Number(arrival.split(':')[0])*60 + Number(arrival.slice(-2)) : undefined,
+  preferSameHotel: /允许换酒店|不保留原酒店|可以换酒店/.test(text) ? false :
+    /保留原酒店|不换酒店|只住原酒店/.test(text) ? true : undefined,
+});
+const sameHotel = ref(preferences.preferSameHotel?.value ?? false);
 const allowChange = ref(!/不(?:允许|接受|能|可|想)?改签|保留原机票/.test(text));
 const acceptLate = ref(!/不(?:允许|接受|能|坐|想坐)?晚班/.test(text));
-const latest = ref(text.match(/([01]\d|2[0-3]):[0-5]\d(?=前|到)/)?.[0] ?? (/晚上十点|22点/.test(text) ? '22:00' : ''));
+const initialTime = preferences.latestArrivalMinute ? arrival.padStart(5,'0') : '';
+const latest = ref(initialTime);
+function resetPreference(key: 'hotel' | 'time') {
+  if (key === 'hotel') sameHotel.value = !sameHotel.value;
+  else latest.value = latest.value ? '' : initialTime;
+}
 const date = ref(text.match(/20\d\d-\d\d-\d\d/)?.[0] ?? '');
 const days = text.match(/(?:延期|推迟|延后)(\d+|[一二两三四五六七八九十])天/)?.[1]?.replace('两','二');
 const extendDays = days ? Number(days) || '零一二三四五六七八九十'.indexOf(days) : undefined;
@@ -124,6 +137,15 @@ onMounted(calculate);
       <h3 class="font-semibold">{{ fixture ? '合成样本 · 只读探索' : '预算与返程条件' }}</h3>
       <button class="min-h-11 text-primary" @click="switchBasis">{{ fixture ? '返回行程试算' : '探索当晚返程样本' }}</button>
     </header>
+    <div v-if="!fixture && (initialTime || preferences.preferSameHotel || latest || sameHotel)" class="flex flex-wrap items-center gap-2 text-xs">
+      <span>仅本轮 · 不写入个人档案</span>
+      <button v-if="initialTime || latest" class="min-h-10 rounded-lg bg-muted px-2" @click="resetPreference('time')">
+        {{ latest ? '最晚 ' + latest + ' 抵达 · 忽略' : '恢复 ' + initialTime }}
+      </button>
+      <button v-if="preferences.preferSameHotel || sameHotel" class="min-h-10 rounded-lg bg-muted px-2" @click="resetPreference('hotel')">
+        {{ sameHotel ? '原酒店 · 本次允许更换' : '允许换酒店 · 改为保留' }}
+      </button>
+    </div>
     <p v-if="fixture" class="rounded-lg bg-muted p-3">合成报价 · 12/03 12:00 核对，14:00 到期。12/04 开会，接驳 60 分钟，住宿限额 ¥500/晚。当晚 20:00 或次日 10:00 出发，仅供比较。</p>
 
     <p v-if="error" role="alert" class="text-[var(--risk)]">{{ error }}</p>
