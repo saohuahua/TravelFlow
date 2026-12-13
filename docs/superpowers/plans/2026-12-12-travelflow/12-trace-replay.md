@@ -49,7 +49,9 @@ ai-trace.ts 已按 run.started、run.status、tool.status、retrieval.stage、re
 
 扩展 traceDetail 的脱敏投影，优先复用 spans、contexts 和 artifactRefs。
 
-- [ ] 识别首次失败、被取代的 revision、缺证据、超时、恢复点。链接只带已授权 run 和 span 键。右侧按“输入摘要 → 规则依据 → 输出 → 后果”展示。没有真实 usage 的统计标估算；没有 endAt 时不造耗时。播放仅移动本地游标，前后步不创建 Run。
+- [x] 识别首次失败、被取代的 revision、缺证据、超时、恢复点。链接只带已授权 run 和 span 键。右侧按“输入摘要 → 规则依据 → 输出 → 后果”展示。没有真实 usage 的统计标估算；没有 endAt 时不造耗时。播放仅移动本地游标，前后步不创建 Run。
+
+- [ ] D7 待确认后再开放获授权失败记录转候选和重跑入口。当前对照只读取两份已有授权投影。
 
 **回退** 隐藏回放按钮，保留原列表和详情。
 
@@ -57,7 +59,7 @@ ai-trace.ts 已按 run.started、run.status、tool.status、retrieval.stage、re
 
 在 eval 内实现 replayStep，仅允许确定性计算、规则和凭证夹具。
 
-- [ ] 输入使用 `{kind, inputHash, ruleVersion, fixtureId, expected, allowedEffects}`。先验证版本和摘要，找不到映射就标不可复现。工具结果替换必须生成独立副本和新哈希，执行后对金额、证据和副作用做差异比较，交 13 的开发集候选。脱敏结果不可自动晋升金标。
+- [x] 仅合成报价夹具。输入使用 `{kind, inputHash, ruleVersion, fixtureId, expected, allowedEffects}`。先验证版本和摘要，找不到映射就标不可复现。工具结果替换必须生成独立副本和新哈希，执行后对金额、证据和副作用做差异比较，交 13 的开发集候选。脱敏结果不可自动晋升金标。
 
 **回退** 禁用重跑，只读回放照常可用。
 
