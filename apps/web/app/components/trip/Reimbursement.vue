@@ -12,6 +12,9 @@ watch(data, (value) => emit('status', value?.status ?? null), { immediate: true 
 const { busy, failure, write, propose, resolve } = useReimbursementActions(refresh);
 const requiresRefresh = computed(() => Boolean(props.precheck && data.value?.status === 'draft' && props.precheck.version !== data.value.snapshot.precheck.version));
 const route = useRoute();
+watch([() => props.precheck?.attachments.length, () => route.hash], ([count, hash]) => {
+  if (count && hash === '#reimbursement') document.getElementById('reimbursement')?.scrollIntoView({ block:'center' });
+}, { flush:'post' });
 const supplements = useTemplateRef('supplements');
 watch([supplements, () => route.hash], ([element, hash]) => {
   if (element && hash === '#supplements') {
@@ -37,7 +40,7 @@ function prepare(resubmit: boolean) {
 </script>
 
 <template>
-  <UiCard v-if="precheck?.attachments.length" as="section" aria-label="行程报销" class="grid gap-3.5 p-4 text-sm sm:p-5">
+  <UiCard v-if="precheck?.attachments.length" as="section" id="reimbursement" aria-label="行程报销" class="grid gap-3.5 p-4 text-sm sm:p-5">
     <div class="flex flex-wrap items-center justify-between gap-2">
       <h2 class="font-semibold">行程报销</h2>
       <span v-if="data" class="rounded bg-muted px-2 py-0.5 text-xs font-medium text-foreground">

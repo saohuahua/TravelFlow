@@ -1,5 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
-import type { HomeTodoItem } from '@travelflow/shared/protocol';
+import type { HomeTodoItem, HomeNotice } from '@travelflow/shared/protocol';
 import { receiptKindLabels } from '@travelflow/shared/receipt';
 import type { Scope } from './demo-identity';
 
@@ -73,4 +73,29 @@ export function homeTasks(db: DatabaseSync, scope: Scope): HomeTodoItem[] {
       seen.add(key);
       return true;
     });
+}
+
+// Read existing receipts only. Approval, delivery and read state are independent.
+export function homeNotices(db: DatabaseSync, scope: Scope): HomeNotice[] {
+  const rows = db.prepare(`
+    SELECT 'claim_approved' kind, c.id notice_id, c.trip_id, t.title, c.updated_at at_time
+    FROM demo_reimbursements c JOIN demo_trips t
+      ON t.tenant_id=c.tenant_id AND t.actor_id=c.actor_id AND t.id=c.trip_id
+    WHERE c.tenant_id=? AND c.actor_id=? AND c.status='approved'
+      AND NOT EXISTS (SELECT 1 FROM demo_reimbursements later WHERE later.tenant_id=c.tenant_id
+        AND later.actor_id=c.actor_id AND later.trip_id=c.trip_id AND later.rowid>c.rowid)
+    UNION ALL
+    SELECT 'change_' || c.status, c.id, c.trip_id, t.title, COALESCE(MAX(au.at),c.created_at)
+    FROM demo_trip_change_requests c JOIN demo_trips t ON t.tenant_id=c.tenant_id AND t.id=c.trip_id
+    JOIN demo_trip_actions a ON a.tenant_id=c.tenant_id AND a.actor_id=t.actor_id
+      AND (a.id=c.submitted_action_id OR a.change_id=c.id)
+    JOIN demo_trip_action_audit au ON au.tenant_id=a.tenant_id AND au.action_id=a.id
+    WHERE c.tenant_id=? AND t.actor_id=? AND c.status IN ('approved','rejected')
+    GROUP BY c.id
+    ORDER BY at_time DESC, notice_id DESC LIMIT 5`).all(scope.tenantId,scope.actorId,scope.tenantId,scope.actorId);
+  return rows.map(row => ({
+    id: row.kind + '-' + row.notice_id, kind: row.kind as HomeNotice['kind'], title:String(row.title), at:String(row.at_time),
+    to: '/trips/' + encodeURIComponent(String(row.trip_id)) + (row.kind === 'claim_approved'
+      ? '#reimbursement' : '#change-' + encodeURIComponent(String(row.notice_id))),
+  }));
 }

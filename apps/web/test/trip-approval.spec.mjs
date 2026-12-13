@@ -58,7 +58,10 @@ test('employee submits an over-budget change and finance approves it after a ref
     await expect(latest).toContainText('12-05');
     expect((await (await page.request.get(origin + '/api/home')).json()).todos
       .filter(item => ['trip_comparison','pending_change'].includes(item.kind))).toEqual([]);
-    await page.goto(`${origin}/trips/TRIP-001`);
+    await page.goto(origin + '/home');
+    const notices = page.getByRole('region',{name:'审批结果通知'});
+    await expect(notices.getByRole('link')).toHaveCount(1);
+    await notices.getByRole('link',{name:/行程变更已批准/}).click();
     await expect(page.getByRole('region', { name: '行程变更申请' })).toContainText('已批准');
     await expect(page.getByRole('region', { name: '行程变更申请' })).toContainText('3,460');
     const report = page.getByRole('region', { name: '费用对账' });

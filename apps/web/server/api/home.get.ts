@@ -3,7 +3,7 @@ import { listAllSessions, listTripsSummary } from '../lib/demo-repository';
 import { employeeApi } from '../lib/demo-runtime';
 import { getShowcaseStatus } from '../lib/demo-showcase';
 import { resolveEmployeeAllowances } from '../lib/policy-store';
-import { homeTasks } from '../lib/home-tasks';
+import { homeTasks, homeNotices } from '../lib/home-tasks';
 import { readTripFixture } from '../lib/trip-store';
 
 const projectNames: Record<string, string> = {
@@ -41,6 +41,7 @@ export default employeeApi((_event, db, identity): HomeOverview => {
     trip,
     trips,
     todos,
+    notices: homeNotices(db, identity),
     metrics: {
       budgetUsedFen: trip?.estimatedFen ?? 0,
       budgetTotalFen: trip?.budgetFen ?? 0,

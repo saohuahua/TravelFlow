@@ -17,6 +17,8 @@ onMounted(() => document.addEventListener('visibilitychange', refreshTasks));
 onScopeDispose(() => { if (import.meta.client) document.removeEventListener('visibilitychange', refreshTasks); });
 
 const trips = computed(() => data.value?.trips ?? (data.value?.trip ? [data.value.trip] : []));
+const noticeLabels = { claim_approved:'报销已批准', change_approved:'行程变更已批准', change_rejected:'行程变更已拒绝' };
+const noticeTime = new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'});
 const expanded = ref(false);
 const waiting = computed(() => data.value?.todos.filter(t => t.audience === 'waiting').length ?? 0);
 const selectedId = ref('');
@@ -334,6 +336,20 @@ if (import.meta.client) {
             <UiButton v-if="data.todos.length > 2" class="w-full" variant="ghost" :aria-expanded="expanded" @click="expanded = !expanded">
               {{ expanded ? '收起' : '查看全部 ' + data.todos.length + ' 项' }}
             </UiButton>
+          </UiCard>
+        </section>
+
+        <section v-if="data?.notices?.length" aria-label="审批结果通知" class="grid min-w-0 gap-2">
+          <h2 class="text-sm font-semibold">审批结果通知 <span class="text-xs font-normal text-muted-foreground">仅站内展示 · 最近 5 条以内</span></h2>
+          <UiCard class="divide-y divide-border">
+            <NuxtLink v-for="notice in data.notices" :key="notice.id" :to="notice.to"
+              class="flex min-h-12 items-center justify-between gap-2 px-4 py-3 text-sm hover:bg-muted/50">
+              <div class="min-w-0">
+                <p class="font-medium">{{ noticeLabels[notice.kind] }}</p>
+                <p class="truncate text-xs text-muted-foreground">{{ notice.title }}</p>
+              </div>
+              <time :datetime="notice.at" class="shrink-0 text-xs text-muted-foreground">{{ noticeTime.format(new Date(notice.at)) }}</time>
+            </NuxtLink>
           </UiCard>
         </section>
 

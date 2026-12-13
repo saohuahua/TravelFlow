@@ -117,6 +117,10 @@ test('six reimbursement states preserve frozen snapshots, scoped originals and a
     const receipts = await Promise.all(results.map((response) => body(response)));
     assert.deepEqual(receipts[0], receipts[1]);
     assert.equal((await ownCase()).status, 'approved');
+    const notices = async cookie => (await body(await request('/api/home',cookie))).notices;
+    assert.equal((await notices(employee)).filter(n => n.kind === 'claim_approved').length,1);
+    assert.deepEqual(await notices(colleague),[]);
+    assert.deepEqual(await notices(tenant),[]);
     using db = new DatabaseSync(database, { readOnly: true });
     assert.equal(db.prepare('SELECT COUNT(*) AS count FROM demo_reimbursement_expenses').get().count, 3);
     assert.equal(db.prepare('SELECT SUM(amount_fen) AS total FROM demo_reimbursement_expenses').get().total, 251000);

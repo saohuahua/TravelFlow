@@ -220,7 +220,16 @@ export interface HomeBudgetPool {
   allocatedFen: number;
 }
 
+export interface HomeNotice {
+  id: string;
+  kind: 'claim_approved' | 'change_approved' | 'change_rejected';
+  title: string;
+  at: string;
+  to: string;
+}
+
 export interface HomeOverview {
+  notices: HomeNotice[];
   trip: DemoTrip | null;
   trips?: DemoTrip[];
   todos: HomeTodoItem[];

@@ -203,7 +203,7 @@ const claimLabel = computed(() => claimStatus.value ? reimbursementStatusLabels[
           <UiCard v-if="data.changeRequests.length" as="section" aria-labelledby="change-requests-heading" class="overflow-hidden">
             <h2 id="change-requests-heading" class="border-b border-border bg-muted/40 px-4 py-3 text-sm font-semibold">行程变更申请</h2>
             <ul class="divide-y divide-border text-sm">
-              <li v-for="item in data.changeRequests" :key="item.id" class="flex flex-wrap items-center justify-between gap-2 px-4 py-3">
+              <li v-for="item in data.changeRequests" :id="'change-' + item.id" :key="item.id" class="flex flex-wrap items-center justify-between gap-2 px-4 py-3">
                 <div>
                   <p class="font-medium">{{ item.title }}</p>
                   <p class="text-xs text-muted-foreground tabular-nums">返程 {{ item.returnDate }} · {{ money(item.totalFen) }}</p>
