@@ -15,7 +15,9 @@ const branches = computed(() => props.session.branches ?? []);
 const choices = computed(() => props.session.checkpoints ?? []);
 const label = (id: string) => {
   const index = branches.value.findIndex(({ branchId }) => branchId === id);
-  return index === 0 ? '主分支' : `分支 ${index}`;
+  if (index === 0) return '方案 1（当前待审）';
+  if (index === 1) return '假设方案 2';
+  return `历史备选方案 ${index + 1}`;
 };
 const treeRows = computed(() => {
   const byParent = new Map<string | null, typeof branches.value>();
@@ -74,14 +76,19 @@ async function fork() {
 <template>
   <UiAdaptivePanel v-model:open="open" title="会话分支" description="切换分支，或从已完成的检查点创建分支">
     <template #trigger>
-      <UiButton type="button" size="icon" variant="ghost" aria-label="打开会话分支"><GitBranch aria-hidden="true" /></UiButton>
+      <UiButton type="button" :size="branches.length > 1 || session.branchId !== branches[0]?.branchId ? 'sm' : 'icon'" variant="ghost" aria-label="打开会话分支" class="gap-1.5">
+        <GitBranch class="size-4" aria-hidden="true" />
+        <span v-if="branches.length > 1 || session.branchId !== branches[0]?.branchId" class="hidden text-xs font-medium sm:inline">
+          {{ label(session.branchId) }} · {{ branches.length }}
+        </span>
+      </UiButton>
     </template>
     <div class="grid gap-5 p-4 text-sm">
       <ul class="grid gap-1.5" aria-label="分支列表">
         <li v-for="{ branch, depth } in treeRows" :key="branch.branchId"
           class="rounded-lg border px-3 py-2 transition-colors"
           :class="[
-            branch.branchId === session.branchId ? 'border-primary/40 bg-[var(--coral-soft)]' : 'border-border hover:bg-muted/50',
+            branch.branchId === session.branchId ? 'border-primary bg-[var(--coral-soft)]' : 'border-border hover:bg-muted/50',
             depth > 0 ? 'ml-4' : '',
           ]">
           <div class="flex items-center justify-between gap-2">
@@ -97,20 +104,27 @@ async function fork() {
         </li>
       </ul>
       <form v-if="choices.length" class="grid gap-2 border-t border-border pt-4" @submit.prevent="fork">
-        <label for="branch-checkpoint" class="text-xs font-semibold text-muted-foreground">分叉检查点</label>
-        <select id="branch-checkpoint" v-model="checkpoint" class="min-h-11 w-full min-w-0 rounded-md border border-border bg-background px-2">
-          <option v-for="choice in choices" :key="choice.nodeId" :value="choice.nodeId">{{ choice.label }}</option>
-        </select>
+        <UiChoice
+          id="branch-checkpoint"
+          v-model="checkpoint"
+          label="分叉检查点"
+          placeholder="选择检查点"
+          :options="choices.map((choice) => ({ value: choice.nodeId, label: choice.label }))"
+        />
         <UiButton type="submit" class="min-h-11" :disabled="busy || !checkpoint">从检查点创建分支</UiButton>
       </form>
       <div v-if="branches.length > 1" class="grid gap-2 border-t border-border pt-4">
-        <label for="branch-compare" class="text-xs font-semibold text-muted-foreground">对比其他分支</label>
-        <select id="branch-compare" v-model="compared" class="min-h-11 rounded-md border border-border bg-background px-2">
-          <option value="">选择分支</option>
-          <option v-for="branch in branches.filter(({ branchId }) => branchId !== session.branchId)" :key="branch.branchId"
-            :value="branch.branchId">{{ label(branch.branchId) }}</option>
-        </select>
-        <div v-if="other" class="grid grid-cols-2 gap-2" aria-label="分支试算对比">
+        <UiChoice
+          id="branch-compare"
+          v-model="compared"
+          label="对比其他分支"
+          placeholder="选择分支"
+          :options="[
+            { value: '', label: '选择分支' },
+            ...branches.filter(({ branchId }) => branchId !== session.branchId).map((branch) => ({ value: branch.branchId, label: label(branch.branchId) })),
+          ]"
+        />
+        <div v-if="other" class="grid grid-cols-1 gap-2 sm:grid-cols-2" aria-label="分支试算对比">
           <div v-for="detail in [session, other]" :key="detail.branchId" class="rounded-md border border-border bg-muted/25 p-2.5">
             <p class="font-medium">{{ label(detail.branchId) }}</p>
             <p v-if="!totals(detail).length" class="mt-1 text-xs text-muted-foreground">当前没有可对比的试算</p>

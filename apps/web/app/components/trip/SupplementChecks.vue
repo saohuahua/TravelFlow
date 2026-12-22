@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { receiptKindLabels, type ReceiptPrecheck, type SupplementCheck } from '@travelflow/shared/receipt';
 
-const props = defineProps<{ checks?: SupplementCheck[]; ledger: ReceiptPrecheck; finance?: boolean; approved?: boolean }>();
+const props = defineProps<{ checks?: SupplementCheck[]; ledger: ReceiptPrecheck; finance?: boolean; approved?: boolean; embedded?: boolean }>();
+const emit = defineEmits<{ upload: [] }>();
 const states = { missing: '仍缺指定材料', processing: '识别中，尚未核实', ambiguous: '待人工核对', matched: '已匹配，待复核' };
 const names = computed(() => new Map(props.ledger.attachments.map(a => [a.id,a.name])));
 </script>
@@ -19,6 +20,7 @@ const names = computed(() => new Map(props.ledger.attachments.map(a => [a.id,a.n
       <p v-if="check.state === 'ambiguous' && check.eventId">请核对原件、关联及冲突，并确认对应费用。</p>
     </div>
     <p class="text-xs text-muted-foreground">仅作核对提示，最终以财务审核为准。</p>
-    <a v-if="!finance && checks.some(c => c.state !== 'matched')" href="#receipt-upload" class="inline-flex min-h-10 items-center text-primary">补充凭证 →</a>
+    <UiButton v-if="!finance && embedded && checks.some(c => c.state !== 'matched')" type="button" variant="ghost" size="sm" class="justify-self-start px-0 text-primary" @click="emit('upload')">补充凭证 →</UiButton>
+    <a v-else-if="!finance && checks.some(c => c.state !== 'matched')" href="#receipt-upload" class="inline-flex min-h-10 items-center text-primary">补充凭证 →</a>
   </section>
 </template>

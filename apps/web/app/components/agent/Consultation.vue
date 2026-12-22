@@ -67,8 +67,7 @@ watch([selected, refresh], async ([id], _, cleanup) => {
       <UiButton variant="ghost" @click="$emit('close')">收起</UiButton>
     </div>
     <p v-if="guidance">{{ kind === 'upload' ? '打开行程详情，在凭证区选择文件，点击上传凭证并核对识别结果。' : '在行程详情核对凭证和预检结果，创建报销草稿，再确认提交。' }}</p>
-    <AgentClarification v-if="kind === 'change'" :fields="['trip']" :trips="trips" message="请选择行程" />
-    <NuxtLink v-else-if="guidance" class="text-primary" :to="selected ? path + '#receipt-upload' : '/trips'">前往{{ selected ? '行程凭证' : '我的差旅' }} →</NuxtLink>
+    <NuxtLink v-if="guidance" class="text-primary" :to="selected ? path + '#receipt-upload' : { path: '/profile', query: { tab: 'trips' } }">前往{{ selected ? '行程凭证' : '我的差旅' }} →</NuxtLink>
     <PolicyStay v-else-if="kind === 'stay' && !trips.length" :question="question" :level="level" />
     <template v-else-if="!selected">
       <p>{{ trips.length ? '请选择要核对的行程' : '暂无可查询的行程' }}</p>

@@ -51,11 +51,11 @@ const portfolioSegments = computed(() => {
 });
 
 const claimBadges: Record<string, { label: string; cls: string }> = {
-  returned: { label: '退回待补件', cls: 'bg-[var(--risk)]/10 text-[var(--risk)]' },
-  approved: { label: '报销已归档', cls: 'bg-[#08785D]/10 text-[#08785D]' },
-  submitted: { label: '报销审核中', cls: 'bg-[#875100]/10 text-[#875100]' },
-  in_review: { label: '财务复核中', cls: 'bg-[#875100]/10 text-[#875100]' },
-  resubmitted: { label: '已补件复核', cls: 'bg-[#875100]/10 text-[#875100]' },
+  returned: { label: '退回待补件', cls: 'bg-[var(--risk-soft)] text-[var(--risk)]' },
+  approved: { label: '报销已归档', cls: 'bg-[var(--success-soft)] text-[var(--success)]' },
+  submitted: { label: '报销审核中', cls: 'bg-[var(--pending-soft)] text-[var(--pending)]' },
+  in_review: { label: '财务复核中', cls: 'bg-[var(--pending-soft)] text-[var(--pending)]' },
+  resubmitted: { label: '已补件复核', cls: 'bg-[var(--pending-soft)] text-[var(--pending)]' },
   draft: { label: '报销草稿', cls: 'bg-muted text-muted-foreground' },
 };
 
@@ -118,11 +118,68 @@ if (import.meta.client) {
       </div>
     </header>
 
-    <p v-if="error" role="alert" class="mb-4 flex flex-wrap items-center gap-3 text-sm text-[var(--risk)]">
+      <p v-if="error" role="alert" class="mb-4 flex flex-wrap items-center gap-3 text-sm text-[var(--risk)]">
       首页数据暂不可用。 <UiButton variant="secondary" @click="refresh()">重试</UiButton>
     </p>
 
-    <!-- Flush Swiss Hairline KPI Bento Strip -->
+    <!-- Month-Close Countdown Banner -->
+    <NuxtLink
+      v-if="data?.monthCloseBanner"
+      :to="data.monthCloseBanner.targetHref"
+      class="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border px-4 py-2.5 text-xs transition-colors"
+      :class="data.monthCloseBanner.isUrgent
+        ? 'border-[var(--risk)]/40 bg-[var(--risk-soft)] text-[var(--risk)]'
+        : 'border-border bg-card text-foreground hover:border-primary/40'"
+    >
+      <span class="flex items-center gap-2 font-medium">
+        <Clock class="size-3.5 shrink-0" aria-hidden="true" />
+        距本月 {{ data.monthCloseBanner.monthCloseDay }} 日关账剩 <strong class="tabular-nums">{{ data.monthCloseBanner.daysRemaining }}</strong> 天
+        <template v-if="data.monthCloseBanner.incompleteTripsCount || data.monthCloseBanner.unassignedWalletCount">
+          · 当前有 <strong>{{ data.monthCloseBanner.incompleteTripsCount }}</strong> 趟行程未结清报销
+          <template v-if="data.monthCloseBanner.unassignedWalletCount">、<strong>{{ data.monthCloseBanner.unassignedWalletCount }}</strong> 份待归属票据</template>
+        </template>
+      </span>
+      <span class="font-semibold text-primary">立即处理 →</span>
+    </NuxtLink>
+
+    <!-- 3-Step Cold-Start Checklist (new tenant) -->
+    <UiCard v-if="data?.coldStart?.visible" as="section" aria-label="快速启用引导" class="mb-4 grid gap-2 border-[var(--coral-border)] bg-[var(--coral-surface)] p-4">
+      <div class="flex items-center justify-between gap-2">
+        <h2 class="text-sm font-semibold">新企业 3 步快速启用</h2>
+        <span class="text-xs text-muted-foreground tabular-nums">{{ data.coldStart.steps.filter(s => s.done).length }} / 3 已完成</span>
+      </div>
+      <ol class="grid gap-2 sm:grid-cols-3 text-xs">
+        <li v-for="(step, i) in data.coldStart.steps" :key="step.key">
+          <NuxtLink :to="step.href" class="flex items-center gap-2 rounded-lg border px-3 py-2 transition-colors"
+            :class="step.done ? 'border-[var(--success)]/30 bg-[var(--success-soft)] text-[var(--success)]' : 'border-border bg-background hover:border-primary'">
+            <span class="grid size-5 shrink-0 place-items-center rounded-full border font-semibold"
+              :class="step.done ? 'border-[var(--success)]' : 'border-border'">{{ i + 1 }}</span>
+            <span class="font-medium">{{ step.label }}</span>
+          </NuxtLink>
+        </li>
+      </ol>
+    </UiCard>
+
+    <!-- Hero Trip Passport (7:3 layout, above KPI strip) -->
+    <section v-if="data && selected" aria-label="活跃行程通票" class="mb-5 grid gap-2">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <h2 id="current-trip" class="text-sm font-semibold text-foreground">{{ phase }}</h2>
+        <UiChoice v-if="trips.length > 1" label="选择行程" hide-label searchable class="max-w-full sm:max-w-[42%]"
+          :model-value="selected?.id" :options="trips.map(item => ({ value: item.id, label: item.title, description: item.startDate }))"
+          @update:model-value="selectedId = $event ?? ''" />
+        <div class="flex items-center gap-3">
+          <NuxtLink :to="{ path: '/profile', query: { tab: 'trips' } }" class="text-xs font-medium text-primary hover:underline">查看全部行程 →</NuxtLink>
+          <NuxtLink to="/approvals" class="text-xs font-medium text-muted-foreground hover:text-primary">审批中心</NuxtLink>
+          <NuxtLink to="/tools" class="text-xs font-medium text-primary hover:underline">工具中心</NuxtLink>
+        </div>
+      </div>
+      <TripTripPassport :trip="selected" :phase="phase" :today="today" />
+      <UiCard v-if="selected.claimStatus" class="p-3">
+        <TripLogisticsProgressBar :status="selected.claimStatus" />
+      </UiCard>
+    </section>
+
+    <!-- Flush Swiss Hairline KPI Bento Strip (sunk beneath Trip Passport) -->
     <section v-if="data" aria-label="差旅核心指标" class="hairline-bento mb-5 grid-cols-2 lg:grid-cols-4">
       <div class="flex flex-col justify-between gap-2 bg-card px-4 py-3.5 sm:px-5">
         <div class="flex items-center justify-between gap-2">
@@ -158,7 +215,7 @@ if (import.meta.client) {
       <div class="flex flex-col justify-between gap-2 bg-card px-4 py-3.5 sm:px-5">
         <div class="flex items-center justify-between gap-2">
           <span class="micro-label">一线住宿上限</span>
-          <span class="rounded bg-[#08785D]/10 px-1.5 py-0.5 text-[10px] font-semibold text-[#08785D]">当前版本 V3</span>
+          <span class="rounded bg-[var(--success-soft)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--success)]">当前版本 V3</span>
         </div>
         <div>
           <p class="text-xl font-bold tracking-tight tabular-nums">
@@ -185,7 +242,7 @@ if (import.meta.client) {
     </section>
 
     <!-- Portfolio Expenditure Allocation Strip -->
-    <div v-if="data && portfolioSegments.length" class="mb-5 rounded-xl border border-border bg-card px-4 py-3.5 sm:px-5">
+    <div v-if="data && portfolioSegments.length" class="max-lg:order-2 mb-5 rounded-xl border border-border bg-card px-4 py-3.5 sm:px-5">
       <div class="mb-2 flex flex-wrap items-center justify-between gap-2">
         <div class="flex items-center gap-2">
           <span class="micro-label">预算执行分布</span>
@@ -200,28 +257,24 @@ if (import.meta.client) {
 
     <div class="max-lg:contents lg:grid min-w-0 items-start gap-5 lg:grid-cols-[minmax(0,1.65fr)_minmax(0,1fr)] lg:gap-6">
       <div class="max-lg:contents lg:grid min-w-0 gap-5">
-        <section aria-labelledby="current-trip" class="max-lg:-order-4 grid gap-2.5">
-          <div class="flex items-center justify-between">
-            <h2 id="current-trip" class="text-sm font-semibold text-foreground">{{ phase }}</h2>
-            <select v-if="trips.length > 1" aria-label="选择行程" class="max-w-[40%] truncate text-sm" :value="selected?.id" @change="selectedId = ($event.target as HTMLSelectElement).value">
-              <option v-for="item in trips" :key="item.id" :value="item.id">{{ item.title }}</option>
-            </select>
-            <NuxtLink v-if="data?.trip" to="/trips" class="text-xs font-medium text-primary hover:underline">查看全部行程 →</NuxtLink>
-          </div>
-          <TripSummary v-if="selected" :trip="selected" :badge="phase" class="home-summary" detail>
-            <template #actions><UiButton as-child variant="outline"><NuxtLink :to="'/trips/' + selected.id + '#receipt-upload'">上传凭证</NuxtLink></UiButton></template>
-          </TripSummary>
-          <UiCard v-else-if="data" class="grid min-h-36 content-center justify-items-start gap-2 p-5">
-            <p class="text-sm text-muted-foreground">暂无当前行程</p>
-            <UiButton as-child><NuxtLink to="/agent">开始差旅规划<ArrowRight aria-hidden="true" /></NuxtLink></UiButton>
+        <section v-if="!selected && data" aria-labelledby="empty-trip" class="max-lg:-order-4 grid gap-2.5">
+          <UiCard class="grid min-h-36 content-center justify-items-start gap-2 p-5">
+            <p id="empty-trip" class="text-sm text-muted-foreground">暂无当前行程</p>
+            <UiButton as-child><NuxtLink to="/trips">开始差旅规划<ArrowRight aria-hidden="true" /></NuxtLink></UiButton>
           </UiCard>
         </section>
 
+        <TripInvoiceTitleCard v-if="data?.invoiceTitle" :title="data.invoiceTitle" compact />
+
+        <UiCard v-if="selected" class="p-4" aria-label="目的地与交通动态">
+          <ToolsTripUpdates :trip="selected" compact />
+        </UiCard>
+
         <!-- High-Density Trip Portfolio Table (visible whenever >=1 trips, highlighted when showcase >1) -->
-        <section v-if="trips.length > 1" aria-label="全部差旅进展记录" class="overflow-hidden rounded-xl border border-border bg-card">
+        <section v-if="trips.length > 1" aria-label="全部差旅进展记录" class="max-lg:order-3 overflow-hidden rounded-xl border border-border bg-card">
           <div class="flex items-center justify-between border-b border-border bg-muted/40 px-4 py-2.5">
             <h2 class="text-xs font-semibold text-foreground">行程记录（{{ trips.length }} 项）</h2>
-            <NuxtLink to="/trips" class="text-xs font-medium text-primary hover:underline">全部列表</NuxtLink>
+            <NuxtLink :to="{ path: '/profile', query: { tab: 'trips' } }" class="text-xs font-medium text-primary hover:underline">全部列表</NuxtLink>
           </div>
           <div class="overflow-x-auto">
             <table class="w-full text-left text-xs">
@@ -249,7 +302,7 @@ if (import.meta.client) {
                     <div class="mt-1 h-1.5 w-20 overflow-hidden rounded-full bg-muted">
                       <div
                         class="h-full rounded-full"
-                        :class="t.estimatedFen > t.budgetFen ? 'bg-[var(--risk)]' : 'bg-[#08785D]'"
+                        :class="t.estimatedFen > t.budgetFen ? 'bg-[var(--risk)]' : 'bg-[var(--success)]'"
                         :style="{ width: `${Math.min(100, Math.round((t.estimatedFen / Math.max(1, t.budgetFen)) * 100))}%` }"
                       />
                     </div>
@@ -264,7 +317,7 @@ if (import.meta.client) {
                     </span>
                     <span
                       v-else-if="t.pendingChangeStatus === 'pending'"
-                      class="inline-flex rounded bg-[#875100]/10 px-1.5 py-0.5 text-[11px] font-medium text-[#875100]"
+                      class="inline-flex rounded bg-[var(--pending-soft)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--pending)]"
                     >
                       变更待财务批
                     </span>
@@ -281,8 +334,8 @@ if (import.meta.client) {
 
         <!-- Dual AI Assistants + Allowances Compact Grid -->
         <div class="max-lg:-order-2 max-lg:mb-4 grid gap-3 sm:grid-cols-2 max-sm:[&>a]:min-h-14 max-sm:[&>a]:py-2">
-          <UiCard as-child class="group flex min-h-[5.25rem] items-center gap-3.5 border-[#e8cfd5] bg-[#fffafb] p-4 transition-colors hover:border-primary">
-            <NuxtLink :to="{ path: '/agent', query: selected ? { trip: selected.id } : {} }">
+          <UiCard as-child class="group flex min-h-[5.25rem] items-center gap-3.5 border-[var(--coral-border)] bg-[var(--coral-surface)] p-4 transition-colors hover:border-primary">
+            <NuxtLink to="/trips">
               <span class="grid size-10 shrink-0 place-items-center rounded-lg bg-primary text-primary-foreground"><Sparkles class="size-4" aria-hidden="true" /></span>
               <span class="grid gap-0.5"><strong class="text-sm font-semibold">差旅助手</strong><span class="text-xs text-muted-foreground">行程变更分析与方案比价</span></span>
               <ArrowRight class="ml-auto size-4 shrink-0 text-primary" aria-hidden="true" />
@@ -363,24 +416,17 @@ if (import.meta.client) {
             <NuxtLink to="/policies" class="text-[11px] font-medium text-primary hover:underline">完整试算 →</NuxtLink>
           </div>
           <div class="space-y-3 p-4 text-xs">
-            <label class="flex items-center justify-between">入住日期
-              <input type="date" v-model="simDate" class="h-9 rounded-lg border px-2" @change="runQuickCheck" />
-            </label>
-            <div class="grid min-w-0 grid-cols-3 gap-2">
-              <label class="grid min-w-0 gap-1">
-                <span class="truncate text-muted-foreground">城市等级</span>
-                <select v-model.number="simCityTier" class="h-8 w-full min-w-0 rounded-lg border border-border bg-background px-1.5 font-medium" @change="runQuickCheck">
-                  <option :value="1">一线城市</option>
-                  <option :value="2">二线城市</option>
-                </select>
-              </label>
+            <UiTravelDate v-model="simDate" label="入住日期" @change="runQuickCheck" />
+            <div class="grid min-w-0 grid-cols-1 gap-2 sm:grid-cols-3">
+              <UiChoice :model-value="simCityTier" label="城市等级" :options="[{ value: 1, label: '一线城市' }, { value: 2, label: '二线城市' }]"
+                @update:model-value="simCityTier = $event ?? 1; runQuickCheck()" />
               <label class="grid min-w-0 gap-1">
                 <span class="truncate text-muted-foreground">住宿晚数</span>
-                <input v-model.number="simNights" type="number" min="1" max="30" class="h-8 w-full min-w-0 rounded-lg border border-border bg-background px-2 tabular-nums" @change="runQuickCheck" />
+                <UiInput v-model.number="simNights" type="number" min="1" max="30" class="tabular-nums" @change="runQuickCheck" />
               </label>
               <label class="grid min-w-0 gap-1">
                 <span class="truncate text-muted-foreground">每晚均价 (¥)</span>
-                <input v-model.number="simNightYuan" type="number" min="50" step="20" class="h-8 w-full min-w-0 rounded-lg border border-border bg-background px-2 tabular-nums" @change="runQuickCheck" />
+                <UiInput v-model.number="simNightYuan" type="number" min="50" step="20" class="tabular-nums" @change="runQuickCheck" />
               </label>
             </div>
             <p v-if="!simResult" role="status">{{ simLoading ? '规则计算中…' : '暂无法判定，请核对日期、晚数和报价。' }}</p>
@@ -388,7 +434,7 @@ if (import.meta.client) {
               <div class="flex items-center justify-between gap-2">
                 <span
                   class="flex items-center gap-1 font-semibold"
-                  :class="simResult.status === 'exceeds_limit' ? 'text-[var(--risk)]' : simResult.status === 'within_limit' ? 'text-[#08785D]' : 'text-muted-foreground'"
+                  :class="simResult.status === 'exceeds_limit' ? 'text-[var(--risk)]' : simResult.status === 'within_limit' ? 'text-[var(--success)]' : 'text-muted-foreground'"
                 >
                   <ShieldCheck class="size-3.5" aria-hidden="true" />
                   {{ simResult.status === 'exceeds_limit' ? `预计超标 ${money(simResult.excessFen)}` : simResult.status === 'within_limit' ? '符合现行差标' : '暂无法判定' }}
@@ -410,7 +456,7 @@ if (import.meta.client) {
             <ul v-if="data?.recentSessions.length" class="divide-y divide-border text-sm">
               <li v-for="item in data.recentSessions" :key="item.id">
                 <NuxtLink
-                  :to="{ path: item.kind === 'policy' ? '/ask' : '/agent', query: { session: item.id, branch: item.branchId, ...(item.latestRunId ? { run: item.latestRunId } : {}) } }"
+                  :to="{ path: item.kind === 'policy' ? '/ask' : '/trips', query: { session: item.id, branch: item.branchId, ...(item.latestRunId ? { run: item.latestRunId } : {}) } }"
                   class="flex min-h-11 items-center justify-between gap-2 px-4 py-2.5 hover:bg-muted/50"
                 >
                   <div class="min-w-0">
@@ -441,6 +487,5 @@ if (import.meta.client) {
 @media (max-width: 639px) {
   .home-summary :deep(> div:first-child) { padding: .75rem 1rem; }
   .home-summary :deep(h2 + div) { display: flex; flex-wrap: wrap; margin-top: .25rem; font-size: .75rem; }
-  .home-summary :deep([role="progressbar"] + p) { display: none; }
 }
 </style>

@@ -39,21 +39,21 @@ const insight = computed(() => {
     </div>
     <div class="scenario-grid grid min-w-0 gap-3">
       <UiCard v-for="scenario in scenarios" :key="scenario.draftId"
-        class="scenario flex min-w-0 flex-col justify-between gap-3 p-4 transition-colors sm:p-5" :data-open="detailId === scenario.calculationId"
-        :class="selectedId === scenario.calculationId ? 'border-primary ring-1 ring-primary/30' : ''"
+        class="scenario flex min-w-0 flex-col justify-between gap-3 p-4 transition-colors focus-visible:border-ring focus-visible:outline-none sm:p-5" :data-open="detailId === scenario.calculationId"
+        :class="selectedId === scenario.calculationId ? 'border-primary' : ''"
         :aria-label="scenario.label" :data-hotel="scenario.scenario" tabindex="-1">
         <div>
           <div class="flex items-center justify-between gap-2">
             <h4 class="text-sm font-semibold">{{ scenario.label }}</h4>
-            <span v-if="scenario.excessFen" class="rounded bg-[#fef2f2] px-2 py-0.5 text-[11px] font-medium text-[var(--risk)]">
+            <span v-if="scenario.excessFen" class="rounded bg-[var(--risk-soft)] px-2 py-0.5 text-[11px] font-medium text-[var(--risk)]">
               超预算 {{ money(scenario.excessFen) }}
             </span>
-            <span v-else class="rounded bg-[#eaf7f2] px-2 py-0.5 text-[11px] font-medium text-[var(--success)]">
+            <span v-else class="rounded bg-[var(--success-soft)] px-2 py-0.5 text-[11px] font-medium text-[var(--success)]">
               预算内
             </span>
           </div>
           <div class="mt-2 flex items-baseline gap-2.5">
-            <p class="text-2xl font-semibold tracking-tight tabular-nums">{{ money(scenario.totalFen) }}</p>
+            <p :key="scenario.totalFen" class="delta-pulse rounded px-1 -mx-1 text-2xl font-semibold tracking-tight tabular-nums">{{ money(scenario.totalFen) }}</p>
             <p v-if="scenario.deltaFen !== undefined" class="text-xs text-muted-foreground tabular-nums">较原方案 {{ moneyChange(scenario.deltaFen) }}</p>
           </div>
           <button type="button" class="toggle hidden min-h-11 w-full items-center justify-between text-sm font-medium text-primary"
@@ -76,7 +76,7 @@ const insight = computed(() => {
           :night-fen="scenario.nightFen" :pending="pending || (dirty && !edits[scenario.calculationId])" @adjust="emit('adjust', $event)" @dirty="edits[scenario.calculationId] = $event" />
         <div class="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-2">
           <TripCalculation :run-id="runId" :calculation-id="scenario.calculationId" :label="`查看${scenario.label}明细`" />
-          <UiButton v-if="canChoose" type="button" variant="outline" class="min-h-11 px-3 text-sm" :disabled="dirty || pending"
+          <UiButton v-if="canChoose" type="button" :variant="selectedId === scenario.calculationId ? 'default' : 'outline'" class="min-h-11 px-3 text-sm" :disabled="dirty || pending"
             @click="emit('select', scenario.calculationId)">
             {{ selectedId === scenario.calculationId ? '已选定' : '选用此方案' }}
           </UiButton>

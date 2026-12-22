@@ -8,6 +8,12 @@ definePageMeta({ middleware: 'employee' });
 useHead({ title: '行程详情' });
 const route = useRoute();
 const request = useRequestFetch();
+const backLink = computed(() => {
+  const query: Record<string, string> = { tab: 'trips' };
+  const filter = route.query.filter;
+  if (typeof filter === 'string' && ['all', 'in_progress', 'returned', 'approved'].includes(filter)) query.filter = filter;
+  return { path: '/profile', query };
+});
 const tripId = computed(() => encodeURIComponent(String(route.params.tripId)));
 const { data, error, refresh } = await useAsyncData(
   () => `trip-overview-${route.params.tripId}`,
@@ -16,7 +22,8 @@ const { data, error, refresh } = await useAsyncData(
 const trip = computed(() => data.value?.trip);
 const terms = computed(() => data.value?.terms);
 const receiptRevision = ref(0);
-const sectionFilter = ref<'all' | 'overview' | 'receipts'>('all');
+const sectionFilter = ref<'all' | 'overview' | 'receipts'>(typeof route.query.attachment === 'string' ? 'receipts' : 'all');
+const initialAttachment = computed(() => typeof route.query.attachment === 'string' ? route.query.attachment : undefined);
 const precheckSnapshot = shallowRef<ReceiptPrecheck | null>(null);
 const claimStatus = ref<ReimbursementStatus | null>(null);
 
@@ -49,7 +56,7 @@ const claimLabel = computed(() => claimStatus.value ? reimbursementStatusLabels[
 
 <template>
   <div class="page-width">
-    <UiButton as-child variant="ghost" class="mb-2 -ml-4"><NuxtLink to="/trips"><ArrowLeft aria-hidden="true" />我的差旅</NuxtLink></UiButton>
+    <UiButton as-child variant="ghost" class="mb-2 -ml-4"><NuxtLink :to="backLink"><ArrowLeft aria-hidden="true" />我的差旅</NuxtLink></UiButton>
     <div class="mb-5 flex flex-wrap items-center justify-between gap-3">
       <div>
         <h1 class="text-[1.75rem] font-bold tracking-tight">行程详情</h1>
@@ -67,12 +74,12 @@ const claimLabel = computed(() => claimStatus.value ? reimbursementStatusLabels[
             { id: 'all', label: '全流程' },
             { id: 'overview', label: '概览与试算' },
             { id: 'receipts', label: '凭证与报销' },
-          ] as const)" :key="tab.id" type="button" class="rounded-md px-2.5 py-1.5 transition-colors"
-            :class="sectionFilter === tab.id ? 'bg-background text-foreground shadow-xs' : 'text-muted-foreground'"
+          ] as const)" :key="tab.id" type="button" class="rounded-md border px-2.5 py-1.5 transition-colors focus-visible:border-ring focus-visible:outline-none"
+            :class="sectionFilter === tab.id ? 'border-border bg-background text-foreground' : 'border-transparent text-muted-foreground hover:text-foreground'"
             @click="sectionFilter = tab.id">{{ tab.label }}</button>
         </div>
         <UiButton v-if="trip" as-child>
-          <NuxtLink :to="{ path: '/agent', query: { trip: trip.id } }"><Sparkles aria-hidden="true" />用差旅助手处理</NuxtLink>
+          <NuxtLink :to="{ path: '/trips', query: { trip: trip.id } }"><Sparkles aria-hidden="true" />用差旅助手处理</NuxtLink>
         </UiButton>
       </div>
     </div>
@@ -161,7 +168,7 @@ const claimLabel = computed(() => claimStatus.value ? reimbursementStatusLabels[
             <UiCard as="section" aria-labelledby="calc-history-heading" class="overflow-hidden">
               <div class="flex items-center justify-between border-b border-border bg-muted/40 px-5 py-3">
                 <h2 id="calc-history-heading" class="text-sm font-semibold">变更试算记录</h2>
-                <NuxtLink :to="{ path: '/agent', query: { trip: trip.id } }" class="text-xs font-medium text-primary hover:underline">发起新试算</NuxtLink>
+                <NuxtLink :to="{ path: '/trips', query: { trip: trip.id } }" class="text-xs font-medium text-primary hover:underline">发起新试算</NuxtLink>
               </div>
               <ul v-if="data.calculations.length" class="divide-y divide-border">
                 <li v-for="item in data.calculations" :key="item.calculationId" class="flex flex-wrap items-center justify-between gap-3 px-5 py-3.5 text-sm">
@@ -178,7 +185,7 @@ const claimLabel = computed(() => claimStatus.value ? reimbursementStatusLabels[
                   <div class="flex items-center gap-2">
                     <TripCalculation :run-id="item.runId" :calculation-id="item.calculationId" label="试算明细" />
                     <UiButton as-child variant="outline" class="h-9 min-h-9 px-3 text-xs">
-                      <NuxtLink :to="{ path: '/agent', query: { session: item.sessionId, branch: item.branchId, run: item.runId } }">
+                      <NuxtLink :to="{ path: '/trips', query: { session: item.sessionId, branch: item.branchId, run: item.runId } }">
                         打开会话<ArrowUpRight class="size-3.5" aria-hidden="true" />
                       </NuxtLink>
                     </UiButton>
@@ -193,12 +200,18 @@ const claimLabel = computed(() => claimStatus.value ? reimbursementStatusLabels[
 
           <template v-if="sectionFilter !== 'overview'">
             <TripAttachments :locked="receiptsLocked" :trip-id="trip.id" @changed="receiptRevision++" />
-            <TripReceiptPrecheck :locked="receiptsLocked" :trip-id="trip.id" :revision="receiptRevision" @loaded="precheckSnapshot = $event" />
+            <TripReceiptPrecheck id="receipt-precheck" :locked="receiptsLocked" :trip-id="trip.id" :revision="receiptRevision" :initial-attachment="initialAttachment" @loaded="precheckSnapshot = $event" />
           </template>
         </div>
 
         <aside class="grid gap-4 lg:sticky lg:top-[5.25rem]">
           <TripReimbursement v-if="sectionFilter !== 'overview'" :trip-id="trip.id" :precheck="precheckSnapshot" @status="claimStatus = $event" />
+          <TripPrintCoverSheet v-if="precheckSnapshot" :case-id="trip.id" :trip-id="trip.id" :trip-title="trip.title" :precheck="precheckSnapshot" />
+
+          <UiCard as="section" aria-label="外部动态与提醒" class="grid gap-3 p-4">
+            <h2 class="text-sm font-semibold">外部动态与提醒</h2>
+            <ToolsTripUpdates :trip="trip" compact />
+          </UiCard>
 
           <UiCard v-if="data.changeRequests.length" as="section" aria-labelledby="change-requests-heading" class="overflow-hidden">
             <h2 id="change-requests-heading" class="border-b border-border bg-muted/40 px-4 py-3 text-sm font-semibold">行程变更申请</h2>
@@ -240,7 +253,7 @@ const claimLabel = computed(() => claimStatus.value ? reimbursementStatusLabels[
             </div>
             <ul v-if="data.sessions.length" class="divide-y divide-border text-sm">
               <li v-for="session in data.sessions" :key="session.id">
-                <NuxtLink :to="{ path: '/agent', query: { session: session.id, branch: session.branchId, ...(session.latestRunId ? { run: session.latestRunId } : {}) } }"
+                <NuxtLink :to="{ path: '/trips', query: { session: session.id, branch: session.branchId, ...(session.latestRunId ? { run: session.latestRunId } : {}) } }"
                   class="flex min-h-10 items-center justify-between gap-2 px-4 py-2.5 hover:bg-muted/50">
                   <span class="truncate">{{ session.title }}</span>
                   <ArrowUpRight class="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />

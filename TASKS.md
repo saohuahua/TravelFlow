@@ -284,8 +284,188 @@ pnpm test:e2e
 - [x] **回归**　`pnpm typecheck`、`pnpm build`、`pnpm test` 80/80、`pnpm test:e2e --workers=4` 34/34。最后调整分布图、校验与测试后重建，定向接口与隔离检查 7/7，控制台双端 2/2，含 320px 横向溢出及切换样本集。补充反例后单跑 policy-impact、notification-outbox 共 3/3。构建仍有既有注释提示。未改评测口径，不另跑 pnpm eval。
 - [ ] **待确认与待验**　D8 真实历史、跨部门汇总、个人趋势、预算目标和发布权限。D6 逐渠道的接收人、字段、频率、订阅、重试及保留规则。尚缺目标主机和持久卷、真实 HTTPS 代理、企业测试租户与真机条件，未验线上备份、企微或飞书回跳和软键盘。
 
+<a id="travelflow-pilot"></a>
+
+## 2026-12-13 · 受控试点准备与本机 Live 验证
+
+基于 `95a70c2`。见[试点清单](docs/pilot-acceptance.md)和[部署手册](docs/deployment-verification.md)。环境为 Windows、Node 24.19.0、pnpm 12.8.1、Nuxt 4.7.1、Nitro 2.14.0。
+
+- [x] `pnpm build` 通过，保留既有 CSS 弃用和 Rollup 注释提示。复跑 `node apps/web/test/deployment-rehearsal.mjs` 通过。HTTPS 首帧 15 ms，无编号心跳 15028 ms，补发序号 15。原卷重启及独立副本恢复的待审快照和附件哈希一致，WAL、完整性、外键检查通过。关闭演示配置时健康检查正常，演示入口和探针关闭。
+- [x] `node --env-file=.env apps/web/test/pilot-live-smoke.mjs` 三个合成检查通过。使用独立临时 SQLite 与附件目录，以及本机 Chrome 生成合成票图。试点脚本未修改现有开发库；未提交业务审批，未外发真实票据或正式制度。
+- [x] 差旅 Live 输入会议延期两天，真实工具轨迹包含 `read_trip`、`search_policy`、`propose_trip_change`。A ¥3,800、B ¥3,460，审批 0，完成约 2.97 秒。
+- [x] 制度 Live 用种子资料回答报销凭证要求，向量与重排各 20 个候选，返回 `invoice-v1:sec-1`，完成约 1.36 秒。本次未取得可确认的检索 Token 用量。
+- [x] 视觉 Live 使用 DeepSeek `deepseek-flash`。合成票图识别为住宿发票，¥450、2026-12-01、票号匹配。返回类型、日期、金额、票号四个字段的位置，授权下载与原件哈希一致，约 2.02 秒。结果保留人工复核状态。
+- [ ] 目标部署待服务器、验收域名与证书、代理配置、运行账号、持久卷和备份位置。生产入口验收仅验证关闭演示和探针，真实员工登录还需接入或提供受控身份方案。若纳入企微或飞书，另验测试租户及真机。
+- [ ] 真实资料待提供获准的脱敏票面、目标制度版本及适用部门，并确认 D4 外发范围。按已知字段和条款建立对照，再判定识图与检索的覆盖率、准确率及错误类型。D3/D4 补件拦截、人工例外与异常费用口径，D7 成本、发布阈值与留存仍待确认。单次延迟不作为生产指标。
+
+<a id="travelflow-assistant"></a>
+
+## 2026-12-13 · 差旅助手多轮对话重构（01–03T）
+
+基于 `95a70c2`，按[计划](docs/superpowers/plans/2026-12-13-travel-assistant/README.md)推进。环境同试点节（Windows、Node 24.19.0、pnpm 12.8.1、Nuxt 4.7.1）。本机未安装 Playwright 自带 headless shell，端到端检查使用 `PLAYWRIGHT_CHROMIUM_EXECUTABLE` 指向本机 Chrome。
+
+### 01 入口与导航
+
+- [x] `/trips` 改为差旅助手主入口，页面渲染 `AgentWorkspace kind="travel"`，标题「差旅助手」；行程台账与筛选、卡片/账本双视图提为 `apps/web/app/components/trip/Ledger.vue`。
+- [x] `/profile` 以 `tab=info|trips` 切换个人资料与我的差旅，默认资料；台账仅在激活时挂载并请求 `/api/trips`，支持 `filter=all|in_progress|returned|approved`、`view=cards|ledger`，移动端默认卡片、桌面默认账本，显式选择优先。
+- [x] 新增 `apps/web/app/lib/travel-links.ts`，只接受去空白、长度不超过 160 的单个字符串；有合法 session 时输出 `session/branch/run`，否则只输出显式 `trip`。
+- [x] `/agent` 改为 `employee` 鉴权后的 replace 兼容入口，经 `travelQuery` 清洗参数后跳到 `/trips`；空值、数组、超长与未知参数丢弃。
+- [x] 导航选中态：`/trips` 高亮「差旅」，`/trips/:tripId` 归「我的」；面包屑 `/trips` 为差旅助手、`/trips/:tripId` 为行程明细。行程详情返回按合法 `filter` 回到 `/profile?tab=trips`。
+- [x] 站内链接迁移：首页「差旅助手」打开空白 `/trips`，仅「问这趟行程」携带 trip；行程详情、台账、快捷检索、近期会话与待办的差旅去向改为 `/trips`；行程列表入口改为 `/profile?tab=trips`。制度问答、凭证、审批与政策锚点不动。
+- [x] 检查：`pnpm typecheck` 通过；`pnpm test` 80/80；`pnpm build` 通过（保留既有 CSS 弃用与 Rollup 注释提示）；`pnpm test:e2e employee.spec.mjs` 4/4、`showcase-ui.spec.mjs` 与 `trip-comparison.spec.mjs` 12/12 通过。
+
+### 02 真实多轮与受保护追问
+
+- [x] 发送入口合并：手动发送、`quick`、引用、重试与改后重发共用 `send()/submitTurn`，旅行入口不再用关键词提前短路到只读面板；制度入口保持独立选择与历史，仍拒绝差旅专用参数。
+- [x] `packages/shared/src/protocol.ts`：`RunStartSchema` 增加严格可选的 `quick`、`quote`、`continueFrom`、`variantOf`；新增 `ConsultationStartSchema`。`quick` 与文本不一致返回 `422 QUICK_TEXT_MISMATCH`，制度会话携带差旅专用参数返回 `422 TRAVEL_ONLY_PARAM`，引用校验会话内可见 Run 与助手消息。
+- [x] 新增 `packages/ai-core/src/trip/turn.ts`（`TurnPlan`、`planTurn`、`turnTools`、`turnReadLabels`，`turn-plan-v1`），三个直查入口文案统一由 `@travelflow/shared/assistant` 的 `quickTexts` 提供；`trip/harness.ts` 按目标选择 `trip-change`/`trip-consult`/`trip-plain` 技能，问候、办公写作与范围外话题不注入行程工具与业务上下文。
+- [x] `demo-runtime.ts`：行程绑定改为显式 tripId；无绑定时仅当本人在授权范围内恰有一条行程才由服务端选择并写回分支 `trip_id`，零条或多条返回 `missing_information.fields=['trip']`，不再使用 `listTrips(...)[0]`。业务事实、政策快照、待办与轨迹按本轮计划实际需要的只读范围读取，删除固定「会议延期」开场与通用「核对差旅信息」。
+- [x] 提示词拆分：系统提示只讲本轮角色与边界，员工公开回复指令单独下发给服务端，不进入诊断与对外事件；`compactTripContext` 保留最近完整问答、按 token 上限丢弃最旧轮次，并在模型历史中显式声明省略条数。
+- [x] 新增迁移 `018-consultation-links.sql`，`session-tree.ts` 新增 `ensureConsultation`：来源分支与 Run 授权校验、`expectedRevision`、头 CAS、复用同来源版本子分支、继承 tripId 但不复制试算/检查点；`demo_run_one_active` 与 `ACTION_CHANGED` 未放宽。
+- [x] 新增 `POST /api/sessions/:id/consultations`，等待审批或可编辑试算上的追问进入子分支，来源分支的 head、`latestRunId`、待审动作、待办与可提交状态保持不变；前端待审状态非「替换」类追问改走该接口。
+- [x] 对话内卡片：新增 `trip_summary` 与 `progress_inbox`（`protocol.ts` → `RunBlock.vue` → 服务端输出），问行程/看预算先给行程概览，查进度先给待办收件箱；显式决策与住宿临时计算器保留为输入区上方只读面板，不产生 Run。
+- [x] 检查：`pnpm typecheck` 通过；`pnpm test` 84/84；`node --test apps/web/test/demo.test.mjs` 12/12（含新增「已结算试算后的追问进入受保护子分支」隔离用例）；`node --test apps/web/test/live-harness.test.mjs` 1/1；`pnpm build` 通过；`pnpm test:e2e` 34/34（并行跑 AI 控制台 Eval 用例偶发超时，单独重跑通过）。
+- [ ] 后置：`/trips` 目前进入子分支后只呈现子分支历史，来源分支的待审卡片以服务端摘要返回但尚未在同一时间线合并展示；待 03 的会话视图一并补齐。
+
+### 03 流式渲染与交互卡片
+
+- [x] 新增 `apps/web/app/composables/useStreamingText.ts`：按 grapheme 分段、逐帧揭示真实正文，基线 45 字/秒、积压超过 80 字自动加速、完成事件后约 180 ms 内对齐全文；历史、回放、快照恢复与 `prefers-reduced-motion` 直接显示；逐字层 `aria-live="off"`，阶段与最终回答仍由读屏区域播报。
+- [x] `Workspace.vue` 按快照中的真实消息驱动回放：首次出现区分 live 与历史；增量只更新同一 messageId，完成事件即时对齐，不重放、不重发问题。卡片沿用既有事件顺序随到达渲染，正文与卡片不互相等待。
+- [x] 服务端公开文本来源收窄：`harness.ts` 只在消息结束且不含工具调用时回传正文，`demo-runtime.ts` 按 revision 写入 `message.delta`（同一 replyId）；试算结论仍由服务端按核验结果书写，规划与工具阶段不产生公开增量。
+- [x] 消息区统一滚动归属：贴合底部 72 px 内跟随，员工上滑即暂停并显示「回到最新」；不再新增第二套滚动监听。
+- [x] 检查：`pnpm typecheck` 通过；`pnpm test` 84/84；`pnpm build` 通过；`pnpm test:e2e ai-console.spec.mjs employee.spec.mjs trip-comparison.spec.mjs` 16/16。
+
+### 03T 调用级轨迹
+
+- [x] 新增 `packages/ai-core/src/trace.ts`（`Observation`、`observationSpanId`）与包导出；`harness.ts` 在每次真实模型调用记录开始、首个公开片段、结束与用量，父节点为所属 revision；Mock 调用不产生观测。
+- [x] 新增迁移 `020-trace-calls.sql`（`demo_trace_calls`，主键 tenant+trace+span，按资源与开始时间索引）与 `server/lib/trace-recorder.ts`：白名单投影时间和整数用量，不保存提示词、请求头、Cookie、原始响应或自由文本；迟到心跳不覆盖终态，重启把未闭合调用标为已中断且不补造结束时间。
+- [x] `packages/shared/src/ai.ts` 的 `TraceSpan` 增加 `user_input|llm|render` 类型与 `attempt/firstPublicAt/inputTokens/outputTokens/totalTokens/cacheReadTokens/cacheWriteTokens`；`server/lib/ai-trace.ts` 优先合并调用级节点并挂在对应 revision 下，运行已结束时把孤立 running 标为 interrupted。
+- [x] `Trace.vue` 增加调用节点标签、尝试序号、首片段延迟、输入/输出/合计 Token 与缓存读；未采集用量明确显示，不按 0 计。
+- [x] 检查：`pnpm typecheck` 通过；`pnpm test` 84/84；`node --test apps/web/test/trace-recorder.test.mjs` 2/2（白名单、终态不覆盖、重启标注）；`node --test apps/web/test/demo.test.mjs` 12/12；`node --test apps/web/test/live-harness.test.mjs` 1/1；`pnpm build` 通过；`pnpm test:e2e ai-console.spec.mjs employee.spec.mjs trip-comparison.spec.mjs` 16/16。
+- [ ] 后置：计划中的 `/api/ai/trace/sessions`、`/sessions/:id/turns` 稳定游标与四列 Explorer/火焰图/Inspector 尚未拆分，当前仍在既有单 Run 瀑布页内呈现调用节点；制度与凭证通道的调用观测待后续切片接入。
+
+### 04 统一交互组件
+
+- [x] 新增 `apps/web/app/components/ui/Choice.vue`（`<UiChoice>`）：基于 Reka UI `Select`，保留 string `v-model`、`label`、`options`、`placeholder/disabled/loading`；内部把空字符串「全部」映射为哨兵键再还原，避免 Reka 拒绝空 `SelectItem` value 的崩溃。
+- [x] 首批迁移真实消费者：`components/ai/Trace.vue` 类型/模式/状态 3 处保留「全部」与深链参数；`components/agent/Branches.vue` 检查点与对比分支 2 处（对比项保留空值=未选择）；`components/trip/Propose.vue` 试算方案 1 处（值与上方卡片共用 calculationId）；`components/trip/Steering.vue` 调整类型与方案 2 处（切换类型清理失效字段，保留原值键）。
+- [x] 更新对应用例的事件驱动交互：`trip-comparison.spec.mjs`、`trip-approval.spec.mjs`、`reimbursement.spec.mjs` 从 `selectOption` 改为点击触发器再点选项；用例继续断言提交载荷与只读/空值语义。
+- [x] 检查：`pnpm typecheck` 通过；`pnpm test` 86/86（含 03T 的 2 条轨迹白名单用例）；`pnpm build` 通过；`pnpm test:e2e` 34/34。
+- [ ] 后置：`Decision.vue`（Radio Group）、`policy/Stay.vue`（Select + Toggle Group）、`pages/home.vue`（行程 Combobox + 城市 Select）、`ReceiptPrecheck.vue`（4 处）、`finance/index.vue`、`policies.vue`（4 处）、`ai/Replay.vue`、`ai/Eval.vue`（5 处）、`ai/Sandbox.vue`（7 处）尚未迁移；`TravelChoice`/`TravelDate`/`MoneyField`/`StatusNotice` 组合与 `/__dev/ui` 开发样例页、裸控件审计也留待后续。迁移时保持 0、空字符串、数字与字符串同形值的区分（见 04-interface.md B/C 表）。
+
 ## 开发边界与后置项
 
 MVP 发布以切片 0 的探针和切片 1、2、3A、3B、4、5、6 的实际验证记录为准。后置项包含账号体系扩展、多租户部署运维、真实支付与订改签、税务验真、正式政策发布流程、SQLite 向量原生扩展、独立观测服务、评测集扩充与更广泛实验。把模型配置、公司制度发生日口径和线上备份/数据留存作为真实租户接入前的核验项。
 
 切片 0 的本机 Mock 验证允许进入切片 1。目标部署、Live 和企业容器门槛按第 0 节待验项逐个补齐。正式评测与端到端发布证据按切片 6 记录。
+
+## 2026-12-14 · 差旅助手 02–05 继续实施
+
+- [x] Live 自由发言先调用模型生成严格计划，限定工具后再回答。近轮按问答对压缩，长文本保留首尾并标记截断；已绑定行程切换需在新会话确认。受保护追问保留来源轮与状态，可返回原记录。
+- [x] 无业务事实的公开回复采用模型正文增量，服务端先按句投影后落库。合成提供方门闩在结束前收到两段相同消息 ID 的正文。业务数据先展示授权卡，文本以受控事实和模型选定的解释重点生成。
+- [x] 增加会话搜索、置顶、改名、历史分页、引用、编辑、重答与关联记录，合并正文和卡片。引入 Reka UI 对话组合、字素播放及恢复、取消和滚动控制。
+- [x] 调用工作台增加会话和轮次分页、调用树、火焰图、详情页签与实时轮询。差旅、制度向量/重排、视觉识别记录真实请求的白名单观测；无权账号受服务端能力控制。
+- [x] 业务模板的原生 select 已迁移。增加类型化选择、日期、金额、提示、可调宽栏及开发样例页。引入 `vue-sonner 2.0.9`，其余版本沿用锁文件。对照参考为 [Nuxt 安装](https://www.shadcn-vue.com/docs/installation/nuxt)、[AI Elements](https://www.shadcn-vue.com/docs/ai-elements)、[组件目录](https://www.shadcn-vue.com/docs/components)，查阅日期 2026-12-14。
+- [x] 对话中可选行程、添加文件、上传、打开当前凭证核对和报销面板，复用预检、订正、草稿及确认命令。增加引用卡与本人进度 API。对话上传采用本地提取和人工核对。
+- [x] 锁定 Node 24.19.0、pnpm 12.8.1，`pnpm typecheck`、`pnpm build`、`pnpm test` 86/86、`pnpm test:e2e --workers 2` 36/36 通过。E2E 使用本机 Chrome、隔离库和 Mock 进程。生产构建保留既有 CSS 弃用和 Rollup 注释提示。
+- [x] 在独立合成库运行真实模型烟测。差旅试算、制度检索、合成票面识别通过。办公两轮连续改写通过，每轮产生 6 个正文增量，未绑定行程。此为单次合成验证。
+- [x] 02 余项检查（2026-12-15）：`pnpm typecheck` 通过；`pnpm test` 92/92；`pnpm build` 通过；`node --test apps/web/test/{mixed-consult,candidate-resume,cross-branch-followup}.test.mjs` 3/3（混合制度+费用同一回答、制度工具在 Mock 与 Live 共用、正文增量与终稿一致；自然语言候选恢复原问题；同一来源第二次追问继续同一受保护分支且来源 head/待审动作不变）；`pnpm test:e2e apps/web/test/trip-approval.spec.mjs` 4/4（含替换前差异预览与撤回重算）；全量 `pnpm test:e2e` 47/48，唯一失败为并行负载下的 30s 超时，单文件重跑 4/4 通过（`trip-approval` 的概览卡严格模式歧义已改为取最新卡片）。新增测试落在独立端口，避免与 `live-harness` 的 4241 冲突。
+- [x] 按原始计划补齐 02 余项：Mock 与 Live 共用 `search_policy` 只读工具，混合「制度 + 费用」问题在同一条回答里先给适用条款、再给本轮授权读到的预计费用/批准预算/剩余；自然语言指代（如「深圳那趟」）在来源追问缺失行程时用上一轮候选精确匹配并恢复原问题；同一来源的第二次追问继续落在同一受保护分支，来源 head/待审动作不变；替换待审申请前先读取冻结载荷展示差异面板（当前待审方案、申请金额、返程日期、是否需财务批准、本次调整），确认后先刷新来源 head 再走 `replaceActionId` 事务；业务正文只投影服务端已核验事实与模型选定的解释枚举，未识别重点时回退到核验摘要，不编造原因。
+- [x] 03T 本轮收口：筛选区日期与模型标识改用 `UiTravelDate`/`UiInput`（无裸日期输入）；轮询刷新只替换失联节点，人工选中的节点/视图/面板保持不变；1024–1439 用两栏返回层级、更窄逐栏推进，1440 以上四栏可独立滚动与调宽；`pnpm test:e2e apps/web/test/ai-console.spec.mjs` 6/6（含筛选、火焰图与详情页签）。
+- [ ] 03T 后置：节点输入输出的完整采集仍受工具白名单字段限制；生产留存/清理策略与开发样例页的 iframe 全尺寸走查未完成。
+- [x] 04 本轮审计：`apps/web/app` 已无原生 `<select>`；调用工作台筛选改用 `UiTravelDate`/`UiInput`；业务模板统一 `UiChoice/UiInput/UiTravelDate/MoneyField/UiButton`；`/__dev/ui` 开发样例页与 `tools.spec`/`ai-console.spec` 覆盖主要组合。仍存 68 处原生 `<button>`（多为表格内文本操作与页签）和复选框/时间/数字输入（policies 试算、home 速查、Steering 报价与日期外的控件、Decision、Quote、规划清单）。
+- [ ] 04 后置：逐项把剩余原生按钮、复选框、时间与数字输入迁移到统一原语，并按 72 项清单补齐组合、状态、手机交互与页面验收；当前清单未逐项逐条签字。
+- [x] 05 本轮验证：`pnpm test:e2e apps/web/test/receipts.spec.mjs` 6/6（对话内一次上传两份、识别后批量核对、未计入/已计入列表、订正凭证下拉与「上一份/下一份」轮播、切到「报销与补件」嵌入真实报销表单）；`reimbursement.spec.mjs` 2/2（提交→财务退回补件→员工补件→二次提交→批准）；`receipts.test.mjs` 2/2 与 `receipt-precheck.test.mjs` 2/2（上传幂等、重试过期 409、订正版本冲突 409）。切换行程使用「清空并切换」确认，订正表单在切换前保留未保存字段。
+- [ ] 05 后置：真实资料外发范围依 D4 与企业真机；票夹/返程缺票清单与 07 工具中心的联动走查仍不足。
+
+### 06 规划草稿箱与导出
+
+- [x] 新增 `packages/shared/src/plan.ts`：`PlanBody/PlanItem/PlanCheck/PlanRef` 严格 schema、`PlanSummary/StoredPlan/PlanExportView`、请求与预览导出 schema、`emptyPlanBody/planDayCount/planDayDate`，并在 `AgentUIBlockSchema` 增加 `plan_outline` 卡片（引用同一 `planItemSchema`）；`packages/shared/package.json` 增加 `./plan` 导出。
+- [x] 新增迁移 `022-travel-plans.sql`（`demo_travel_plans`：owner、version、body_json json_valid、trashed_at，按 owner+trashed+updated 索引）与 `server/lib/plan-store.ts`：列表稳定游标（变化返回 409 `PLAN_LIST_CHANGED`）、新建/复制（重建条目与清单 ID、清空勾选与制度引用、verified 降级为 suggestion、标题加副本）、保存/改名/移入回收站/恢复（`expectedVersion` CAS，409 `VERSION_CHANGED`/`PLAN_TRASHED`，404 `PLAN_NOT_FOUND`），全部按租户+员工过滤。
+- [x] 新增 `server/api/plans/*`（`index.get/post`、`[id].get/patch`、`[id]/preview.post`、`[id]/export.post`）：写请求走 `writeOnce` 幂等；预览返回脱敏导出视图、`previewHash` 与 ICS 生效/跳过计数；导出复验版本与哈希，失效返回 409 `EXPORT_STALE`。
+- [x] 新增 `server/lib/plan-export.ts`：`buildExportView`（个人备注按 `includeFields` 控制）、`previewHash`、`exportFilename`；PDF 1.4 使用内置 CID 字体 STSong-Light（A4 可搜索中文、重复页眉、页脚页码、水印与自动换行）；DOCX 以 fflate 生成原生 OOXML 标题/段落/表格/清单（无图片、无宏）；ICS 使用 Asia/Shanghai VTIMEZONE、稳定 UID、`SEQUENCE=version-1`、全天事件 `DTEND` 为次日、无确定日期条目跳过并返回计数、行折叠。
+- [x] 新增 `server/lib/plan-outline.ts` 并接入 demo-runtime：`goal=plan` 的新对话输出 `plan_outline` 卡片（城市/日期/天数/默认出发前清单），不要求正式行程、不读取行程业务数据、不写入业务实体；`RunBlock.vue` 渲染 `PlanOutline`，「存为规划草稿」使用卡片实例幂等键 POST /api/plans 后跳转草稿编辑。
+- [x] 新增 `app/composables/usePlanEditor.ts` 与 `app/components/plan/{Outline,DayEditor,PackingList,Preview,PlansPanel}.vue`，接入 `profile.vue` 的 `tab=trips&section=plans`：回收站/新建/打开/复制/移入回收站/恢复；标题、城市、起止日期、按天分组（上移/下移/跨日移动/复制/删除/撤销）、出发前清单（勾选/改名/新增/删除/复制未完成项）、预览与导出（重新生成预览、包含备注选项、ICS 计数、下载、`EXPORT_STALE` 提示）；冲突时重载/另存副本/复制内容；离开前先保存并提示。
+- [x] 检查：`pnpm typecheck` 通过；`pnpm test` 86/86；`pnpm build` 通过；`node --test apps/web/test/plan-draft.test.mjs` 2/2（API 生命周期/幂等/CAS/预览/三格式/复制/回收站/越权，以及新对话规划草案不绑定行程）；`pnpm test:e2e apps/web/test/plan.spec.mjs` 4/4（新建草稿→保存→预览→下载 PDF→返回列表；新对话规划→存为草稿→编辑区）。PDF 中文经 `unpdf` 抽取核对，DOCX 校验 ZIP 头与 content-type，ICS 校验生效/跳过计数。
+- [ ] 后置：`.ics` 导入真实日历应用、长文档多页 PDF 与宽表格换行、DOCX 在 Word 中的实际渲染、同一草稿并发冲突的浏览器流程尚未逐项走查；工具中心（07）与对话凭证（05）的衔接见后续条目。
+
+### 07 工具中心与员工旅程
+
+- [x] 新增 `packages/shared/src/tools.ts` 与 `./tools` 导出：17 个工具目录（行前/途中/报销、`needs`、`placement`、关键词、图标）、个人记录创建/更新 schema、收藏引用 schema 与统一搜索 schema；`/tools` 页面使用搜索、当前行程选择、收藏/最近、分组锚点与右侧面板参数 `tool`。
+- [x] 新增迁移 `023-personal-tools.sql`（`demo_personal_trip_items`：本人行程/类型/版本/金额/业务日，核对项唯一约束；`demo_me_shortcuts`：本人资源引用、置顶、最近打开），`server/lib/personal-tools.ts` 与 `/api/me/trip-items`、`/api/me/shortcuts`、`/api/me/search` 路由：全部按租户+员工过滤，核对项去重，更新走 `expectedVersion` 与幂等键，收藏目标失效时过滤。
+- [x] 新增 `app/lib/travel-tools.ts`、`app/pages/tools.vue` 与 `app/components/tools/{ToolGrid,ToolPanel,PersonalNote,ChangeChecklist,SharePreview}.vue`：桌面侧栏独立「工具中心」入口，手机底栏保持四项；首页、个人中心与输入区「＋」菜单接入；工具覆盖下一站、交通与酒店、地图、行程备注、帮助、变更核对、天气（未接入如实说明）、个人消费速记、票夹、缺票补件、进度、说明与分享、差标与预算；规划类工具跳转草稿箱/新建草稿。
+- [x] 扩展 `CommandPalette.vue`：加入工具中心静态入口、17 个工具搜索项、本人规划草稿，以及 200ms 防抖的 `POST /api/me/search`（取消过期结果、输入法组字不触发）；`/api/me/search` 只返回本人可访问的工具/行程/会话/制度/草稿。
+- [x] 检查：`pnpm typecheck` 通过；`pnpm test` 88/88；`pnpm build` 通过；`node --test apps/web/test/personal-tools.test.mjs` 1/1（个人记录/核对去重/版本/撤回/跨租户与同租户其他员工 404/收藏/统一搜索）；`pnpm test:e2e apps/web/test/tools.spec.mjs` 4/4（双端收藏→面板→记个人消费→刷新保留；输入区「＋」工具中心入口）；`pnpm test:e2e` 包含 receipts/showcase 选择器同步后通过（40+4，详见后续整轮记录）。
+- [ ] 后置：天气与交通动态的真实数据源（依赖 08）、工具卡片的完整键盘走查与 320px 极窄屏验收、个人记录在 05 对话凭证/补件流程中的复用验证尚未逐项完成。
+
+### 04 交互补充 · 聚焦与选中边框
+
+- [x] 共用表单控件、聊天输入区与工具搜索在聚焦时只改变原边框颜色。方案卡、财务选中项及评测图表取消外扩描边，保留可见键盘焦点。规范同步至 DESIGN §2 与 04。
+- [x] Node 24.19.0、pnpm 12.8.1 下，8 项 API 与轨迹定向检查、`pnpm typecheck`、`pnpm build` 和桌面/移动 `pnpm test:e2e tools.spec.mjs trip-comparison.spec.mjs --workers=2`（14/14）通过。浏览器使用本机 Chrome 与隔离 Mock 库。全站逐页视觉走查待下一轮。
+
+### 10 交互精细化打磨与 UI 一致性收口（2026-12-17）
+
+- [x] 依据 [10-ui-polish.md](docs/superpowers/plans/2026-12-13-travel-assistant/10-ui-polish.md) 完成五批次交互与界面打磨：`main.css` 增补 `--success-soft`/`--pending-soft`/`--risk-soft`/`--coral-border`/`--coral-surface`、`.skeleton-line` 与 `visualViewport` 软键盘高度联动；`AdaptivePanel` 与 `Choice` 通过 `provide/inject` 自动防嵌套抽屉；`profile.vue`、`policies.vue`、`Workspace.vue` 与 `PlansPanel.vue` 统一为 Reka UI `Tabs`；`ConversationMessage.vue` 支持闭合段落渐进 Markdown 渲染；`PromptInput.vue` 支持自适应多行增高、字数提醒及粘贴文件唤起 `ReceiptComposer` 预览；`Workspace.vue` 支持首轮乐观占位与桌面双侧栏折叠；`Branches`、`SessionList`、`RunBlock`、`CommandPalette`、`default.vue`、`home.vue`、`auth.vue`、`DayEditor.vue`、`finance/index.vue` 与 `ToolPanel.vue` 完成视觉降噪、分组滚动、紧凑时间轴与键鼠检视收口。
+- [x] 检查：`pnpm typecheck` 通过；`pnpm build` 通过（保留既有 CSS 弃用与 Rollup 注释提示）；`pnpm test` 95/95 通过（含新增多页 PDF / OOXML / RFC 5545 ICS 验证）；`pnpm eval --split all --mode mock` 72/72 通过（E4 108/108）；`pnpm test:e2e --workers=4` 52/52 通过（Mock 隔离库，覆盖桌面 1440×900 与移动 390×844，含 `employee.spec.mjs`、`showcase-ui.spec.mjs` 与 `plan.spec.mjs` 新增断言）。同步更新 `DESIGN.md` 与 `README.md`。
+
+### 04–08 界面交互收口、并发与导出验证及外部动态接入 · 2026-12-17
+
+#### 前后对照与走查收口
+
+| 范围 | 优化前现状 | 收口后实现 |
+|---|---|---|
+| 全局令牌与聚焦边框 | Tailwind v4 默认裸 `border` 回退 `currentColor`；部分按钮/卡片/矩阵/火焰图使用 `outline-2`/`outline-1`/`shadow-xs` | `main.css` 基线统一 `--border`；`Button`、`Choice`、`TravelDate`、`Scenarios`、`Trace`、`TraceFlame`、`VizRuleHeatmap`、`finance/index`、`Document` 统一为聚焦/选中只改 1px 边框色（无外扩光晕），无框按钮保持 1px 内描边 |
+| 差旅对话与表单控件 | `Clarification`/`Steering` 含裸 `<input type="date">` 与报价输入；`Branches` 对比双列在 320px 易挤压；`Scenarios` 选定态与未选态均为描边按钮 | 统一为 `UiTravelDate`/`UiMoneyField`；`Branches` 改为 `grid-cols-1 sm:grid-cols-2`；`Scenarios` 选中方案切换为主色填充；`Workspace` 移动端顶栏收紧且 `staleContext` 使用 `UiStatusNotice` |
+| 移动端顶栏与快捷检索 | `<640px` 隐藏快捷检索按钮；`CommandPalette` `Enter` 未拦截输入法组字 | `layouts/default.vue` 在 `<640px` 增加快捷检索图标按钮；`CommandPalette` 增加 IME `isComposing`/`229` 守卫、1px 选中边框与 94vw 窄屏约束 |
+| 凭证、票夹与补件联动 | 对话内 `SupplementChecks` 的「补充凭证 →」指向不存在的 `#receipt-upload`；工具中心 `wallet` 仅列文件名、`missing` 仅看进度的正则过滤 | `SupplementChecks` → `Reimbursement` → `ReceiptComposer` 联动直切「上传原件」页签；`wallet` 接入 `receipt-precheck` + 状态筛选 + 异常/重复提示 + 单件重试 + 深链 `/trips/:id?attachment=<id>#receipt-precheck`；`missing` 聚合退回必补/预检缺件/未关联凭证；`ReceiptPrecheck` 增加字段定位激活态边框 |
+| 规划草稿并发与导出 | `usePlanEditor.saveAsCopy()` 冲突时误传旧 `copyOf` 导致再次 409 且丢弃本地未保存编辑；`DayEditor`/`PersonalNote`/`home`/`policies`/`Sandbox` 在 320px 下多列挤压；ICS 超长 UUID `UID` 未折行 | 冲突时「另存为副本」直接保存当前本地编辑内容并同步 URL；`Preview` 在预览/导出前先刷写 `dirty` 修改；`plan-export.ts` 对 `UID` 应用 `foldIcs`；`320px` 下表单与工具网格均切换单列防挤压 |
+
+#### 08 外部动态与站内提醒
+
+- [x] 新增 `packages/shared/src/trip-updates.ts`（`UpdateEnvelope<T>` 联合类型、`TripUpdatesProjection`、`TripUpdatesQuerySchema`）与 `./trip-updates` 导出；新增迁移 `024-trip-updates.sql`（`demo_trip_updates_cache` 按租户/行程/版本/通道/航段/来源隔离缓存与前次快照）。
+- [x] 新增 `apps/web/server/lib/trip-updates.ts` 与 `GET /api/trips/:id/updates`：校验本人行程授权、允许域名白名单、出站零 PII/凭据、同请求并发合并、航段去歧义（0 个或多个返回 `ambiguous` 而不发外部请求）、两次有效记录比对才标 `changed: true`、限流/故障降级返回 `stale` 缓存；未配置通道直接返回 `unconfigured` 且零外部请求。
+- [x] 新增 `apps/web/app/components/tools/TripUpdates.vue`，接入 `/tools?tool=weather`、`/trips/:tripId` 与 `/home`（含可调提前量提醒与本人核对持久化，明确不代表外部订单确认）。
+- [x] 实测结果（Windows x64、Node `24.19.0`、pnpm `12.8.1`、Chrome `158.0.8127.108`）：
+  - `pnpm typecheck` 通过；`pnpm build` 通过（保留既有 CSS sourcemap 弃用与 Rollup 注释提示）。
+  - `pnpm test` 94/94 通过（含新增 [trip-updates.test.mjs](apps/web/test/trip-updates.test.mjs) 验证未配置隔离、越权 404、多/零航段 `ambiguous`、二次变更检测、429 降级 `stale` 与零 PII 请求）。
+  - `pnpm test:e2e --workers=2` 52/52 通过（含 `plan.spec.mjs` PDF/DOCX/ICS 三格式下载与双窗口 409 冲突「另存为副本」保留本地修改、`tools.spec.mjs` 08 未配置提示与 320px 溢出、`showcase-ui.spec.mjs` `TRIP-002` 票夹与退回补件联动）。
+  - 全站 11 个页面路由在 `320px`、`390px` 与 `1440px` 视口实测（33/33 组合）`scrollWidth === viewportWidth`，零横向溢出。
+  - 真实外部数据源 Smoke：在生产构建产物启用 `NUXT_UPDATES_WEATHER_PROVIDER=open-meteo` 实测 `GET /api/trips/TRIP-001/updates` 返回 `200`，`weather.state === 'ready'`（`Open-Meteo (Asia/Shanghai)`，`深圳 2026-12-01..12-03` `19.1–31.4°C`），`flight` / `rail` 因未配置企业实时接口明确显示 `unconfigured`。
+- [ ] 后置：航班/铁路真实企业供应商 API 凭据与合约条款、企微/飞书真机容器软键盘及目标 HTTPS 代理部署仍按第 0 节待验项保留。
+
+---
+
+## 下一阶段 · 产品化与生产交付规划（2026-12-18）
+
+- 后续产品级打磨与生产上线落地路线已沉淀至 [2026-12-18-product-delivery/README.md](docs/superpowers/plans/2026-12-18-product-delivery/README.md)，分为零外部依赖的 **Track A（规划转立项、智能票夹归集、打印样式、财务批量合规初审、重复举证对比与失败样本回流 Eval）** 与 **Track B（多级审批矩阵、税务验真、ERP 打款、主动推送/交通源、制度发布流、真实票据评测与目标主机上线；其中企业真实身份 SSO 与组织同步已确认暂不实施）**。
+
+## 2026-12-18 · 发布前复验、Eval 超时定位与导出/部署演练
+
+基于基线提交 `95a70c2` 加当前未提交工作区，Windows x64、Node `24.19.0`、pnpm `12.8.1`、Nuxt `4.7.1`、Nitro `2.14.0`、系统 Chrome `158.0.8127.108`。保留 `main.css` 与各表单/卡片组件既有 1px 贴边聚焦与选中边框规范。
+
+- [x] **定位并修复全套测试下 Eval 偶发超时：**
+  - `apps/web/server/lib/ai-eval.ts` 子进程原缺少 `PROMPTFOO_CONFIG_DIR`、`TEMP`/`TMP` 与 `PROMPTFOO_DISABLE_TELEMETRY`/`SHARING`，并发时在 Windows 下落回共享临时目录；`apps/web/server/api/_probe/eval.post.ts` 亦补齐 `PATH`/`TEMP`/`TMP` 并放宽探针超时至 `45_000 ms`。
+  - `apps/web/test/ai-console.test.mjs` 轮询窗口由 `60 × 250 ms`（15s）放宽至 `160 × 250 ms`（40s）；`apps/web/app/components/ai/Eval.vue` 增加轮询防重入（`polling` 守卫，`600 ms` 间隔）；`apps/web/test/ai-console.spec.mjs` 放宽至 `90_000 ms` 以应对 4-worker 并行跑三轮评测的 CPU 竞争。
+  - `apps/web/test/run-budget.probe.mjs` 补齐两阶段 `planTurnWithModel` 意图规划 JSON 桩（`1` 轮意图规划 + `7` 轮工具循环 = `8` 轮总上限），单次复跑通过：模型工具 7 轮、独立请求超时 `15186 ms`、Run 总预算 `60209 ms`。
+- [x] **全量构建与回归通过：** `pnpm typecheck` 通过；`pnpm build` 通过（保留既有 CSS sourcemap 弃用与 Rollup 注释提示）；`pnpm test` **95/95** 通过；`pnpm eval --split all --mode mock` **72/72**（E4 108/108、`pass@1=1`、`pass^3=1`，缺失断言 `0`）；`pnpm test:e2e --workers=4` **52/52** 通过（桌面 `ai-console` `26.4s`、移动 `22.8s`）。
+- [x] **Word 实际打开、长 PDF 排版与 ICS 结构复验：**
+  - 在 `apps/web/test/plan-draft.test.mjs` 固定 10 日 30 项含超长编号与特殊符号的回归用例：`unpdf` 实测多页 PDF 含重复页眉与逐页页码且中文可检索；`fflate` + `saxes` 验证 OOXML 5 份 XML 完整且含 10 张每日表格；ICS 验证严格 `CRLF`、UTF-8 每行 `<= 75` 字节折行、`Asia/Shanghai` `VTIMEZONE`、全天次日 `DTEND` 与分隔符转义。
+  - 本机使用 Microsoft Word（`Office16/WINWORD.EXE` COM，`OpenAndRepair=false`）实际打开导出的 10 日 `.docx`，零修复弹窗报错，渲染 5 页、10 张可编辑表格、290 段并读出单元格完整长标题。
+- [x] **本机 HTTPS 部署与备份恢复演练：** 运行 `node apps/web/test/deployment-rehearsal.mjs` 通过：回环 HTTPS（`https://127.0.0.1:52290`）`capture` 首帧 `15 ms`、无编号心跳 `15017 ms`、游标补发序号 `15`；重启与独立备份恢复 `WAL`、`integrity_check` 与 `foreign_key_check` 均为 OK；`production` 闭锁态健康检查通过且演示登录与探针均已关闭。
+- [ ] **未验项（缺外部凭据或目标环境）：**
+  - 本机 Outlook 未配置有效 MAPI 邮件配置文件，未能完成 `.ics` 在真实桌面日历客户端内的交互式导入确认（当前已通过严格 RFC 5545 与 75 字节折行、转义单测）。
+  - 尚无目标 Linux 主机、正式 HTTPS 反向代理与域名证书，未在外部代理上复跑 `deployment-smoke.mjs capture/restore/production`。
+  - `.env` 仅配置 `NUXT_UPDATES_WEATHER_PROVIDER=open-meteo`，缺少企业航班、铁路实时接口凭据与合约；缺少物理真机及企微/飞书测试租户，真机软键盘与企业容器回跳待目标条件就绪后补验。
+
+---
+
+## V2 产品化改造任务进度（2026-12-22 · 重执行轻测试）
+
+完整规格与排查记录见 [06-v2-product-refinement.md](docs/superpowers/plans/2026-12-18-product-delivery/06-v2-product-refinement.md)。**推进策略**：各阶段优先完成功能闭环，执行者仅跑轻检查（`pnpm typecheck` + 本阶段核心单测）；**本对话统一负责后续各阶段验收、全量回归与勾选回填**。
+
+- **前期排查结论（已核对）**：最新迁移为 `024-trip-updates.sql`，后续按 `025`→`028` 顺延（Track B 移至 `029`→`030`）；`@travelflow/web` 已内置 `fflate 0.8.3`、`saxes 6.0.0`、`unpdf 3.0.0` 可直接支持数电 XML/OFD/PDF 解析与最小导账文件生成；本地二维码需引入轻量纯 JS 实现或依赖（禁假图）；已砍掉 ESG 碳排与 AI 治理自证包，出差小结改为可选 1 句话备忘，SSO/组织同步继续暂缓。
+
+| 阶段 | 状态 | 核心功能范围（粗粒度） | 对应迁移 | 执行期轻检查 | 主对话验收 |
+|---|---|---|---|---|---|
+| **Phase 1（P0）· 高频痛点与防坑闭环** | `[x]` 已验收（带 3 项小修进 P1） | ① 数电 XML/OFD/PDF 本地解析 + 微信/支付宝账票模糊配对 + 红冲替换；② 打车成对水单强校验（`INCOMPLETE_PAIR`）+ 退改签 `refund_fee` 分离；③ 个人垫付/对公月结混排拆账 + 确定性出差津贴按天计算；④ 万能甩票入口 + 规划草稿一键转立项 + 弱网重试队列；⑤ 手机 Split-Thumb 单手核票 + 左滑快捷 + `Context Pill Rail`；⑥ 财务 5 项异常画像 + 绿灯批审与随机抽检锁 + 重复并排对比 + 结构化退单凭证批注；⑦ 财务 AI 预审简报条（快照直出）+ VLM 置信度与定位联动 + 受保护分支冻结条与业务命名 | `025`、`026` | `pnpm typecheck` 通过；`pnpm build` 通过；`pnpm test` **105/105** 通过（含 10 条 V2 新用例与构建边界检查） | **2026-12-22 验收通过**；待 Phase 2 顺手修复 3 项细节：① `risk.ts:102` 的 `1n`/`2n` BigInt 字面量 esbuild 警告；② `batchPreReviewCases` 补写单笔 `demo_reimbursement_audit`；③ `AllowanceCalculator.vue` 裸 `datetime-local` 换为 `UiTravelDate` + 时间输入及 `ReceiptPrecheck` 票面/表单比例微调至更贴近 35%/65%（另记：当前 `AiAuditBrief` 为纯确定性快照直出模式，安全零幻觉） |
+| **Phase 2（P1）· 视觉亮点、最后 1 公里与配置化** | `[ ]` 执行中 | ① 顺手修复 Phase 1 遗留 3 项细节；② 首页 `Trip Passport` 7:3 主视觉 + 物流式报销进度条 + `Tabs` 滑动底条/`Delta Pulse`/印章蜕变动效；③ 闪亮开票抬头卡（本地 SVG 二维码）+ 月度关账倒计时；④ `@media print` 标准贴票封面 + 可配置 Excel/CSV 导账模板（含可选 1 句话备忘）；⑤ 可视化差标/津贴/抬头/关账日/抽检率配置后台；⑥ 多级审批链 + 代理转交（沿用现有账号表，不做 SSO）；⑦ 生产去演示化 + 新租户 3 步冷启动轻引导 | `027`、`028` | `pnpm typecheck` + 审批链/配置/导账关键单测 | 待 Phase 2 完成后验收 |
+| **Phase 3（P2）· 运营看板、细节润色与总验收** | `[ ]` 待执行 | ① 财务消费/超标/退单原因分布看板 + 失败 Trace/订正 Diff 脱敏转 `dev` Eval 候选与通道健康；② 长列表分页 + 虚线发票空态拖入/粘贴 + 错误恢复收口 | 沿用 `026` | `pnpm typecheck` + 全量 `build`/`test`/`eval`/`test:e2e`（双端） | 本对话统一总验收 |

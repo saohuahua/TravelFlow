@@ -3,9 +3,9 @@ import { expect, test } from '@playwright/test';
 test('the agent compares the two scenarios and opens the exact policy cell after refresh', async ({ page }) => {
   let trajectories = 0;
   page.on('request', req => { if (req.url().endsWith('/trajectory')) trajectories++; });
-  await page.goto('/agent?trip=TRIP-001');
+  await page.goto('/trips?trip=TRIP-001');
   await page.getByRole('button', { name: '以 陈宇 登录演示' }).click();
-  await page.getByRole('button', { name: '会议延期两天，帮我看下行程受哪些影响', exact: true }).click();
+  await page.getByRole('textbox', { name: '差旅消息' }).fill('会议延期两天，帮我看下行程受哪些影响');
   await page.getByRole('button', { name: '发送消息' }).click();
   const compare = page.getByRole('region', { name: '方案对比' });
   const impact = page.getByRole('region', { name: '变更影响' });
@@ -35,9 +35,9 @@ test('the agent compares the two scenarios and opens the exact policy cell after
 });
 
 test('the employee can revise one hotel quote and recover the revised comparison after refresh', async ({ page }) => {
-  await page.goto('/agent?trip=TRIP-001');
+  await page.goto('/trips?trip=TRIP-001');
   await page.getByRole('button', { name: '以 陈宇 登录演示' }).click();
-  await page.getByRole('button', { name: '会议延期两天，帮我看下行程受哪些影响', exact: true }).click();
+  await page.getByRole('textbox', { name: '差旅消息' }).fill('会议延期两天，帮我看下行程受哪些影响');
   await page.getByRole('button', { name: '发送消息' }).click();
   const alternate = page.getByRole('region', { name: 'B · 协议酒店' });
   await expect(alternate.getByText(/3,460/)).toBeVisible();
@@ -57,9 +57,9 @@ test('the employee can revise one hotel quote and recover the revised comparison
 });
 
 test('a trip checkpoint opens a new branch and keeps the two comparisons separate', async ({ page }) => {
-  await page.goto('/agent?trip=TRIP-001');
+  await page.goto('/trips?trip=TRIP-001');
   await page.getByRole('button', { name: '以 陈宇 登录演示' }).click();
-  await page.getByRole('button', { name: '会议延期两天，帮我看下行程受哪些影响', exact: true }).click();
+  await page.getByRole('textbox', { name: '差旅消息' }).fill('会议延期两天，帮我看下行程受哪些影响');
   await page.getByRole('button', { name: '发送消息' }).click();
   const alternate = page.getByRole('region', { name: 'B · 协议酒店' });
   await expect(alternate.getByText(/3,460/)).toBeVisible();
@@ -73,7 +73,8 @@ test('a trip checkpoint opens a new branch and keeps the two comparisons separat
   await page.getByRole('button', { name: '重新试算' }).click();
   await expect(alternate.getByText(/3,500/)).toBeVisible();
   await page.getByRole('button', { name: '打开会话分支' }).click();
-  await page.getByLabel('对比其他分支').selectOption({ label: '主分支' });
+  await page.getByLabel('对比其他分支').click();
+  await page.getByRole('option', { name: '主分支' }).click();
   await expect(page.getByLabel('分支试算对比')).toContainText('3,460');
   await expect(page.getByLabel('分支试算对比')).toContainText('3,500');
   await page.getByRole('button', { name: '主分支', exact: true }).click();
@@ -81,7 +82,7 @@ test('a trip checkpoint opens a new branch and keeps the two comparisons separat
 });
 
 test('clarification applies the date and resolves an original ticket conflict in place', async ({ page }) => {
-  await page.goto('/agent?trip=TRIP-001');
+  await page.goto('/trips?trip=TRIP-001');
   await page.getByRole('button', { name: '以 陈宇 登录演示' }).click();
   const prompt = page.getByRole('textbox', { name: '差旅消息' });
   await prompt.fill('会议延期，但保留原机票');
@@ -96,14 +97,14 @@ test('clarification applies the date and resolves an original ticket conflict in
 });
 
 test('frozen budget and isolated late-return options stay read-only', async ({ page }) => {
-  await page.goto('/agent?trip=TRIP-001');
+  await page.goto('/trips?trip=TRIP-001');
   await page.getByRole('button', { name: '以 陈宇 登录演示' }).click();
   const prompt = page.getByRole('textbox', { name: '差旅消息' });
   await prompt.fill('会议延期两天');
   await prompt.press('Enter');
   await expect(page.getByRole('region', { name: '方案对比' })).toBeVisible();
   await prompt.fill('预算不超过3000元，同时保留原酒店，并且晚上十点前到家');
-  await prompt.press('Enter');
+  await page.getByRole('button', { name: '打开行程决策' }).click();
   const card = page.getByRole('region', { name: '行程决策' });
   await expect(card).toContainText('住宿最多 ¥50/晚');
   await expect(card).toContainText('缺少出发');
@@ -121,7 +122,7 @@ test('frozen budget and isolated late-return options stay read-only', async ({ p
   await expect(card).toContainText('¥2,925');
   await expect(card.getByText(/提交|生成确认单/)).toHaveCount(0);
   await prompt.fill('预算4000元');
-  await prompt.press('Enter');
+  await page.getByRole('button', { name: '打开行程决策' }).click();
   await card.getByRole('button', { name: '预览选中方案申请' }).click();
   await expect(page.getByText(/申请预览 ·/)).toContainText('3,460');
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy();

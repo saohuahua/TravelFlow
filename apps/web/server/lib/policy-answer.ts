@@ -2,12 +2,12 @@ import type { DatabaseSync } from 'node:sqlite';
 import type { Identity, PolicyRule, RetrievalUsage } from '@travelflow/shared/protocol';
 import type { PolicySnapshot, PolicySource } from '@travelflow/shared/policy';
 import { applicableVersion, decideStay, type Decision, type RuleContext } from '@travelflow/ai-core/policy/rules';
-import { createModelStudio, modelStudioIndex, type StudioUsage } from '@travelflow/ai-core/policy/model-studio';
+import { createModelStudio, modelStudioIndex, type StudioCall, type StudioUsage } from '@travelflow/ai-core/policy/model-studio';
 import { hashEmbedding, planQuestion, retrievePolicy, topicQuery, type Chunk, type RetrievalPort,
   type RetrievalStage } from '@travelflow/ai-core/policy/retrieval';
 import { createPolicyResolver, mockIndex, policyChunks, policyScope, readIndexVectors, saveIndexVectors, searchPolicyText } from './policy-store';
 
-type Config = { live: boolean; apiKey: string; workspace: string };
+type Config = { live: boolean; apiKey: string; workspace: string; onCall?: (call: StudioCall) => void };
 type Coverage = 'supported' | 'partial' | 'conflicted' | 'unsupported';
 const units: Record<PolicyRule['unit'], string> = { night: '晚', day: '日', trip: '次行程', segment: '段', item: '笔' };
 const fields: Partial<Record<keyof RuleContext, string>> = { cityTier: '出差城市或城市等级', level: '职级', subcategory: '费用子类' };
@@ -75,6 +75,7 @@ export async function answerPolicy(db: DatabaseSync, identity: Pick<Identity, 't
   let conflicts = 0;
   let gaps = 0;
   let degraded = false;
+  let retrievalSource: 'rule' | 'live' | 'mock' | 'local' = 'rule';
   const addSource = (source: PolicySource) => { if (!refs.has(source.anchorId)) refs.set(source.anchorId, source); };
   const addRuleSource = (rule: PolicyRule, date: string) => {
     const version = model.versions.find(({ versionId }) => versionId === rule.versionId);
@@ -117,6 +118,7 @@ export async function answerPolicy(db: DatabaseSync, identity: Pick<Identity, 't
       gaps += result.missing.length;
       if (result.missing.length) lines.push('其余问题未找到能支持结论的制度条款。');
       degraded = result.degraded;
+      retrievalSource = degraded ? 'local' : config.live ? 'live' : 'mock';
     } else {
       trace({ stage: 'filter', count: versions.length });
       trace({ stage: 'coverage', count: confirmed, candidates: [...refs.values()] });
@@ -128,5 +130,5 @@ export async function answerPolicy(db: DatabaseSync, identity: Pick<Identity, 't
   if (!lines.length) lines.push('现有制度没有支持这个问题的条款，暂时无法给出结论。');
   if (degraded) lines.push(config.live ? '实时检索降级，以上内容仅引用已核验的本地制度。' : '部分检索步骤不可用，以上内容仅引用已核验的制度。');
   const level: Coverage = conflicts ? 'conflicted' : confirmed ? (gaps || missing.size ? 'partial' : 'supported') : 'unsupported';
-  return { text: lines.join('\n\n'), level, refs: [...refs.values()], missing: [...missing.keys()], snapshotId: model.snapshot?.id };
+  return { text: lines.join('\n\n'), level, refs: [...refs.values()], missing: [...missing.keys()], snapshotId: model.snapshot?.id, retrievalSource };
 }

@@ -1,7 +1,21 @@
 <script setup lang="ts">
-import { receiptCategoryLabels, receiptEvidenceLabels, receiptKindLabels, reimbursementStatusLabels,
-  type ReimbursementAction, type ReimbursementDetail } from '@travelflow/shared/receipt';
+import {
+  auditRiskSignalLabels,
+  receiptCategoryLabels,
+  receiptEvidenceLabels,
+  receiptKindLabels,
+  reimbursementStatusLabels,
+  returnReasonCodes,
+  returnReasonLabels,
+  type AiAuditBriefPoint,
+  type ItemAnnotation,
+  type ReimbursementAction,
+  type ReimbursementDetail,
+  type ReturnReasonCode,
+} from '@travelflow/shared/receipt';
 import { errorStatus, money, moneyChange } from '~/lib/ui';
+import { CheckboxGroupRoot, CheckboxRoot, CheckboxIndicator } from 'reka-ui';
+import { Check } from 'lucide-vue-next';
 
 definePageMeta({ layout: false });
 useHead({ title: '报销稽核' });
@@ -13,10 +27,45 @@ const { data, error, refresh } = await useAsyncData(() => `finance-case-${id.val
 if (errorStatus(error.value) === 401) await navigateTo({ path: '/auth', query: { next: route.fullPath } });
 const { busy, failure, propose, resolve } = useReimbursementActions(refresh);
 const panel = ref<'review' | 'evidence' | 'policy'>('review');
+const financeGrid = useTemplateRef('financeGrid');
+const marks = ref([32, 72]);
+const sizes = computed(() => `minmax(0, ${marks.value[0]}fr) minmax(0, ${marks.value[1]! - marks.value[0]!}fr) minmax(0, ${100 - marks.value[1]!}fr)`);
+function resizeColumn(index: number, delta: number) {
+  const el = financeGrid.value;
+  if (!el) return;
+  const limits = index === 0 ? [21, marks.value[1]! - 28] : [marks.value[0]! + 28, 82];
+  marks.value[index] = Math.round(Math.max(limits[0]!, Math.min(limits[1]!, marks.value[index]! + delta * 100 / el.clientWidth)) * 10) / 10;
+}
 const operation = ref<'approve' | 'return' | null>(null);
 const reason = ref('');
 type Supplement = NonNullable<ReimbursementAction['missingItems']>[number];
 const missing = ref<Supplement[]>([]);
+const annotationTarget = ref('');
+const annotationCode = ref<ReturnReasonCode>('MISSING_ITINERARY');
+const annotationNote = ref('');
+const itemAnnotations = ref<ItemAnnotation[]>([]);
+const highlightedId = ref('');
+
+function addAnnotation() {
+  if (!annotationTarget.value) return;
+  const [targetType, targetId] = annotationTarget.value.split(':') as ['event' | 'attachment', string];
+  if (!targetId) return;
+  itemAnnotations.value = [
+    ...itemAnnotations.value,
+    { targetType, targetId, reasonCode: annotationCode.value, ...(annotationNote.value.trim() ? { note: annotationNote.value.trim() } : {}) },
+  ];
+  annotationNote.value = '';
+}
+
+function jumpToBriefAnchor(point: AiAuditBriefPoint) {
+  highlightedId.value = point.anchorId;
+  if (point.anchorType === 'attachment' || point.anchorType === 'risk') panel.value = 'evidence';
+  else if (point.anchorType === 'policy') panel.value = 'policy';
+  else panel.value = 'review';
+  nextTick(() => {
+    document.getElementById(`expense-${point.anchorId}`)?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  });
+}
 const labels = { ...receiptKindLabels, other: '其他材料' };
 const supplements = ['flight_itinerary', 'hotel_invoice', 'flight_order', 'rail_ticket', 'taxi_receipt', 'meal_receipt', 'payment', 'other'] as const;
 const actionLabel: Record<string, string> = { 'reimbursement.claim': '确认开始审核', 'reimbursement.return': '确认退回补件',
@@ -36,16 +85,17 @@ async function prepare(kind: ReimbursementAction['kind']) {
   if (!item || busy.value) return;
   await propose({ kind, caseId: item.id, expectedVersion: item.version,
     ...(reason.value.trim() ? { reason: reason.value.trim() } : {}),
-    ...(kind === 'reimbursement.return' ? { missingItems: missing.value } : {}) });
+    ...(kind === 'reimbursement.return' ? { missingItems: missing.value, ...(itemAnnotations.value.length ? { itemAnnotations: itemAnnotations.value } : {}) } : {}) });
 }
 
 function openOperation(value: 'approve' | 'return') {
   reason.value = '';
   missing.value = [];
+  itemAnnotations.value = [];
   operation.value = value;
 }
 
-watch(() => data.value?.status, () => { operation.value = null; reason.value = ''; missing.value = []; });
+watch(() => data.value?.status, () => { operation.value = null; reason.value = ''; missing.value = []; itemAnnotations.value = []; });
 </script>
 
 <template>
@@ -60,8 +110,9 @@ watch(() => data.value?.status, () => { operation.value = null; reason.value = '
         <span v-if="data" class="rounded-lg border border-border bg-card px-3 py-1.5 text-sm font-medium">{{ reimbursementStatusLabels[data.status] }}</span>
       </header>
 
-      <UiCard v-if="data" class="p-4">
-        <TripReimbursementStepper :status="data.status" />
+      <UiCard v-if="data" class="grid gap-3 p-4">
+        <TripLogisticsProgressBar :status="data.status" />
+        <TripPrintCoverSheet :case-id="data.id" :trip-id="data.tripId" :trip-title="data.tripTitle" :precheck="data.snapshot.precheck" />
       </UiCard>
 
       <div v-if="error" role="alert" class="grid gap-2 rounded-lg border border-border bg-card p-4">
@@ -70,23 +121,33 @@ watch(() => data.value?.status, () => { operation.value = null; reason.value = '
       </div>
 
       <template v-else-if="data">
-        <nav aria-label="稽核分栏" class="grid grid-cols-3 gap-1 rounded-lg bg-muted p-1 lg:hidden">
-          <button v-for="tab in ([['review', '审核结论'], ['evidence', '凭证与时间线'], ['policy', '适用制度']] as const)" :key="tab[0]"
-            type="button" :aria-pressed="panel === tab[0]" class="min-h-11 rounded-md px-2 text-sm"
-            :class="panel === tab[0] ? 'bg-background font-semibold' : 'text-muted-foreground'" @click="panel = tab[0]">{{ tab[1] }}</button>
+        <nav aria-label="稽核分栏" class="grid grid-cols-3 gap-1 rounded-lg border border-border bg-muted/50 p-1 lg:hidden">
+          <UiButton v-for="tab in ([['review', '审核结论'], ['evidence', '凭证与时间线'], ['policy', '适用制度']] as const)" :key="tab[0]" variant="ghost"
+            type="button" :aria-pressed="panel === tab[0]" class="min-h-11 rounded-md border px-2 text-xs focus-visible:border-ring focus-visible:outline-none sm:text-sm"
+            :class="panel === tab[0] ? 'border-border bg-background font-semibold text-foreground' : 'border-transparent text-muted-foreground'" @click="panel = tab[0]">{{ tab[1] }}</UiButton>
         </nav>
 
-        <div class="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.25fr)_minmax(0,0.85fr)]">
+        <div ref="financeGrid" data-slot="resizable-panel-group" class="relative grid items-start gap-4 lg:grid-cols-(--finance-columns)" :style="{ '--finance-columns': sizes }">
           <div class="min-w-0 lg:block" :class="panel === 'evidence' ? 'block' : 'hidden'">
             <FinanceCaseEvidence :case-id="data.id" :snapshot="data.snapshot" />
           </div>
 
           <div class="min-w-0 lg:block" :class="panel === 'review' ? 'block' : 'hidden'">
             <UiCard as="section" aria-label="审核结论" class="grid content-start gap-4 p-4 sm:p-5">
+              <FinanceAiAuditBrief v-if="data.aiBrief" :brief="data.aiBrief" @jump="jumpToBriefAnchor" />
+              <div v-if="data.randomAuditHold" role="status" class="rounded-lg border border-[var(--pending)]/40 bg-[var(--pending-soft)] px-3 py-2 text-xs text-[var(--pending)]">
+                <strong>随机抽检锁定（RANDOM_AUDIT_HOLD）</strong> · 审计种子 <code class="font-mono">{{ data.samplingSeed }}</code>，请完成人工复核后批准。
+              </div>
               <div class="flex items-center justify-between gap-2">
                 <h2 class="font-semibold">审核结论</h2>
                 <p class="text-xl font-semibold tabular-nums">{{ money(data.totalFen) }}</p>
               </div>
+              <TripSettlementSplitBar v-if="data.settlement" :settlement="data.settlement" />
+              <ul v-if="data.riskSignals?.length" aria-label="异常风控信号" class="grid gap-1 rounded-lg border border-[var(--risk)]/30 bg-[var(--risk-soft)]/70 p-3 text-xs text-[var(--risk)]">
+                <li v-for="sig in data.riskSignals" :key="sig.code">
+                  <strong>{{ auditRiskSignalLabels[sig.code] }}</strong> · {{ sig.message }}
+                </li>
+              </ul>
 
               <UiComplianceMeter v-if="budget" label="报销总额 vs 行程预算" :actual-fen="data.totalFen" :budget-fen="budget.tripBudgetFen" />
 
@@ -96,7 +157,8 @@ watch(() => data.value?.status, () => { operation.value = null; reason.value = '
               </dl>
 
               <ul class="divide-y divide-border text-sm" aria-label="费用核对">
-                <li v-for="event in data.snapshot.precheck.events" :key="event.id" :id="'expense-' + event.id" tabindex="-1" class="grid gap-1 py-2.5">
+                <li v-for="event in data.snapshot.precheck.events" :key="event.id" :id="'expense-' + event.id" tabindex="-1"
+                  class="grid gap-1 rounded-md border px-2 py-2.5 transition-colors" :class="highlightedId === event.id ? 'border-primary bg-[var(--coral-soft)]' : 'border-transparent'">
                   <div class="flex justify-between gap-2">
                     <span class="font-medium">{{ receiptCategoryLabels[event.category] }}</span>
                     <span class="font-semibold tabular-nums">{{ money(event.eligibleFen) }}</span>
@@ -149,17 +211,42 @@ watch(() => data.value?.status, () => { operation.value = null; reason.value = '
                 <form v-if="operation" class="grid gap-3 rounded-lg border border-border p-3 text-sm"
                   @submit.prevent="prepare(operation === 'return' ? 'reimbursement.return' : 'reimbursement.approve')">
                   <label class="grid gap-1">{{ operation === 'return' ? '退回理由' : '审核说明' }}
-                    <textarea v-model="reason" rows="3" maxlength="500" class="min-h-16 rounded-md border border-border bg-background p-2"
+                    <UiTextarea v-model="reason" rows="3" maxlength="500" class="min-h-16"
                       :required="operation === 'return' || hasRisk" />
                   </label>
-                  <fieldset v-if="operation === 'return'" class="grid gap-1 sm:grid-cols-2">
+                  <fieldset v-if="operation === 'return'" class="grid gap-2">
                     <legend class="font-medium">待补件项</legend>
-                    <label v-for="item in supplements" :key="item" class="flex min-h-9 items-center gap-2">
-                      <input v-model="missing" type="checkbox" :value="item">{{ labels[item] }}
-                    </label>
+                    <CheckboxGroupRoot v-model="missing" class="grid gap-1 sm:grid-cols-2">
+                      <label v-for="item in supplements" :key="item" class="flex min-h-11 items-center gap-2">
+                        <CheckboxRoot :value="item" class="grid size-5 shrink-0 place-items-center rounded border border-border outline-none focus-visible:border-ring data-[state=checked]:border-primary data-[state=checked]:bg-primary data-[state=checked]:text-white">
+                          <CheckboxIndicator><Check class="size-4" aria-hidden="true" /></CheckboxIndicator>
+                        </CheckboxRoot>{{ labels[item] }}
+                      </label>
+                    </CheckboxGroupRoot>
+                    <div class="grid gap-2 rounded-lg border border-border bg-muted/25 p-2.5 text-xs">
+                      <p class="font-medium text-foreground">结构化问题批注（可选，锚定到员工补件页）</p>
+                      <div class="grid gap-2 sm:grid-cols-2">
+                        <UiChoice v-model="annotationTarget" label="目标项" :options="[
+                          { value: '', label: '选择费用或凭证' },
+                          ...data.snapshot.precheck.events.map(e => ({ value: `event:${e.id}`, label: `费用 · ${receiptCategoryLabels[e.category]}` })),
+                          ...data.snapshot.precheck.attachments.map(a => ({ value: `attachment:${a.id}`, label: `凭证 · ${a.name}` })),
+                        ]" />
+                        <UiChoice v-model="annotationCode" label="原因码" :options="returnReasonCodes.map(code => ({ value: code, label: returnReasonLabels[code] }))" />
+                      </div>
+                      <div class="flex gap-2">
+                        <UiInput v-model="annotationNote" placeholder="补充说明（可选）" class="flex-1" />
+                        <UiButton type="button" size="sm" variant="outline" :disabled="!annotationTarget" @click="addAnnotation">添加批注</UiButton>
+                      </div>
+                      <ul v-if="itemAnnotations.length" class="grid gap-1">
+                        <li v-for="(ann, i) in itemAnnotations" :key="i" class="flex items-center justify-between rounded bg-background px-2 py-1 text-[var(--risk)]">
+                          <span>{{ returnReasonLabels[ann.reasonCode] }}{{ ann.note ? ` · ${ann.note}` : '' }}</span>
+                          <button type="button" class="text-muted-foreground hover:text-foreground" @click="itemAnnotations.splice(i, 1)">移除</button>
+                        </li>
+                      </ul>
+                    </div>
                   </fieldset>
                   <UiButton type="submit" variant="outline" class="min-h-11 justify-self-start"
-                    :disabled="busy || (operation === 'return' && !missing.length)">{{ operation === 'return' ? '生成退回确认' : '生成批准确认' }}</UiButton>
+                    :disabled="busy || (operation === 'return' && !missing.length && !itemAnnotations.length)">{{ operation === 'return' ? '生成退回确认' : '生成批准确认' }}</UiButton>
                 </form>
               </div>
               <UiButton v-else-if="data.canReview" class="min-h-11 justify-self-start" :disabled="busy"
@@ -171,6 +258,8 @@ watch(() => data.value?.status, () => { operation.value = null; reason.value = '
           <div class="min-w-0 lg:block" :class="panel === 'policy' ? 'block' : 'hidden'">
             <FinanceCasePolicy :case-id="data.id" :snapshot="data.snapshot" />
           </div>
+          <UiResizeHandle v-for="(mark, index) in marks" :key="index" class="hidden lg:block" :style="{ left: mark + '%' }"
+            :label="'调整稽核第 ' + (index + 1) + ' 栏'" :value="mark" @resize="resizeColumn(index, $event)" @reset="marks = [32,72]" />
         </div>
       </template>
     </main>

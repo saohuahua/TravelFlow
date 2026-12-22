@@ -25,6 +25,9 @@ export interface ToolAuditEvent {
   errorCode?: ToolErrorCode;
   retryable?: boolean;
   resultSummary?: string;
+  validatedInput?: unknown;
+  validatedOutput?: unknown;
+  deduplicated?: boolean;
 }
 
 export type ToolGatewayResult<O = unknown> =
@@ -169,11 +172,12 @@ export function createToolGateway(
       revision: context.revision,
     };
 
+    let validatedInput: unknown;
     observer({ ...baseAudit, status: 'running' });
 
     const failWith = (errorCode: ToolErrorCode, retryable: boolean, message: string, discarded = false): ToolGatewayResult => {
       const durationMs = Date.now() - startedAt;
-      observer({ ...baseAudit, status: 'failed', durationMs, errorCode, retryable });
+      observer({ ...baseAudit, status: 'failed', durationMs, errorCode, retryable, validatedInput });
       return {
         ok: false,
         toolName: def.name,
@@ -203,12 +207,14 @@ export function createToolGateway(
     if (!parsedInput.success) {
       return failWith('TOOL_VALIDATION_FAILED', false, '工具输入参数校验未通过。');
     }
+    validatedInput = parsedInput.data;
 
     const dedupId = canonicalKey(def.name, parsedInput.data);
     if (dedupCache.has(dedupId)) {
       const cached = dedupCache.get(dedupId);
       const durationMs = Date.now() - startedAt;
-      observer({ ...baseAudit, status: 'succeeded', durationMs, resultSummary: summarizeOutput(cached) });
+      observer({ ...baseAudit, status: 'succeeded', durationMs, resultSummary: summarizeOutput(cached),
+        validatedInput, validatedOutput: cached, deduplicated: true });
       return {
         ok: true,
         toolName: def.name,
@@ -260,7 +266,8 @@ export function createToolGateway(
 
       dedupCache.set(dedupId, parsedOutput.data);
       const durationMs = Date.now() - startedAt;
-      observer({ ...baseAudit, status: 'succeeded', durationMs, resultSummary: summarizeOutput(parsedOutput.data) });
+      observer({ ...baseAudit, status: 'succeeded', durationMs, resultSummary: summarizeOutput(parsedOutput.data),
+        validatedInput, validatedOutput: parsedOutput.data, deduplicated: false });
       return {
         ok: true,
         toolName: def.name,

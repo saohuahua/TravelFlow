@@ -115,7 +115,7 @@ test('Eval runs 72 golden cases via controlled subprocess and recovers interrupt
   })).status, 409);
 
   let detail;
-  for (let i = 0; i < 60; i++) {
+  for (let i = 0; i < 160; i++) {
     const res = await request('/api/ai/eval/runs/' + run.id, { cookie: admin });
     assert.equal(res.status, 200);
     detail = await res.json();

@@ -72,7 +72,7 @@ test('Pi loads only the change skill and calls the authorized read port before t
   assert.deepEqual(events.map(({ status }) => status), ['running', 'succeeded']);
   const general = await runTripHarness('你好', { readTrip: () => assert.fail('trip accessed'), hotelPolicy: () => assert.fail('policy accessed') },
     AbortSignal.timeout(3_000), () => assert.fail('tool invoked'));
-  assert.equal(general.skill.id, 'trip-overview');
+  assert.equal(general.skill.id, 'trip-plain');
 });
 
 test('long travel history preserves authoritative facts while bounding the chat context', () => {
@@ -83,10 +83,10 @@ test('long travel history preserves authoritative facts while bounding the chat 
     confirmations: ['approval-confirmed'], policySnapshotId: 'snapshot-V3' };
   const compacted = compactTripContext(history, facts);
   assert.deepEqual(compacted.facts, facts);
-  assert.equal(compacted.recent.length, 6);
-  assert.match(compacted.recent[4].text, /Turn 31/);
-  assert.ok(compacted.recent.every(({ text }) => text.length <= 140));
-  assert.equal(compacted.earlierMessages, 58);
+  assert.equal(compacted.recent.length, 12);
+  assert.match(compacted.recent[10].text, /Turn 31/);
+  assert.equal(compacted.recent[10].text, history.at(-2).text);
+  assert.equal(compacted.earlierMessages, 52);
 });
 
 test('Pi respects a read refusal, conflicting dates and a timed-out tool', async () => {

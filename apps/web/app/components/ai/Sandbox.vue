@@ -79,8 +79,13 @@ watch([linkedRun, () => detail.value?.run], ([summary,current]) => {
 watch(drafts, entries => {
   if (!entries.some(d => d.id === selectedDraft.value)) selectedDraft.value = entries[0]?.id ?? '';
 }, {immediate:true});
-function switchDataset(event: Event) {
-  selectedDatasetId.value = (event.target as HTMLSelectElement).value as SandboxDatasetId;
+function switchDataset(value?: string) {
+  const dataset = datasets.value.find((entry) => entry.version === value);
+  if (!dataset) return;
+  selectedDatasetId.value = dataset.version as SandboxDatasetId;
+  selectedDraft.value = '';
+  level.value = ''; day.value = ''; price.value = ''; activeSample.value = '';
+  clearPreview();
   if (route.query.run) void navigateTo({path:'/ai',query:{tab:'sandbox'}},{replace:true});
 }
 const sample = computed(() => run.value?.result.rows.find(({ sampleId }) => sampleId === activeSample.value));
@@ -246,41 +251,27 @@ const rerunDraft = computed(() => drafts.value.find(d => d.id === run.value?.dra
         <p v-if="listError" role="alert" class="text-sm text-[var(--risk)]">读取沙盒失败。<button type="button" class="ml-1 underline" @click="refresh()">重试</button></p>
         <p v-else-if="listing && !listing.baselineAvailable" class="text-sm text-muted-foreground">当前租户没有可回放的 V3 基线。</p>
         <p v-else-if="!canRun" class="text-sm text-muted-foreground">当前账号只有读取权限。</p>
-          <label class="grid min-w-0 gap-1 text-xs text-muted-foreground">回放样本集
-            <select :value="selectedDatasetId" class="h-9 w-full min-w-0 rounded-lg border border-border bg-background px-2 text-xs text-foreground" @change="switchDataset">
-              <option v-for="ds in datasets" :key="ds.version" :value="ds.version">
-                {{ ds.source === 'database' ? '库内行程与补充样本' : ds.label ?? ds.version }}（{{ ds.count }} 笔）
-              </option>
-            </select>
-          </label>
+          <UiChoice :model-value="selectedDatasetId" label="回放样本集" :options="datasets.map(ds => ({ value: ds.version,
+            label: (ds.source === 'database' ? '库内行程与补充样本' : ds.label ?? ds.version) + '（' + ds.count + ' 笔）' }))"
+            @update:model-value="switchDataset" />
         <form v-if="canRun && listing?.baselineAvailable" class="grid min-w-0 gap-3" @submit.prevent="propose">
           <fieldset class="grid min-w-0 gap-3" :disabled="Boolean(pending)">
 
-          <div class="grid min-w-0 grid-cols-3 gap-2 rounded-lg border border-border bg-muted/35 p-2.5 text-xs">
-            <label class="grid min-w-0 gap-1">
-              <span class="truncate text-muted-foreground">城市等级</span>
-              <select v-model.number="structuredCityTier" class="h-8 w-full min-w-0 rounded border border-border bg-background px-1.5" @change="syncInstructionFromForm">
-                <option :value="1">一线城市</option>
-                <option :value="2">二线城市</option>
-              </select>
-            </label>
-            <label class="grid min-w-0 gap-1">
-              <span class="truncate text-muted-foreground">职级区间</span>
-              <select v-model="structuredLevelBand" class="h-8 w-full min-w-0 rounded border border-border bg-background px-1.5" @change="syncInstructionFromForm">
-                <option value="P3-P4">P3–P4</option>
-                <option value="P5-P6">P5–P6</option>
-                <option value="P7-P8">P7–P8</option>
-              </select>
-            </label>
+          <div class="grid min-w-0 grid-cols-1 gap-2 rounded-lg border border-border bg-muted/35 p-2.5 text-xs sm:grid-cols-3">
+            <UiChoice :model-value="structuredCityTier" label="城市等级" :options="[{ value: 1, label: '一线城市' }, { value: 2, label: '二线城市' }]"
+              @update:model-value="structuredCityTier = $event ?? 1; syncInstructionFromForm()" />
+            <UiChoice :model-value="structuredLevelBand" label="职级区间"
+              :options="[{ value: 'P3-P4', label: 'P3–P4' }, { value: 'P5-P6', label: 'P5–P6' }, { value: 'P7-P8', label: 'P7–P8' }]"
+              @update:model-value="structuredLevelBand = $event ?? 'P5-P6'; syncInstructionFromForm()" />
             <label class="grid min-w-0 gap-1">
               <span class="truncate text-muted-foreground">新上限(元)</span>
-              <input v-model.number="structuredCapYuan" type="number" min="100" step="10" class="h-8 w-full min-w-0 rounded border border-border bg-background px-2 tabular-nums" @change="syncInstructionFromForm" />
+              <input v-model.number="structuredCapYuan" type="number" min="100" step="10" class="min-h-11 w-full min-w-0 rounded-lg border border-border bg-background px-2 text-sm tabular-nums outline-none focus:border-ring sm:min-h-9" @change="syncInstructionFromForm" />
             </label>
           </div>
 
           <label for="sandbox-instruction" class="text-sm font-medium">修改说明</label>
-          <textarea id="sandbox-instruction" v-model="instruction" maxlength="160" rows="2" :disabled="Boolean(pending)"
-            class="w-full rounded-lg border border-border bg-background p-2.5 text-sm focus-visible:outline-2 focus-visible:outline-primary"
+          <UiTextarea id="sandbox-instruction" v-model="instruction" maxlength="160" rows="2" :disabled="Boolean(pending)"
+            class="w-full rounded-lg border border-border bg-background p-2.5 text-sm outline-none focus:border-ring"
             @input="useStructuredInput = false; clearPreview()" />
           <div class="flex flex-wrap items-center gap-1.5 text-[11px]">
             <button v-for="preset in [
@@ -316,13 +307,8 @@ const rerunDraft = computed(() => drafts.value.find(d => d.id === run.value?.dra
       <UiCard class="space-y-3 p-4 sm:p-5">
         <h3 class="font-semibold">草案与回放记录</h3>
         <template v-if="drafts.length">
-          <label class="grid gap-1.5 text-xs text-muted-foreground">已确认草案
-            <select v-model="selectedDraft" :disabled="Boolean(pending)" class="min-h-10 w-full rounded-lg border border-border bg-background px-2 text-sm text-foreground">
-              <option v-for="entry in drafts" :key="entry.id" :value="entry.id">
-                {{ levelSummary(entry) }} · {{ money(entry.newCapFen) }}/晚 · {{ time.format(new Date(entry.createdAt)) }}
-              </option>
-            </select>
-          </label>
+          <UiChoice v-model="selectedDraft" label="已确认草案" searchable :disabled="Boolean(pending)"
+            :options="drafts.map(entry => ({ value: entry.id, label: levelSummary(entry) + ' · ' + money(entry.newCapFen) + '/晚 · ' + time.format(new Date(entry.createdAt)) }))" />
           <UiButton v-if="canRun" :disabled="!draft || Boolean(pending)" @click="execute(draft)">
             {{ pending === 'run' ? '正在回放' : '运行回放' }}<ArrowRight aria-hidden="true" />
           </UiButton>
@@ -360,15 +346,10 @@ const rerunDraft = computed(() => drafts.value.find(d => d.id === run.value?.dra
         {{ rerunCheck ? '同一输入重跑，结果哈希一致' : '同一输入的结果哈希不同，请核查版本' }}
       </p>
       <div class="grid min-w-0 gap-2 text-xs sm:grid-cols-3">
-        <label>样本职级<select v-model="level" class="mt-1 h-10 w-full rounded border bg-background px-2">
-          <option value="">全部职级</option><option v-for="value in levels" :key="value">{{ value }}</option>
-        </select></label>
-        <label>服务日<select v-model="day" class="mt-1 h-10 w-full rounded border bg-background px-2">
-          <option value="">全部日期</option><option v-for="value in days" :key="value">{{ value }}</option>
-        </select></label>
-        <label>每晚价格区间<select v-model="price" class="mt-1 h-10 w-full rounded border bg-background px-2">
-          <option value="">全部价格</option><option value="low">≤ ¥450</option><option value="middle">¥450 以上至 ¥500</option><option value="high">超过 ¥500</option>
-        </select></label>
+        <UiChoice v-model="level" label="样本职级" :options="[{ value: '', label: '全部职级' }, ...levels.map(value => ({ value, label: value }))]" />
+        <UiChoice v-model="day" label="服务日" :options="[{ value: '', label: '全部日期' }, ...days.map(value => ({ value, label: value }))]" />
+        <UiChoice v-model="price" label="每晚价格区间" :options="[{ value: '', label: '全部价格' }, { value: 'low', label: '≤ ¥450' },
+          { value: 'middle', label: '¥450 以上至 ¥500' }, { value: 'high', label: '超过 ¥500' }]" />
       </div>
       <div class="flex items-center justify-between gap-2 text-sm">
         <p aria-live="polite">筛选 {{ metrics.samples }} / {{ run.dataset.count }} 笔 · {{ metrics.samples ? '超标率按筛选结果计算' : '无匹配样本' }}</p>

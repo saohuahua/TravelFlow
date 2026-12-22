@@ -43,7 +43,7 @@ const computedSegments = computed(() =>
 <template>
   <div class="space-y-2" :aria-label="label">
     <div
-      class="flex w-full overflow-hidden rounded-full bg-muted ring-1 ring-inset ring-border/70"
+      class="flex w-full overflow-hidden rounded-full border border-border bg-muted"
       :style="{ height: `${height}px` }"
       role="group"
       :aria-label="label"

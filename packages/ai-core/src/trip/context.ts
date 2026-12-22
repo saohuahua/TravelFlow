@@ -40,16 +40,34 @@ export function compactTripContext(
   facts: TripContextFacts,
   options: { maxMessages?: number; maxCharsPerMessage?: number; maxHistoryTokens?: number } = {},
 ) {
-  const maxMessages = options.maxMessages ?? 6;
-  const maxChars = options.maxCharsPerMessage ?? 140;
-  const recent = history
-    .slice(-maxMessages)
-    .map(({ role, text }) => ({ role, text: text.slice(0, maxChars) }));
-
-  if (options.maxHistoryTokens !== undefined) {
-    while (recent.length > 1 && estimateContextTokens(JSON.stringify(recent)) > options.maxHistoryTokens) {
-      recent.shift();
+  const maxMessages = options.maxMessages ?? 12;
+  const maxChars = options.maxCharsPerMessage ?? 2400;
+  const budget = options.maxHistoryTokens ?? 3200;
+  const pairs: ChatMessage[][] = [];
+  for (const { role, text } of history) {
+    const chars = Array.from(text);
+    const head = Math.floor(maxChars * 0.6);
+    const safe = chars.length > maxChars
+      ? chars.slice(0, head).join('') + '\n[中段因长度省略]\n' + chars.slice(-(maxChars - head)).join('')
+      : text;
+    if (role === 'user' || !pairs.length) pairs.push([]);
+    pairs.at(-1)!.push({ role, text: safe });
+  }
+  const recent: ChatMessage[] = [];
+  for (const pair of pairs.reverse()) {
+    const total = estimateContextTokens(JSON.stringify([...pair, ...recent]));
+    if (recent.length && (recent.length + pair.length > maxMessages || total > budget)) break;
+    if (total > budget) {
+      const allowed = Math.max(24, Math.floor((budget - 70) / pair.length));
+      for (const item of pair) {
+        const chars = Array.from(item.text);
+        if (chars.length > allowed) {
+          const half = Math.floor(allowed / 2);
+          item.text = chars.slice(0, half).join('') + '\n[中段因长度省略]\n' + chars.slice(-half).join('');
+        }
+      }
     }
+    recent.unshift(...pair);
   }
 
   return { recent, facts, earlierMessages: history.length - recent.length };

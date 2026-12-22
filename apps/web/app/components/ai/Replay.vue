@@ -93,10 +93,8 @@ const link = computed(() => ({ path:'/ai',query:{tab:'trace',run:props.run.runId
     <div v-if="markers.length" class="flex flex-wrap gap-2">
       <button v-for="m in markers" :key="m.label" class="min-h-8 text-primary" @click="playing=false; jump(m.i)">{{ m.label }} · 第 {{ m.i+1 }} 步</button>
     </div>
-    <select v-model="peer" aria-label="选择同类运行对照" class="min-h-10 w-full min-w-0 rounded border bg-background px-2">
-      <option value="">选择同类运行对照</option>
-      <option v-for="r in runs.filter(r=>r.kind===run.kind && r.runId!==run.runId)" :key="r.runId" :value="r.runId">{{ r.mode }} · {{ r.startAt }} · {{ r.runId.slice(-6) }}</option>
-    </select>
+    <UiChoice v-model="peer" label="选择同类运行对照" searchable :options="[{ value: '', label: '选择同类运行对照' },
+      ...runs.filter(r => r.kind === run.kind && r.runId !== run.runId).map(r => ({ value: r.runId, label: r.mode + ' · ' + r.startAt + ' · ' + r.runId.slice(-6) }))]" />
     <p v-if="failed">对照记录不可见或已过期。</p>
     <div v-if="diff" class="break-all">
       <button v-if="diff.i>=0" class="text-primary" @click="playing=false; jump(diff.i)">首个差异 · 第 {{ diff.i+1 }} 步 →</button>

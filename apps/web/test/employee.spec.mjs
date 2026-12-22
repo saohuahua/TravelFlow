@@ -23,7 +23,7 @@ async function signIn(page, target = '/home') {
   await page.goto(target);
   await expect(page).toHaveURL(/\/auth\?next=/);
   await page.getByRole('button', { name: '以 陈宇 登录演示' }).click();
-  await expect(page).toHaveURL(new RegExp(`${target}$`));
+  await expect(page).toHaveURL((url) => url.pathname + url.search === target);
 }
 
 freshEmployee('employee signs in, sees seeded trip, uses both entrances and opens profile', async ({ page }, testInfo) => {
@@ -33,7 +33,7 @@ freshEmployee('employee signs in, sees seeded trip, uses both entrances and open
   await expect(page.getByRole('heading', { name: '陈宇，欢迎回来' })).toBeVisible();
   await expect(page.getByRole('heading', { name: '华南客户交付' })).toBeVisible();
   await expect(page.getByText('暂无需要处理的待办')).toBeVisible();
-  await expect(page.getByRole('link', { name: /差旅助手/ })).toHaveAttribute('href', '/agent?trip=TRIP-001');
+  await expect(page.getByRole('link', { name: /差旅助手/ })).toHaveAttribute('href', '/trips');
   await page.getByRole('link', { name: /制度问答/ }).click();
   await expect(page.getByRole('heading', { name: '制度问答' })).toBeVisible();
   await expect(page).toHaveURL(/\/ask$/);
@@ -49,6 +49,11 @@ freshEmployee('employee signs in, sees seeded trip, uses both entrances and open
     await expect(page.getByRole('status')).toHaveText('偏好已保存');
     await page.reload();
     await expect(compact).toBeChecked();
+
+    const infoTab = page.getByRole('tab', { name: '个人资料' });
+    await infoTab.focus();
+    await page.keyboard.press('ArrowRight');
+    await expect(page.getByRole('tab', { name: '我的差旅' })).toHaveAttribute('aria-selected', 'true');
   } else {
     await expect(page.getByRole('complementary', { name: '工作台侧栏' })).toBeHidden();
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
@@ -57,17 +62,24 @@ freshEmployee('employee signs in, sees seeded trip, uses both entrances and open
 });
 
 test('draft survives refresh, IME does not submit, dropped EventSource recovers and panel restores focus', async ({ page }, testInfo) => {
-  await signIn(page);
-  await page.getByRole('link', { name: /差旅助手/ }).click();
+  await signIn(page, '/trips?trip=TRIP-001');
   await expect(page.getByRole('heading', { name: '差旅助手' })).toBeVisible();
 
-  const details = page.getByRole('button', { name: '行程信息', exact: true });
-  await details.click();
-  const panel = page.getByRole('dialog', { name: '行程信息' });
-  await expect(panel.getByText('华南客户交付')).toBeVisible();
-  await page.keyboard.press('Escape');
-  await expect(panel).toBeHidden();
-  await expect(details).toBeFocused();
+  if (testInfo.project.name === 'desktop') {
+    await expect(page.getByRole('complementary', { name: '当前差旅' })).toBeVisible();
+    await page.getByRole('button', { name: '收起详情栏' }).click();
+    await expect(page.getByRole('complementary', { name: '当前差旅' })).toBeHidden();
+    await page.getByRole('button', { name: '展开详情栏' }).click();
+    await expect(page.getByRole('complementary', { name: '当前差旅' })).toBeVisible();
+  } else {
+    const details = page.getByRole('button', { name: '行程信息', exact: true });
+    await details.click();
+    const panel = page.getByRole('dialog', { name: '行程信息' });
+    await expect(panel.getByText('华南客户交付')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(panel).toBeHidden();
+    await expect(details).toBeFocused();
+  }
 
   const prompt = page.getByRole('textbox', { name: '差旅消息' });
   const sample = `会议延期两天，${testInfo.project.name}样例`;
@@ -91,21 +103,25 @@ test('draft survives refresh, IME does not submit, dropped EventSource recovers 
     await route.abort();
   });
   await prompt.press('Enter');
-  await expect(page).toHaveURL(/\/agent\?.*run=/);
+  await expect(page).toHaveURL(/\/trips\?.*run=/);
   await expect.poll(() => disconnected).toBe(true);
-  await expect(page.getByText(/会议延期后，需要重新核对返程交通/)).toBeVisible();
+  await expect(page.getByText(/两个方案都超出批准预算/)).toBeVisible();
   await expect(page.getByText('已完成', { exact: true })).toBeVisible();
   expect(posts).toBe(1);
   await page.reload();
-  await expect(page.getByText(/会议延期后，需要重新核对返程交通/)).toBeVisible();
+  await expect(page.getByText(/两个方案都超出批准预算/)).toBeVisible();
   await expect(prompt).toHaveValue('');
 
   const first = page.url();
   if (testInfo.project.name === 'mobile') await page.getByRole('button', { name: '打开会话列表' }).click();
   await page.getByRole('button', { name: '新会话', exact: true }).click();
   await expect(page).not.toHaveURL(first);
-  await expect(page.getByText(/会议延期后，需要重新核对返程交通/)).toHaveCount(0);
+  await expect(page.getByText(/两个方案都超出批准预算/)).toHaveCount(0);
   if (testInfo.project.name === 'mobile') await page.getByRole('button', { name: '打开会话列表' }).click();
-  await page.getByRole('button', { name: sample, exact: true }).click();
-  await expect(page.getByText(/会议延期后，需要重新核对返程交通/)).toBeVisible();
+  const history = testInfo.project.name === 'mobile' ? page.getByRole('dialog', { name: '差旅会话' }) : page.getByRole('complementary', { name: '差旅会话' });
+  await history.getByLabel('搜索我的会话').fill(sample);
+  await history.getByLabel('搜索我的会话').press('Enter');
+  await expect(history.getByRole('button', { name: '行程咨询', exact: true })).toHaveCount(1);
+  await history.getByRole('button', { name: '行程咨询', exact: true }).click();
+  await expect(page.getByText(/两个方案都超出批准预算/)).toBeVisible();
 });

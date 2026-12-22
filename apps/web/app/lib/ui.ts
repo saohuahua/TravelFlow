@@ -1,6 +1,9 @@
 import { clsx, type ClassValue } from 'clsx';
 import { twMerge } from 'tailwind-merge';
+import type { InjectionKey } from 'vue';
 import type { RunSnapshot } from '@travelflow/shared/protocol';
+
+export const ADAPTIVE_PANEL_KEY = Symbol('adaptive-panel') as InjectionKey<boolean>;
 
 export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));

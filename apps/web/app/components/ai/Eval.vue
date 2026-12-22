@@ -98,6 +98,7 @@ const regressionDiff = computed(() => {
 });
 
 let pollTimer: ReturnType<typeof setInterval> | undefined;
+let polling = false;
 function stopPolling() {
   if (pollTimer) {
     clearInterval(pollTimer);
@@ -110,12 +111,18 @@ watch(isRunning, (running) => {
   stopPolling();
   if (running) {
     pollTimer = setInterval(async () => {
-      await refresh();
-      await refreshDetail();
-      if (!listing.value?.activeRunId && activeRun.value?.status !== 'running') {
-        stopPolling();
+      if (polling) return;
+      polling = true;
+      try {
+        await refresh();
+        await refreshDetail();
+        if (!listing.value?.activeRunId && activeRun.value?.status !== 'running') {
+          stopPolling();
+        }
+      } finally {
+        polling = false;
       }
-    }, 500);
+    }, 600);
   }
 }, { immediate: true });
 
@@ -345,22 +352,12 @@ async function launchEval(override?: { experiment: EvalExperiment; split: EvalSp
             </p>
           </div>
           <div class="flex flex-wrap items-center gap-2">
-            <select v-model="experiment" aria-label="选择实验" class="min-h-10 rounded-lg border border-border bg-background px-3 text-sm">
-              <option value="all">全部实验 (E1–E4)</option>
-              <option value="E1">E1 · Skill 按需 vs 全量</option>
-              <option value="E2">E2 · 规则引擎 vs 口算</option>
-              <option value="E3">E3 · 完整 RAG vs 纯向量</option>
-              <option value="E4">E4 · 重复运行稳定性 (×3)</option>
-            </select>
-            <select v-model="split" aria-label="选择数据集划分" class="min-h-10 rounded-lg border border-border bg-background px-3 text-sm">
-              <option value="all">全部 (72 条)</option>
-              <option value="dev">开发回归 (52 条)</option>
-              <option value="holdout">冻结留出 (20 条)</option>
-            </select>
-            <select v-model="mode" aria-label="选择运行模式" class="min-h-10 rounded-lg border border-border bg-background px-3 text-sm">
-              <option value="mock">本地预设</option>
-              <option value="live">在线模型</option>
-            </select>
+            <UiChoice v-model="experiment" label="选择实验" hide-label :options="[{ value: 'all', label: '全部实验 (E1–E4)' },
+              { value: 'E1', label: 'E1 · Skill 按需 vs 全量' }, { value: 'E2', label: 'E2 · 规则引擎 vs 口算' },
+              { value: 'E3', label: 'E3 · 完整 RAG vs 纯向量' }, { value: 'E4', label: 'E4 · 重复运行稳定性 (×3)' }]" />
+            <UiChoice v-model="split" label="选择数据集划分" hide-label :options="[{ value: 'all', label: '全部 (72 条)' },
+              { value: 'dev', label: '开发回归 (52 条)' }, { value: 'holdout', label: '冻结留出 (20 条)' }]" />
+            <UiChoice v-model="mode" label="选择运行模式" hide-label :options="[{ value: 'mock', label: '本地预设' }, { value: 'live', label: '在线模型' }]" />
             <UiButton :disabled="!canRun || starting || isRunning" @click="launchEval()">
               <Play class="size-4" aria-hidden="true" />
               {{ isRunning ? '评测运行中…' : starting ? '启动中…' : '运行评测' }}
@@ -391,12 +388,9 @@ async function launchEval(override?: { experiment: EvalExperiment; split: EvalSp
           <label v-if="candidateBaselines.length" class="flex items-center gap-2 text-xs text-muted-foreground">
             <GitCompare class="size-3.5" aria-hidden="true" />
             <span>对比基线</span>
-            <select v-model="compareRunId" class="h-8 rounded-lg border border-border bg-background px-2 text-xs text-foreground">
-              <option value="">不对比</option>
-              <option v-for="cand in candidateBaselines" :key="cand.id" :value="cand.id">
-                {{ cand.experiment }} ({{ cand.mode }}) · {{ cand.passedCases }}/{{ cand.totalCases }} · {{ time.format(new Date(cand.createdAt)) }}
-              </option>
-            </select>
+            <UiChoice v-model="compareRunId" label="对比基线" searchable hide-label :options="[{ value: '', label: '不对比' },
+              ...candidateBaselines.map(cand => ({ value: cand.id, label: cand.experiment + ' (' + cand.mode + ') · '
+                + cand.passedCases + '/' + cand.totalCases + ' · ' + time.format(new Date(cand.createdAt)) }))]" />
           </label>
         </div>
       </UiCard>
@@ -663,14 +657,10 @@ async function launchEval(override?: { experiment: EvalExperiment; split: EvalSp
             <div class="flex flex-wrap items-center gap-2 text-xs">
               <div class="relative">
                 <Search class="pointer-events-none absolute top-1/2 left-2 size-3.5 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
-                <input v-model="searchQuery" type="search" placeholder="筛选用例或输入关键词…" class="h-8 w-40 rounded-lg border border-border bg-background pr-2 pl-7 text-xs outline-none" />
+                <UiInput v-model="searchQuery" type="search" aria-label="筛选用例" placeholder="筛选用例或输入关键词…" class="h-9 w-40 pl-7 text-xs" />
               </div>
-              <select v-model="engineFilter" aria-label="按执行口径筛选" class="h-8 rounded-lg border border-border bg-background px-2 text-xs">
-                <option value="all">全部口径</option>
-                <option value="live_llm">在线模型</option>
-                <option value="deterministic_engine">规则引擎</option>
-                <option value="mock_fixture">本地预设</option>
-              </select>
+              <UiChoice v-model="engineFilter" label="按执行口径筛选" hide-label :options="[{ value: 'all', label: '全部口径' },
+                { value: 'live_llm', label: '在线模型' }, { value: 'deterministic_engine', label: '规则引擎' }, { value: 'mock_fixture', label: '本地预设' }]" />
               <div class="flex flex-wrap gap-1">
                 <button
                   v-for="item in ([['all', '全部'], ['failed', '仅失败'], ['dev', '开发集'], ['holdout', '留出集']] as const)"

@@ -50,20 +50,23 @@ async function propose() {
 
 <template>
   <details ref="panel" class="rounded-xl border border-border bg-muted/20 px-3.5 text-sm">
-    <summary class="flex min-h-11 cursor-pointer items-center font-medium">提交行程变更</summary>
-    <form class="grid gap-3 pb-3.5" @submit.prevent="propose">
-      <label class="grid gap-1">选择试算方案
-        <select v-model="chosen" class="min-h-11 rounded-md border border-border bg-background px-2">
-          <option disabled value="">请选择方案</option>
-          <option v-for="scenario in scenarios" :key="scenario.calculationId" :value="scenario.calculationId">{{ scenario.label }}</option>
-        </select>
+    <summary class="flex min-h-11 cursor-pointer items-center justify-between gap-2 font-medium">
+      <span>提交行程变更</span>
+      <span class="text-xs font-normal text-muted-foreground">生成确认单</span>
+    </summary>
+    <form class="grid gap-3 border-t border-border pt-3 pb-3.5" @submit.prevent="propose">
+      <UiChoice
+        v-model="chosen"
+        label="选择试算方案"
+        placeholder="请选择方案"
+        :options="scenarios.map((scenario) => ({ value: scenario.calculationId, label: scenario.label }))"
+      />
+      <p v-if="preview" class="rounded-lg border border-border bg-muted/40 p-3 tabular-nums">申请预览 · {{ preview.label }}，预计 {{ money(preview.totalFen) }}，超预算 {{ money(preview.excessFen ?? 0) }}。生成确认单不会预订或占用预算。</p>
+      <label class="grid gap-1 text-xs font-medium text-muted-foreground">变更理由
+        <UiTextarea v-model="reason" maxlength="500" rows="2" class="text-foreground" />
       </label>
-      <p v-if="preview" class="rounded-lg bg-muted p-3 tabular-nums">申请预览 · {{ preview.label }}，预计 {{ money(preview.totalFen) }}，超预算 {{ money(preview.excessFen ?? 0) }}。生成确认单不会预订或占用预算。</p>
-      <label class="grid gap-1">变更理由
-        <textarea v-model="reason" maxlength="500" rows="2" class="rounded-md border border-border bg-background p-2" />
-      </label>
-      <label class="flex min-h-11 items-center gap-2"><input v-model="forceMajeure" type="checkbox">申请不可抗力特批</label>
-      <p v-if="error" role="alert" class="text-[var(--risk)]">{{ error }}</p>
+      <label class="flex min-h-11 items-center gap-2"><input v-model="forceMajeure" type="checkbox" class="size-4 accent-[var(--primary)]">申请不可抗力特批</label>
+      <UiStatusNotice v-if="error" tone="error">{{ error }}</UiStatusNotice>
       <UiButton type="submit" class="min-h-11 justify-self-start" :disabled="pending || !chosen || !reason.trim()">生成确认单</UiButton>
     </form>
   </details>

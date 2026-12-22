@@ -6,7 +6,7 @@ import { demoTraceRuns } from './ai-trace-fixtures.mjs';
 import { launchBuiltServer } from './built-server.mjs';
 
 test('console routes enforce permissions and the authorized account can rerun V3 to V4', async ({ page }, info) => {
-  test.setTimeout(55_000);
+  test.setTimeout(90_000);
   const origin = 'http://127.0.0.1:' + (info.project.name === 'mobile' ? 4212 : 4211);
   const directory = await mkdtemp(join(tmpdir(), 'travelflow-ai-browser-'));
   let stop;
@@ -15,6 +15,10 @@ test('console routes enforce permissions and the authorized account can rerun V3
       NUXT_DEMO_DATABASE: join(directory, 'demo.sqlite'), NUXT_TRIP_API_KEY: '', NUXT_POLICY_API_KEY: '',
       NUXT_POLICY_WORKSPACE: '', NUXT_TRIP_MODE: 'mock', NUXT_POLICY_MODE: 'mock' });
     const login = (name) => page.getByRole('button', { name: '以 ' + name + ' 登录演示' }).click();
+    const pick = async (scope, label, name) => {
+      await scope.getByLabel(label, { exact: true }).click();
+      await page.getByRole('option', { name }).or(page.getByRole('button', { name, exact: true })).last().click();
+    };
     await page.goto(origin + '/ai?tab=trace');
     await login('陈宇');
     await expect(page).toHaveURL(/\/home$/);
@@ -47,11 +51,16 @@ test('console routes enforce permissions and the authorized account can rerun V3
     await expect(page.getByRole('columnheader', { name: '上阶段' })).toBeVisible();
     await expect(page.getByRole('columnheader', { name: '变化' })).toBeVisible();
     await expect(page.getByRole('table')).toContainText('invoice-v1:sec-1');
+    await page.getByRole('button', { name: '打开调用工作台' }).click();
+    await expect(page.getByRole('dialog', { name: '调用历史' })).toBeVisible();
+    await page.getByRole('button', { name: '火焰图', exact: true }).click();
+    await expect(page.getByLabel('相对开始时间火焰图')).toBeVisible();
+    await page.getByRole('button', { name: '关闭轨迹' }).click();
     await page.goto(origin + '/ai?tab=trace&run=' + runs.trip);
     await expect(page.getByText('模型实测 不可用')).toBeVisible();
     await page.getByRole('link', { name: '用员工账号打开分支' }).click();
     await login('陈宇');
-    await expect(page).toHaveURL(/\/agent\?session=/);
+    await expect(page).toHaveURL(/\/trips\?session=/);
 
     await page.goto(origin + '/auth?next=/ai');
     await login('AI 工程管理员');
@@ -67,11 +76,11 @@ test('console routes enforce permissions and the authorized account can rerun V3
     await evalSection.getByRole('button', { name: '运行评测', exact: true }).click();
     await expect(evalSection.getByText('版本回归对比')).toBeVisible({ timeout: 25_000 });
     await expect(evalSection.getByText('通过数 +0', { exact: false })).toBeVisible();
-    await evalSection.getByLabel('对比基线').selectOption('');
+    await pick(evalSection, '对比基线', '不对比');
     await expect(evalSection.getByText('版本回归对比')).toBeHidden();
-    await evalSection.getByLabel('选择实验').selectOption('E1');
-    await evalSection.getByLabel('选择数据集划分').selectOption('holdout');
-    await evalSection.getByLabel('选择运行模式').selectOption('live');
+    await pick(evalSection, '选择实验', /E1 · Skill/);
+    await pick(evalSection, '选择数据集划分', /冻结留出/);
+    await pick(evalSection, '选择运行模式', '在线模型');
     await evalSection.getByRole('button', { name: '运行评测' }).click();
     await expect(evalSection.getByText('通过 0 / 2')).toBeVisible({ timeout: 25_000 });
     await expect(evalSection.getByText('Live 门槛未通过', { exact: false })).toBeVisible();
@@ -99,8 +108,8 @@ test('console routes enforce permissions and the authorized account can rerun V3
     await expect(result).toContainText('hotel-v3:sec-4.2:p5-tier1');
     await expect(result).toContainText(/hotel-v4-draft-/);
     await expect(result.getByText('逐样本模型调用 0 次')).toBeVisible();
-    await result.getByLabel('样本职级').selectOption('P5');
-    await result.getByLabel('每晚价格区间').selectOption('middle');
+    await pick(result, '样本职级', 'P5');
+    await pick(result, '每晚价格区间', '¥450 以上至 ¥500');
     await expect(result).toContainText('筛选 3 / 20 笔');
     await expect(result).toContainText('减少 ¥90');
     await expect(table.getByRole('row')).toHaveCount(4);
@@ -114,10 +123,10 @@ test('console routes enforce permissions and the authorized account can rerun V3
     await expect(compare.getByRole('link', { name: /第 .* 次回放/ })).toHaveCount(2);
     await page.reload();
     await expect(result).toContainText('25% → 50%');
-    await compare.getByLabel('回放样本集').selectOption('enterprise-mix-v1');
+    await pick(compare, '回放样本集', /库内行程与补充样本/);
     await expect(result).toHaveCount(0);
     await expect(compare.getByText('暂无已确认草案。')).toBeVisible();
-    await compare.getByLabel('回放样本集').selectOption('lodging-replay-v1');
+    await pick(compare, '回放样本集', /20 笔/);
     await expect(result).toContainText('25% → 50%');
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(page.viewportSize().width + 1);
     if (info.project.name === 'mobile') {

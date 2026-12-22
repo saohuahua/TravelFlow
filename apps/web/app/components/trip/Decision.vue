@@ -186,9 +186,9 @@ onMounted(calculate);
       </template>
     </div>
     <form class="grid grid-cols-2 gap-2 border-t pt-3" @submit.prevent="calculate">
-      <label>目标预算（元）<input v-model.trim="budget" inputmode="decimal" :placeholder="fixture ? '样本预算 3000' : '使用批准预算'" /></label>
-      <label>优先考虑<select v-model="priority"><option v-for="(label,key) in labels" :key="key" :value="key">{{ label }}</option></select></label>
-      <label v-if="!fixture">新会议日期<input v-model="date" type="date" /></label>
+      <UiMoneyField v-model="budget" label="目标预算（元）" :placeholder="fixture ? '样本预算 3000' : '使用批准预算'" />
+      <UiChoice v-model="priority" inline="radio" label="优先考虑" :options="Object.entries(labels).map(([value, label]) => ({ value, label }))" />
+      <UiTravelDate v-if="!fixture" v-model="date" label="新会议日期" />
       <label v-else>会议结束<input v-model="end" type="time" /></label>
       <label>每日最晚抵达<input v-model="latest" type="time" /></label>
       <label v-if="fixture">最小缓冲（分）<input v-model.number="buffer" type="number" min="0" max="720" /></label>

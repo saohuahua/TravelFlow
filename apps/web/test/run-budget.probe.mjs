@@ -21,6 +21,18 @@ test('built Nitro enforces model rounds, request and run deadlines, and preserve
       const chunks = [];
       for await (const chunk of req) chunks.push(chunk);
       const payload = JSON.parse(Buffer.concat(chunks));
+      if (!payload.tools?.length) {
+        const planJson = '{"goal":"trial","reads":["trip"],"subject":"current","missing":[]}';
+        const parts = [
+          { choices: [{ index: 0, delta: { role: 'assistant', content: planJson }, finish_reason: null }] },
+          { choices: [{ index: 0, delta: {}, finish_reason: 'stop' }],
+            usage: { prompt_tokens: 8, completion_tokens: 6, total_tokens: 14 } },
+        ];
+        res.writeHead(200, { 'content-type': 'text/event-stream' });
+        for (const part of parts) res.write('data: ' + JSON.stringify({ id: 'plan-1', model: 'deepseek-flash', ...part }) + '\n\n');
+        res.end('data: [DONE]\n\n');
+        return;
+      }
       const prompt = payload.messages.find(({ role }) => role === 'user').content;
       const name = typeof prompt === 'string' ? prompt : prompt[0].text;
       const call = (counters.get(name) ?? 0) + 1;
@@ -89,7 +101,7 @@ test('built Nitro enforces model rounds, request and run deadlines, and preserve
       const budgetRun = await launch(budgetName, 'budget');
       const [round, call, budget] = await Promise.all([finish(roundRun, 10_000), finish(callRun, 22_000), finish(budgetRun, 70_000)]);
       assert.equal(round.snapshot.status, 'succeeded');
-      assert.equal(counters.get(roundName), 8);
+      assert.equal(counters.get(roundName), 7);
       assert.equal(call.snapshot.status, 'failed');
       assert.equal(call.snapshot.errorCode, 'MODEL_TIMEOUT');
       assert.equal(counters.get(callName), 2);

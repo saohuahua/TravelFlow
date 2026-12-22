@@ -85,7 +85,7 @@ function search() {
         <form class="mt-3 grid gap-3" role="search" aria-label="搜索知识文档" @submit.prevent="search">
           <label class="grid gap-1 text-sm">
             搜索问题
-            <input v-model="question" type="search" maxlength="160" placeholder="例如：机场接驳费用需要什么证明？"
+            <UiInput v-model="question" type="search" maxlength="160" placeholder="例如：机场接驳费用需要什么证明？"
               class="h-10 w-full rounded-lg border border-border bg-background px-3 text-sm" />
           </label>
           <UiButton class="justify-self-start" type="submit" :disabled="!question.trim()"><Search aria-hidden="true" />查找依据</UiButton>

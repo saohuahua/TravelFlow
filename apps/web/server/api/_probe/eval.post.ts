@@ -24,13 +24,16 @@ export default defineEventHandler(async (event) => {
       cwd: directory,
       env: {
         SystemRoot: process.env.SystemRoot,
+        PATH: process.env.PATH ?? '',
+        TEMP: directory,
+        TMP: directory,
         TRAVELFLOW_PROBE_ORIGIN: `http://127.0.0.1:${port}`,
         TRAVELFLOW_PROBE_TOKEN: token,
         PROMPTFOO_CONFIG_DIR: directory,
         PROMPTFOO_DISABLE_TELEMETRY: '1',
         PROMPTFOO_DISABLE_SHARING: '1',
       },
-      timeout: 30_000,
+      timeout: 45_000,
       maxBuffer: 128 * 1024,
       windowsHide: true,
     });

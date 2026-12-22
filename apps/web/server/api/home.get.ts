@@ -5,6 +5,7 @@ import { getShowcaseStatus } from '../lib/demo-showcase';
 import { resolveEmployeeAllowances } from '../lib/policy-store';
 import { homeTasks, homeNotices } from '../lib/home-tasks';
 import { readTripFixture } from '../lib/trip-store';
+import { buildColdStartChecklist, buildMonthCloseBanner, readTenantConfig } from '../lib/tenant-config';
 
 const projectNames: Record<string, string> = {
   'customer-delivery': '客户交付专项池',
@@ -12,7 +13,8 @@ const projectNames: Record<string, string> = {
   'north-bidding': '华北招投标预算池',
 };
 
-export default employeeApi((_event, db, identity): HomeOverview => {
+export default employeeApi((event, db, identity): HomeOverview => {
+  const runtime = useRuntimeConfig(event);
   const trips = listTripsSummary(db, identity);
   const today = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai' }).format(new Date());
   const trip = trips.find(t => t.startDate <= today && today <= t.endDate)
@@ -21,6 +23,9 @@ export default employeeApi((_event, db, identity): HomeOverview => {
   const allowanceData = resolveEmployeeAllowances(db, identity, trip?.startDate);
   const recentSessions = listAllSessions(db, identity, 6);
   const showcase = getShowcaseStatus(db, identity.tenantId);
+  const tenantCfg = readTenantConfig(db, identity.tenantId);
+  const monthCloseBanner = buildMonthCloseBanner(db, identity, today);
+  const coldStart = buildColdStartChecklist(db, identity);
 
   const todos = homeTasks(db, identity);
 
@@ -53,5 +58,9 @@ export default employeeApi((_event, db, identity): HomeOverview => {
     allowances: allowanceData.items,
     budgetPools,
     showcaseActive: showcase.active,
+    demoEnabled: Boolean(runtime.demoEnabled),
+    invoiceTitle: tenantCfg.invoiceTitle,
+    monthCloseBanner,
+    coldStart,
   };
 });

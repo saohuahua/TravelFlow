@@ -187,6 +187,11 @@ async function executeEvalChild(
         env: {
           SystemRoot: process.env.SystemRoot ?? '',
           PATH: process.env.PATH ?? '',
+          TEMP: directory,
+          TMP: directory,
+          PROMPTFOO_CONFIG_DIR: directory,
+          PROMPTFOO_DISABLE_TELEMETRY: '1',
+          PROMPTFOO_DISABLE_SHARING: '1',
           ...(input.mode === 'live' ? liveEnv : {}),
         },
         windowsHide: true,

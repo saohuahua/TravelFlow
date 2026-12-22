@@ -1,9 +1,9 @@
-import { routeInput } from '@travelflow/shared/assistant';
 import type { DatabaseSync } from 'node:sqlite';
 import { AppEventSchema, type RunSnapshot } from '@travelflow/shared/protocol';
-import type { TraceContext, TraceContextUsage, TraceDetail, TraceFilter, TraceRun, TraceSpan, TraceSpanSummary } from '@travelflow/shared/ai';
+import type { TraceContext, TraceContextUsage, TraceDetail, TraceFilter, TracePage, TracePageFilter, TraceRun, TraceSession, TraceSpan, TraceSpanSummary, TraceTurn } from '@travelflow/shared/ai';
 import type { Scope } from './demo-identity';
 import { fail } from './demo-http';
+import { readTraceCalls } from './trace-recorder';
 
 type RunRow = { id: string; session_id: string; trip_id: string | null; kind: 'travel' | 'policy'; branch_id: string; revision: number; status: RunSnapshot['status'];
   mode: RunSnapshot['mode']; created_at: string; updated_at: string; coverage: TraceSpan['coverage'] };
@@ -33,8 +33,73 @@ const safeRef = (value: string) => /^[a-z0-9][a-z0-9_.:-]{0,127}$/i.test(value);
 const safeProvider = (provider: string | null) => provider && providers.has(provider) ? provider : undefined;
 
 function asRun(row: RunRow): TraceRun {
-  return { runId: row.id, branchId: row.branch_id, revision: row.revision, kind: row.kind, mode: row.mode, status: row.status,
+  return { runId: row.id, sessionId: row.session_id, branchId: row.branch_id, revision: row.revision, kind: row.kind, mode: row.mode, status: row.status,
     startAt: row.created_at, updatedAt: row.updated_at };
+}
+
+function tracePageCursor(cursor: string | undefined): [string, string] {
+  if (!cursor) return ['', ''];
+  try {
+    const value: unknown = JSON.parse(cursor);
+    if (Array.isArray(value) && value.length === 2 && typeof value[0] === 'string' && Number.isFinite(Date.parse(value[0]))
+      && typeof value[1] === 'string' && safeRef(value[1])) return [value[0], value[1]];
+  } catch { /* Rejected as an invalid cursor below. */ }
+  return fail(422, 'INVALID_FILTER', '轨迹分页游标无效');
+}
+
+function traceTurnQuery(scope: Scope, filter: TracePageFilter) {
+  const sql = `WITH all_turns AS (
+    SELECT id, session_id, branch_id, kind, mode, revision, status, created_at, updated_at,
+      row_number() OVER (PARTITION BY session_id ORDER BY created_at,id) AS turn_number
+    FROM (${runSql})
+    UNION ALL
+    SELECT 'receipt-' || id, 'receipt-' || id, NULL, 'receipt', coalesce(mode,'unknown'), attempt,
+      CASE status WHEN 'processing' THEN 'running' WHEN 'ready' THEN 'succeeded' ELSE status END,
+      started_at, coalesce(finished_at,started_at), attempt FROM (${receiptSql})
+  ), matched AS (
+    SELECT * FROM all_turns WHERE (? IS NULL OR mode=?) AND (? IS NULL OR kind=?) AND (? IS NULL OR status=?)
+      AND (? IS NULL OR updated_at>=?) AND (? IS NULL OR updated_at<?) AND (? IS NULL OR EXISTS (
+        SELECT 1 FROM demo_trace_calls c WHERE c.tenant_id=? AND c.trace_id=all_turns.id AND json_extract(c.safe_json,'$.modelId')=?
+      ))
+  )`;
+  const since = filter.since ? new Date(filter.since + 'T00:00:00+08:00').toISOString() : null;
+  const until = filter.until ? new Date(Date.parse(filter.until + 'T00:00:00+08:00') + 86_400_000).toISOString() : null;
+  const params = [scope.tenantId, scope.tenantId, filter.mode ?? null, filter.mode ?? null,
+    filter.kind ?? null, filter.kind ?? null, filter.status ?? null, filter.status ?? null, since, since, until, until,
+    filter.model ?? null, scope.tenantId, filter.model ?? null] as const;
+  return { sql, params };
+}
+
+export function traceSessions(db: DatabaseSync, scope: Scope, filter: TracePageFilter): TracePage<TraceSession> {
+  const { sql, params } = traceTurnQuery(scope, filter);
+  const [at, id] = tracePageCursor(filter.cursor);
+  const grouped = `, sessions AS (
+    SELECT session_id, id, kind, mode, updated_at, count(*) OVER (PARTITION BY session_id) AS turn_count,
+      row_number() OVER (PARTITION BY session_id ORDER BY updated_at DESC, id DESC) AS pos FROM matched
+  )`;
+  const total = Number(db.prepare(sql + ' SELECT count(DISTINCT session_id) AS n FROM matched').get(...params)?.n ?? 0);
+  const rows = db.prepare(sql + grouped + ` SELECT * FROM sessions WHERE pos=1 AND (?='' OR updated_at<? OR (updated_at=? AND session_id<?))
+    ORDER BY updated_at DESC,session_id DESC LIMIT ?`).all(...params, at, at, at, id, filter.limit + 1);
+  const items = rows.slice(0, filter.limit).map((row): TraceSession => ({
+    id: String(row.session_id), title: row.kind === 'receipt' ? '凭证识别' : row.kind === 'policy' ? '制度问答' : '差旅会话',
+    kind: row.kind as TraceSession['kind'], mode: row.mode as TraceSession['mode'],
+    updatedAt: String(row.updated_at), latestRunId: String(row.id), turnCount: Number(row.turn_count),
+  }));
+  const last = items.at(-1);
+  return { items, total, nextCursor: rows.length > filter.limit && last ? JSON.stringify([last.updatedAt, last.id]) : null };
+}
+
+export function traceTurns(db: DatabaseSync, scope: Scope, sessionId: string, filter: TracePageFilter): TracePage<TraceTurn> {
+  const { sql, params } = traceTurnQuery(scope, filter);
+  const [at, id] = tracePageCursor(filter.cursor);
+  const total = Number(db.prepare(sql + ' SELECT count(*) AS n FROM matched WHERE session_id=?').get(...params, sessionId)?.n ?? 0);
+  const rows = db.prepare(sql + ` SELECT * FROM matched WHERE session_id=? AND (?='' OR created_at>? OR (created_at=? AND id>?))
+    ORDER BY created_at,id,revision LIMIT ?`).all(...params, sessionId, at, at, at, id, filter.limit + 1) as unknown as (RunRow & { turn_number: number })[];
+  const items = rows.slice(0, filter.limit).map((row): TraceTurn => ({
+    ...asRun(row), sessionId: row.session_id, turnNumber: row.turn_number,
+  }));
+  const last = items.at(-1);
+  return { items, total, nextCursor: rows.length > filter.limit && last ? JSON.stringify([last.startAt, last.runId]) : null };
 }
 
 function receiptStatus(status: Attempt['status']): TraceRun['status'] {
@@ -44,7 +109,7 @@ function receiptStatus(status: Attempt['status']): TraceRun['status'] {
 }
 
 function asReceipt(row: Attempt, first = row.started_at): TraceRun {
-  return { runId: 'receipt-' + row.id, branchId: null, revision: row.attempt, kind: 'receipt', mode: row.mode ?? 'unknown',
+  return { runId: 'receipt-' + row.id, sessionId: 'receipt-' + row.id, branchId: null, revision: row.attempt, kind: 'receipt', mode: row.mode ?? 'unknown',
     status: receiptStatus(row.status), startAt: first, updatedAt: row.finished_at ?? row.started_at };
 }
 
@@ -113,7 +178,7 @@ function readReceipt(db: DatabaseSync, scope: Scope, id: string): TraceDetail {
       },
     };
   });
-  return { run, spans, contexts: [], workbenchSignInUrl: null };
+  return { run, spans: [...spans, ...readTraceCalls(db, scope, run.runId)], contexts: [], workbenchSignInUrl: null };
 }
 
 export function traceDetail(db: DatabaseSync, scope: Scope, id: string): TraceDetail {
@@ -126,9 +191,6 @@ export function traceDetail(db: DatabaseSync, scope: Scope, id: string): TraceDe
     WHERE s.tenant_id = ? AND e.run_id = ? AND json_extract(e.event_json, '$.type') IN
       ('run.started', 'run.status', 'tool.status', 'retrieval.stage', 'revision.changed') ORDER BY e.seq`).all(scope.tenantId, id);
   const spans: TraceSpan[] = [];
-  const question = db.prepare(`SELECT json_extract(r.snapshot_json, '$.messages[0].text') AS question
-    FROM demo_runs r JOIN demo_sessions s ON s.id=r.session_id WHERE s.tenant_id=? AND r.id=?`).get(scope.tenantId, id);
-  const intent = routeInput(String(question?.question ?? ''));
   const tools = new Map<string, TraceSpan>();
   const toolLabels = new Map<string,string>();
   let root: TraceSpan | undefined;
@@ -144,6 +206,8 @@ export function traceDetail(db: DatabaseSync, scope: Scope, id: string): TraceDe
         status: 'running', startAt: event.at };
       phaseAt = event.at;
       spans.push(root);
+      if (event.type === 'run.started') spans.push({ ...base, spanId: `${id}:input`, parentSpanId: root.spanId,
+        kind: 'user_input', status: 'succeeded', startAt: event.at, summary: { actionLabel: '用户输入', note: '受保护的会话正文' } });
     } else if (event.type === 'run.status') {
       if (root?.revision !== event.revision) continue;
       root.status = event.payload.status;
@@ -161,7 +225,10 @@ export function traceDetail(db: DatabaseSync, scope: Scope, id: string): TraceDe
       } else if (!tool) {
         const entry: TraceSpan = { ...base, spanId: `${id}:${event.seq}`, parentSpanId: root?.spanId,
           kind: event.payload.name === 'propose_trip_change' ? 'trip_calculation' : 'tool', status, startAt: event.at,
-          endAt: status === 'running' ? undefined : event.at, errorCode };
+          endAt: status === 'running' ? undefined : event.at, errorCode,
+          toolCallId: safeRef(event.payload.toolCallId) ? event.payload.toolCallId : undefined,
+          toolVersion: event.payload.toolVersion, registryVersion: event.payload.registryVersion,
+        };
         spans.push(entry);
         tools.set(key, entry);
         if (event.payload.name === 'read_trip') toolLabels.set(entry.spanId,'读取行程');
@@ -188,14 +255,23 @@ export function traceDetail(db: DatabaseSync, scope: Scope, id: string): TraceDe
       // The enclosing revision ended; the tool itself did not report an end time.
     }
   }
+  // 调用级观测优先：每次真实模型调用一个节点，挂在所属 revision 下。
+  const callSpans = readTraceCalls(db, scope, id);
+  const observedTools = new Set(callSpans.filter((span) => span.toolCallId).map((span) => span.revision + ':' + span.toolCallId));
+  for (let index = spans.length - 1; index >= 0; index--) {
+    const span = spans[index]!;
+    if (span.toolCallId && observedTools.has(span.revision + ':' + span.toolCallId)) spans.splice(index, 1);
+  }
+  for (const call of callSpans) {
+    if (call.status === 'running' && run.status !== 'running' && run.status !== 'waiting_approval') {
+      call.status = 'interrupted';
+    }
+    spans.push({ ...call, mode: run.mode, branchId: row.branch_id });
+  }
   const storedDetails = new Map<string, TraceSpanSummary>();
   for (const dRow of db.prepare('SELECT span_key, detail_json FROM demo_trace_span_details WHERE run_id = ?').all(id) as Array<{ span_key: string; detail_json: string }>) {
     try { storedDetails.set(dRow.span_key, JSON.parse(dRow.detail_json) as TraceSpanSummary); } catch { /* ignore malformed */ }
   }
-  const tripInfo = row.trip_id
-    ? (db.prepare('SELECT id, title, from_city, to_city, start_date, end_date, budget_fen FROM demo_trips WHERE tenant_id = ? AND id = ?')
-      .get(scope.tenantId, row.trip_id) as { id: string; title: string; from_city: string; to_city: string; start_date: string; end_date: string; budget_fen: number } | undefined)
-    : undefined;
   const draftByRev = new Map<number, { scenario: string; constraints: Record<string, unknown> }>();
   for (const dr of db.prepare('SELECT revision, scenario, draft_json FROM demo_trip_drafts WHERE run_id = ?').all(id) as Array<{ revision: number; scenario: string; draft_json: string }>) {
     try {
@@ -227,6 +303,7 @@ export function traceDetail(db: DatabaseSync, scope: Scope, id: string): TraceDe
       span.summary = preset;
       continue;
     }
+    if (span.summary) continue;
     const draft = draftByRev.get(span.revision);
     const evidence = [...evidenceByRev.get(span.revision) ?? []];
     if (span.kind in stageActionLabels) {
@@ -237,7 +314,7 @@ export function traceDetail(db: DatabaseSync, scope: Scope, id: string): TraceDe
         actionLabel: stageActionLabels[span.kind] ?? span.kind,
         inputs: [
           { label: '检索阶段', value: span.kind },
-          { label: '路由', value: span.kind === 'steering' ? 'steering' : row.kind + ' / ' + intent },
+          { label: '渠道', value: row.kind },
         { label: '运行通道', value: span.mode },
         ],
         outputs: [
@@ -249,7 +326,6 @@ export function traceDetail(db: DatabaseSync, scope: Scope, id: string): TraceDe
       };
     } else if (span.kind === 'trip_calculation' || span.kind === 'tool') {
       const inputs: Array<{ label: string; value: string }> = [];
-      if (tripInfo) inputs.push({ label: '关联行程', value: `${tripInfo.id} (${tripInfo.from_city} → ${tripInfo.to_city})` });
       if (draft?.constraints.extendDays !== undefined) inputs.push({ label: '延长天数', value: `${String(draft.constraints.extendDays)} 天` });
       if (draft?.constraints.keepOriginalTicket !== undefined) inputs.push({ label: '保留原票', value: draft.constraints.keepOriginalTicket ? '是' : '否' });
       const outputs = span.kind === 'trip_calculation' ? totals.get(span.revision) ?? [] : [];
@@ -263,7 +339,6 @@ export function traceDetail(db: DatabaseSync, scope: Scope, id: string): TraceDe
       const inputs: Array<{ label: string; value: string }> = [
         { label: '运行通道', value: `${span.mode} / 分支修订 R${span.revision}` },
       ];
-      if (tripInfo) inputs.push({ label: '业务单据', value: `${tripInfo.id} · ${tripInfo.title}` });
       const outputs: Array<{ label: string; value: string }> = [
         { label: '阶段结果', value: span.status },
       ];
@@ -287,7 +362,7 @@ export function traceDetail(db: DatabaseSync, scope: Scope, id: string): TraceDe
     provider: entry.provider_json ? JSON.parse(String(entry.provider_json)) as TraceContextUsage : null }));
   const branch = row.kind === 'travel' ? new URLSearchParams({ session: row.session_id, branch: row.branch_id, run: id }) : null;
   // The destination resolves the branch against the employee's session after sign-in.
-  const workbenchSignInUrl = branch ? '/auth?next=' + encodeURIComponent('/agent?' + branch.toString()) : null;
+  const workbenchSignInUrl = branch ? '/auth?next=' + encodeURIComponent('/trips?' + branch.toString()) : null;
   const measurements = spans.filter((span) => span.usage !== undefined);
   for (const { revision, usage } of measurements) {
     if (!usage) continue;

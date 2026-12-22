@@ -1,9 +1,19 @@
 <script setup lang="ts">
-import { receiptCategoryLabels, receiptEvidenceLabels, receiptKindLabels, type EvidenceChange, type ReceiptFields, type ReceiptPrecheck } from '@travelflow/shared/receipt';
+import {
+  invoiceSourceKindLabels,
+  paymentMethodLabels,
+  receiptCategoryLabels,
+  receiptEvidenceLabels,
+  receiptKindLabels,
+  type EvidenceChange,
+  type PaymentMethod,
+  type ReceiptFields,
+  type ReceiptPrecheck,
+} from '@travelflow/shared/receipt';
 import { errorStatus, money } from '~/lib/ui';
 
-const props = defineProps<{ tripId: string; revision: number; locked?: boolean }>();
-const emit = defineEmits<{ loaded: [precheck: ReceiptPrecheck] }>();
+const props = defineProps<{ tripId: string; revision: number; locked?: boolean; embedded?: boolean; initialAttachment?: string }>();
+const emit = defineEmits<{ loaded: [precheck: ReceiptPrecheck]; goUpload: [] }>();
 const endpoint = computed(() => `/api/trips/${encodeURIComponent(props.tripId)}`);
 const request = useRequestFetch();
 const { data, error, refresh } = await useAsyncData(() => `trip-precheck-${props.tripId}`,
@@ -25,9 +35,87 @@ const payment = ref('');
 const routeName = ref('');
 const names = computed(() => new Map(data.value?.attachments.map((item) => [item.id, item.name]) ?? []));
 const picked = computed(() => data.value?.attachments.find(({ id }) => id === selected.value));
+const position = computed(() => data.value?.attachments.findIndex(({ id }) => id === selected.value) ?? -1);
 const changeable = computed(() => !!picked.value && picked.value.status !== 'processing');
 
+const billText = ref('');
+const billOpen = ref(false);
+const allowanceOpen = ref(false);
+const redOffsetTarget = ref('');
+const statusMsg = ref('');
+
+function fieldConfClass(key: Field): string {
+  const fact = picked.value?.fact;
+  if (!fact) return 'border-border bg-muted/50';
+  const band = fact.fieldConfidence?.[key] ?? (fact[key] === undefined ? 'low' : fact.confidence === 'low' ? 'medium' : 'high');
+  if (band === 'low') return 'border-[var(--risk)]/40 bg-[var(--risk-soft)] text-[var(--risk)]';
+  if (band === 'medium') return 'border-[var(--pending)]/40 bg-[var(--pending-soft)] text-[var(--pending)]';
+  return 'border-border bg-muted/50 hover:border-primary/40 hover:text-primary';
+}
+
+async function setPaymentMethod(eventId: string, paymentMethod: PaymentMethod) {
+  if (!data.value || busy.value || props.locked) return;
+  busy.value = true;
+  failure.value = '';
+  try {
+    data.value = await $fetch<ReceiptPrecheck>(`${endpoint.value}/payment-method`, {
+      method: 'PATCH',
+      headers: { 'Idempotency-Key': crypto.randomUUID() },
+      body: { eventId, paymentMethod },
+    });
+    emit('loaded', data.value);
+  } catch {
+    failure.value = '更新结算方式失败。';
+  } finally { busy.value = false; }
+}
+
+async function importBills() {
+  if (!billText.value.trim() || busy.value || props.locked) return;
+  busy.value = true;
+  failure.value = '';
+  statusMsg.value = '';
+  try {
+    const res = await $fetch<{ imported: unknown[]; suggestions: unknown[] }>(`${endpoint.value}/bills`, {
+      method: 'POST',
+      headers: { 'Idempotency-Key': crypto.randomUUID() },
+      body: { rawText: billText.value.trim() },
+    });
+    billText.value = '';
+    statusMsg.value = `已导入 ${res.imported.length} 笔账单，生成 ${res.suggestions.length} 条模糊配对建议。`;
+    await refresh();
+  } catch {
+    failure.value = '导入账单失败，请检查粘贴格式。';
+  } finally { busy.value = false; }
+}
+
+async function markRedOffset() {
+  if (!selected.value || busy.value || props.locked) return;
+  busy.value = true;
+  failure.value = '';
+  statusMsg.value = '';
+  try {
+    const res = await $fetch<{ precheck: ReceiptPrecheck }>(`${endpoint.value}/red-offset`, {
+      method: 'POST',
+      headers: { 'Idempotency-Key': crypto.randomUUID() },
+      body: {
+        oldAttachmentId: selected.value,
+        ...(redOffsetTarget.value ? { newAttachmentId: redOffsetTarget.value } : {}),
+        markType: 'red_offset',
+      },
+    });
+    data.value = res.precheck;
+    emit('loaded', res.precheck);
+    redOffsetTarget.value = '';
+    statusMsg.value = '已标记为红冲/作废并关联替换票，不会重复计入。';
+  } catch {
+    failure.value = '红冲替换关联失败。';
+  } finally { busy.value = false; }
+}
+
 const source = useTemplateRef('source');
+const sourceOpen = ref(false);
+const activeField = ref<Field | ''>('');
+watch(selected, () => { sourceOpen.value = false; activeField.value = ''; });
 const manual = computed(() => data.value?.corrections?.[selected.value]);
 const fields = { kind: '类型', serviceDate: '日期', endDate: '退房日期', amountFen: '金额', orderRef: '订单号',
   documentRef: '票据号码', paymentRef: '支付流水号', route: '线路', subcategory: '类别' } as const;
@@ -57,6 +145,9 @@ function loadFields() {
   target.value = '';
 }
 watch([selected, () => picked.value?.attempt, () => JSON.stringify(manual.value)], loadFields);
+watch([() => props.initialAttachment, () => data.value?.attachments.at(0)?.id], ([preferred]) => {
+  if (preferred && data.value?.attachments.some(({ id }) => id === preferred)) choose(preferred);
+}, { immediate: true });
 
 function choose(id: string) {
   selected.value = id;
@@ -64,6 +155,10 @@ function choose(id: string) {
     editPanel.value.open = true;
     nextTick(() => editPanel.value?.scrollIntoView({ block: 'start' }));
   }
+}
+function stepReceipt(offset: number) {
+  const item = data.value?.attachments[position.value + offset];
+  if (item) choose(item.id);
 }
 
 async function change(input: EvidenceChange['change']) {
@@ -75,7 +170,12 @@ async function change(input: EvidenceChange['change']) {
       headers: { 'Idempotency-Key': crypto.randomUUID() }, body: { expectedVersion: data.value.version, change: input } });
   } catch (cause) {
     failure.value = errorStatus(cause) === 409 ? '预检数据已更新，请核对后重试。' : '无法保存订正，请检查关联和凭证字段。';
-    if (errorStatus(cause) === 409) { await refresh(); loadFields(); }
+    if (errorStatus(cause) === 409) {
+      const draft = [kind.value, subcategory.value, date.value, endDate.value, amount.value, order.value, document.value, payment.value, routeName.value, target.value] as const;
+      await refresh();
+      await nextTick();
+      [kind.value, subcategory.value, date.value, endDate.value, amount.value, order.value, document.value, payment.value, routeName.value, target.value] = draft;
+    }
   } finally { busy.value = false; }
 }
 
@@ -107,9 +207,31 @@ function saveFields() {
 
     <div v-if="error" class="flex gap-2 text-sm">无法读取预检<UiButton variant="outline" @click="refresh()">重试</UiButton></div>
     <template v-else-if="data">
+      <TripSettlementSplitBar v-if="data.settlement && (data.events.length || data.settlement.totalCompanyCostFen > 0)" :settlement="data.settlement" />
+      <div v-if="data.incompletePairCount" role="alert" class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--risk)]/40 bg-[var(--risk-soft)] px-3 py-2 text-xs text-[var(--risk)]">
+        <span>{{ data.incompletePairCount }} 笔聚合打车电子发票缺少匹配行程单（INCOMPLETE_PAIR），已阻断提交。</span>
+        <UiButton size="sm" variant="outline" @click="emit('goUpload')">补充行程单</UiButton>
+      </div>
+      <div class="flex flex-wrap gap-2">
+        <UiButton type="button" size="sm" variant="outline" @click="billOpen = !billOpen">{{ billOpen ? '收起账单配对' : '粘贴支付账单配对' }}</UiButton>
+        <UiButton type="button" size="sm" variant="outline" @click="allowanceOpen = !allowanceOpen">{{ allowanceOpen ? '收起津贴计算' : '出差津贴按天计算' }}</UiButton>
+      </div>
+      <div v-if="billOpen" class="grid gap-2 rounded-xl border border-border bg-muted/25 p-3 text-xs">
+        <p class="font-medium text-foreground">微信 / 支付宝账单模糊配对（金额 + 日期 ±1 天）</p>
+        <UiTextarea v-model="billText" rows="2" placeholder="每行一笔，例：2026-12-02 滴滴出行 -60.00 微信支付" class="min-h-14" />
+        <UiButton size="sm" class="justify-self-start" :disabled="busy || !billText.trim()" @click="importBills">解析并匹配</UiButton>
+        <ul v-if="data.billSuggestions?.length" class="grid gap-1 border-t border-border pt-2">
+          <li v-for="sug in data.billSuggestions" :key="sug.billId + sug.attachmentId" class="flex flex-wrap items-center justify-between gap-2">
+            <span>{{ sug.attachmentName }} · {{ money(sug.amountFen) }} · {{ sug.reason }}</span>
+            <span class="rounded bg-[var(--success-soft)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--success)]">置信 {{ Math.round(sug.score * 100) }}%</span>
+          </li>
+        </ul>
+      </div>
+      <TripAllowanceCalculator v-if="allowanceOpen" :trip-id="tripId" :start-date="data.events[0]?.date ?? '2026-12-01'" :end-date="data.events.at(-1)?.date ?? '2026-12-03'" :initial="data.allowance" :locked="locked" @saved="refresh()" />
+      <p v-if="statusMsg" role="status" class="rounded-lg bg-[var(--success-soft)] px-3 py-2 text-xs text-[var(--success)]">{{ statusMsg }}</p>
       <TripReconciliation v-if="data.attachments.length || data.reconciliation?.baselineFen != null" :ledger="data" />
       <ol v-if="data.events.length" class="relative grid gap-3 border-l-2 border-border pl-4">
-        <li v-for="event in data.events" :key="event.id" :id="'expense-' + event.id" tabindex="-1" class="relative grid gap-2 rounded-xl border border-border bg-card p-3.5 text-sm">
+        <li v-for="event in data.events" :key="event.id" :id="embedded ? undefined : 'expense-' + event.id" tabindex="-1" class="relative grid gap-2 rounded-xl border border-border bg-card p-3.5 text-sm">
           <span class="absolute top-4 -left-[1.35rem] size-2.5 rounded-full border-2 border-background"
             :class="event.status === 'confirmed' ? 'bg-[var(--success)]' : event.status === 'ready' ? 'bg-primary' : 'bg-[var(--risk)]'" />
           <div class="flex flex-wrap items-center justify-between gap-2">
@@ -117,11 +239,21 @@ function saveFields() {
               <h3 class="font-semibold">{{ receiptCategoryLabels[event.category] }}</h3>
               <span class="rounded bg-muted px-2 py-0.5 text-xs text-muted-foreground tabular-nums">{{ event.date ?? '日期待核' }}</span>
               <span class="rounded px-2 py-0.5 text-[11px] font-medium"
-                :class="event.status === 'confirmed' ? 'bg-[#eaf7f2] text-[var(--success)]' : event.status === 'ready' ? 'bg-[var(--coral-soft)] text-primary' : 'bg-[#fef2f2] text-[var(--risk)]'">
+                :class="event.status === 'confirmed' ? 'bg-[var(--success-soft)] text-[var(--success)]' : event.status === 'ready' ? 'bg-[var(--coral-soft)] text-primary' : 'bg-[var(--risk-soft)] text-[var(--risk)]'">
                 {{ { blocked: '待补全', ready: '待确认', confirmed: '已确认' }[event.status] }}
               </span>
+              <span v-if="event.subtype === 'refund_fee'" class="rounded bg-[var(--pending-soft)] px-2 py-0.5 text-[11px] font-medium text-[var(--pending)]">退改签手续费</span>
+              <span v-if="event.pairStatus === 'incomplete_pair'" class="rounded bg-[var(--risk-soft)] px-2 py-0.5 text-[11px] font-medium text-[var(--risk)]">缺成对行程单</span>
+              <span v-else-if="event.pairStatus === 'complete'" class="rounded bg-[var(--success-soft)] px-2 py-0.5 text-[11px] font-medium text-[var(--success)]">成对水单齐全</span>
             </div>
             <span class="font-semibold tabular-nums">{{ money(event.amountFen) }}</span>
+          </div>
+          <div v-if="!locked" class="flex flex-wrap items-center gap-1.5 text-[11px]">
+            <span class="text-muted-foreground">结算：</span>
+            <button v-for="m in (['personal_advance', 'corporate_card', 'company_direct'] as const)" :key="m" type="button"
+              class="rounded border px-2 py-0.5 transition-colors"
+              :class="(event.paymentMethod ?? 'personal_advance') === m ? 'border-primary bg-[var(--coral-soft)] font-medium text-primary' : 'border-border bg-background text-muted-foreground hover:border-primary/40'"
+              @click="setPaymentMethod(event.id, m)">{{ paymentMethodLabels[m] }}</button>
           </div>
           <ul class="flex flex-wrap gap-1.5 text-xs">
             <li v-for="item in event.evidence" :key="item.attachmentId"
@@ -155,7 +287,7 @@ function saveFields() {
         </ul>
       </div>
 
-      <ul v-if="data.warnings.length" aria-label="预检提示" class="grid gap-1 rounded-xl border border-[var(--risk)]/25 bg-[#fef2f2]/60 px-3.5 py-2.5 text-sm text-[var(--risk)]">
+      <ul v-if="data.warnings.length" aria-label="预检提示" class="grid gap-1 rounded-xl border border-[var(--risk)]/25 bg-[var(--risk-soft)]/70 px-3.5 py-2.5 text-sm text-[var(--risk)]">
         <li v-for="warning in data.warnings" :key="`${warning.code}:${warning.eventId ?? ''}`">
           {{ receiptEvidenceLabels[warning.code] ?? warning.code }}{{ warning.amountFen ? ` · ${money(warning.amountFen)}` : '' }}
         </li>
@@ -164,62 +296,67 @@ function saveFields() {
       <details v-if="data.attachments.length" ref="editPanel" class="rounded-lg border border-border px-3 text-sm">
         <summary class="flex min-h-11 cursor-pointer items-center font-medium">{{ locked ? '核对凭证' : '订正凭证' }}</summary>
         <div class="grid gap-3 pb-3">
-          <label class="grid gap-1">{{ locked ? '需核对的凭证' : '需订正的凭证' }}
-            <select v-model="selected" class="min-h-11 rounded-md border border-border bg-background px-2">
-              <option value="">请选择凭证</option>
-              <option v-for="item in data.attachments" :key="item.id" :value="item.id">{{ item.name }}</option>
-            </select>
-          </label>
+          <UiChoice v-model="selected" :label="locked ? '需核对的凭证' : '需订正的凭证'" searchable :within-panel="embedded"
+            :options="[{ value: '', label: '请选择凭证' }, ...data.attachments.map(item => ({ value: item.id, label: item.name }))]" />
+          <div v-if="position >= 0 && data.attachments.length > 1" class="flex items-center justify-between gap-2" data-slot="carousel">
+            <UiButton variant="outline" size="sm" :disabled="position === 0 || busy" @click="stepReceipt(-1)">上一份</UiButton>
+            <p class="text-xs text-muted-foreground tabular-nums" aria-live="polite">{{ position + 1 }} / {{ data.attachments.length }}</p>
+            <UiButton variant="outline" size="sm" :disabled="position >= data.attachments.length - 1 || busy" @click="stepReceipt(1)">下一份</UiButton>
+          </div>
           <div v-if="changeable && picked" class="grid min-w-0 gap-3">
-            <p class="text-xs text-muted-foreground">第 {{ picked.attempt }} 次识别 · {{ picked.source?.mode === 'live' ? '实时识图' : picked.source?.mode === 'mock' ? '模拟模式' : '本地解析' }} · 点击字段查看原始依据</p>
+            <p class="text-xs text-muted-foreground">
+              第 {{ picked.attempt }} 次识别 · {{ picked.sourceKind ? invoiceSourceKindLabels[picked.sourceKind] : (picked.source?.mode === 'live' ? '实时识图' : picked.source?.mode === 'mock' ? '模拟模式' : '本地解析') }}
+              <span v-if="picked.isRedOffset || picked.isVoided" class="ml-1 rounded bg-[var(--pending-soft)] px-1.5 py-0.5 text-[10px] text-[var(--pending)]">已红冲/作废</span>
+              · 点击字段查看原始依据
+            </p>
             <div class="flex flex-wrap gap-2">
-              <button v-for="(label,key) in fields" :key="key" class="min-h-10 max-w-full rounded-lg bg-muted px-2 text-xs break-all hover:text-primary"
-                :aria-label="'定位' + label" @click="source?.locate(key)">{{ label }} · {{ display(key,picked.fact?.[key]) }}</button>
+              <button v-for="(label,key) in fields" :key="key" type="button"
+                class="min-h-10 max-w-full rounded-lg border px-2.5 text-xs break-all transition-colors focus-visible:border-ring focus-visible:outline-none"
+                :class="sourceOpen && activeField === key ? 'border-primary bg-[var(--coral-soft)] font-medium text-primary' : fieldConfClass(key)"
+                :aria-label="'定位' + label" @click="activeField = key; source?.locate(key)">{{ label }} · {{ display(key,picked.fact?.[key]) }}</button>
             </div>
             <div v-if="manual" class="grid gap-1 text-xs text-primary" role="status">人工订正已保存
               <p v-for="diff in differences" :key="diff" class="break-all">{{ diff }}</p>
             </div>
-            <div class="grid min-w-0 grid-cols-1 items-start gap-3 md:grid-cols-2">
-            <TripReceiptSource :key="picked.id + picked.attempt" ref="source" :item="picked" :url="endpoint + '/attachments/' + picked.id" />
-            <form v-if="!locked" class="grid min-w-0 gap-2 sm:grid-cols-2 md:col-span-full" @submit.prevent="saveFields">
-              <label class="grid gap-1">票据类型<select v-model="kind" class="min-h-11 rounded-md border border-border bg-background px-2">
-                <option v-for="(label, value) in receiptKindLabels" :key="value" :value="value">{{ label }}</option>
-              </select></label>
-              <label class="grid gap-1">舱位、座席或餐费类别
-                <select v-model="subcategory" class="min-h-11 rounded-md border border-border bg-background px-2">
-                  <option value="">未标注</option><option value="economy">经济舱</option><option value="second">二等座</option>
-                  <option value="meal">餐补</option><option value="entertainment">商务招待</option>
-                </select>
-              </label>
-              <label class="grid gap-1">日期<input v-model="date" type="date" class="min-h-11 rounded-md border border-border px-2"></label>
-              <label v-if="kind === 'hotel_order'" class="grid gap-1">退房日期<input v-model="endDate" type="date" class="min-h-11 rounded-md border border-border px-2"></label>
-              <label class="grid gap-1">金额（元）<input v-model.trim="amount" inputmode="decimal" class="min-h-11 rounded-md border border-border px-2"></label>
-              <label class="grid gap-1">订单号<input v-model.trim="order" maxlength="80" class="min-h-11 rounded-md border border-border px-2"></label>
-              <label class="grid gap-1">票据号码<input v-model.trim="document" maxlength="80" class="min-h-11 rounded-md border border-border px-2"></label>
-              <label class="grid gap-1">支付流水号<input v-model.trim="payment" maxlength="80" class="min-h-11 rounded-md border border-border px-2"></label>
-              <label class="grid gap-1">线路<input v-model.trim="routeName" maxlength="80" class="min-h-11 rounded-md border border-border px-2"></label>
+            <div class="grid min-w-0 grid-cols-1 items-start gap-3 max-sm:grid-rows-[35dvh_minmax(0,65dvh)] max-sm:overflow-hidden md:grid-cols-2">
+            <TripReceiptSource :key="picked.id + picked.attempt" ref="source" v-model:open="sourceOpen" :item="picked" :url="endpoint + '/attachments/' + picked.id" class="max-sm:h-full max-sm:overflow-y-auto" />
+            <form v-if="!locked" class="grid min-w-0 gap-2 max-sm:h-full max-sm:overflow-y-auto sm:grid-cols-2" :class="sourceOpen ? 'md:col-start-2' : 'md:col-span-full'" @submit.prevent="saveFields">
+              <UiChoice v-model="kind" label="票据类型" :options="Object.entries(receiptKindLabels).map(([value, label]) => ({ value, label }))" />
+              <UiChoice v-model="subcategory" label="舱位、座席或餐费类别" :options="[{ value: '', label: '未标注' },
+                { value: 'economy', label: '经济舱' }, { value: 'second', label: '二等座' }, { value: 'meal', label: '餐补' }, { value: 'entertainment', label: '商务招待' }]" />
+              <UiTravelDate v-model="date" label="日期" />
+              <UiTravelDate v-if="kind === 'hotel_order'" v-model="endDate" :min="date" label="退房日期" />
+              <UiMoneyField v-model="amount" label="金额（元）" />
+              <label class="grid gap-1 text-xs font-medium text-muted-foreground">订单号<UiInput v-model.trim="order" maxlength="80" class="text-foreground" /></label>
+              <label class="grid gap-1 text-xs font-medium text-muted-foreground">票据号码<UiInput v-model.trim="document" maxlength="80" class="text-foreground" /></label>
+              <label class="grid gap-1 text-xs font-medium text-muted-foreground">支付流水号<UiInput v-model.trim="payment" maxlength="80" class="text-foreground" /></label>
+              <label class="grid gap-1 text-xs font-medium text-muted-foreground">线路<UiInput v-model.trim="routeName" maxlength="80" class="text-foreground" /></label>
               <UiButton type="submit" class="min-h-11 justify-self-start sm:col-span-2" :disabled="busy">保存字段订正</UiButton>
             </form>
             </div>
-            <label v-if="!locked" class="grid gap-1">关联到费用事件<select v-model="target" class="min-h-11 rounded-md border border-border bg-background px-2">
-              <option value="">选择费用事件</option>
-              <option v-for="event in data.events" :key="event.id" :value="event.id">{{ receiptCategoryLabels[event.category] }} · {{ event.date }} · {{ money(event.amountFen) }}</option>
-            </select></label>
-            <div v-if="!locked" class="flex flex-wrap gap-2">
-              <UiButton type="button" variant="outline" class="min-h-11" :disabled="busy || !target"
-                @click="change({ kind: 'link', attachmentId: selected, eventId: target })">保存关联</UiButton>
-              <UiButton type="button" variant="outline" class="min-h-11" :disabled="busy"
-                @click="change({ kind: 'link', attachmentId: selected, eventId: null })">排除凭证</UiButton>
+            <div v-if="!locked" class="grid gap-2 border-t border-border pt-3">
+              <UiChoice v-model="target" label="关联到费用事件" searchable :within-panel="embedded" :options="[{ value: '', label: '选择费用事件' },
+                ...data.events.map(event => ({ value: event.id, label: receiptCategoryLabels[event.category] + ' · ' + event.date + ' · ' + money(event.amountFen) }))]" />
+              <div class="flex flex-wrap gap-2">
+                <UiButton type="button" variant="outline" class="min-h-11" :disabled="busy || !target"
+                  @click="change({ kind: 'link', attachmentId: selected, eventId: target })">保存关联</UiButton>
+                <UiButton type="button" variant="outline" class="min-h-11" :disabled="busy"
+                  @click="change({ kind: 'link', attachmentId: selected, eventId: null })">排除凭证</UiButton>
+              </div>
+              <div class="mt-2 grid gap-2 border-t border-border pt-2 sm:flex sm:items-end">
+                <UiChoice v-model="redOffsetTarget" label="红冲/作废旧票关联新票替换" :within-panel="embedded" class="flex-1"
+                  :options="[{ value: '', label: '仅标记为已红冲/作废' }, ...data.attachments.filter(a => a.id !== selected).map(a => ({ value: a.id, label: a.name }))]" />
+                <UiButton type="button" size="sm" variant="outline" :disabled="busy" @click="markRedOffset">标记红冲替换</UiButton>
+              </div>
             </div>
           </div>
         </div>
       </details>
-      <p v-if="failure" role="alert" class="text-sm text-[var(--risk)]">{{ failure }}</p>
+      <UiStatusNotice v-if="failure" tone="error">{{ failure }}</UiStatusNotice>
     </template>
   </UiCard>
 </template>
 
 <style scoped>
-label, input, select { min-width: 0; }
-@media (min-width: 768px) { :deep(dialog[open]) + form { grid-column: 2; } }
+label, input { min-width: 0; }
 </style>

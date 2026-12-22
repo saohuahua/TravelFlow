@@ -1,15 +1,16 @@
 <script setup lang="ts">
-import { routeInput } from '@travelflow/shared/assistant';
-import { ArrowDown, ArrowRight, ArrowUpRight, BookOpen, BriefcaseBusiness, History, PanelRight, Sparkles } from 'lucide-vue-next';
+import { quickTexts, routeInput, type TravelQuick } from '@travelflow/shared/assistant';
+import { ArrowDown, ArrowRight, ArrowUpRight, BookOpen, BriefcaseBusiness, History, PanelLeft, PanelLeftClose, PanelRight, PanelRightClose, Sparkles } from 'lucide-vue-next';
+import { TabsList, TabsRoot, TabsTrigger } from 'reka-ui';
 import type { EmployeeAllowances, PolicySource } from '@travelflow/shared/policy';
-import type { AgentUIBlock, DemoTrip, Identity, RunReference, RunSnapshot, RunTrajectoryView, SessionDetail, SessionSummary } from '@travelflow/shared/protocol';
+import type { AgentUIBlock, ConsultationStartSchema, DemoTrip, Identity, RunReference, RunSnapshot, RunTrajectoryView, SessionDetail, SessionSummary, RunStartSchema, TravelTurn } from '@travelflow/shared/protocol';
 import type { TripOverview, TripSteering } from '@travelflow/shared/trip';
 import { ensureParts, isRunActive } from '@travelflow/shared/run-state';
 import { errorPayload, errorStatus, money, moneyChange, runErrorMessage } from '~/lib/ui';
 
 const props = defineProps<{ kind: 'travel' | 'policy' }>();
 const policy = props.kind === 'policy';
-const path = policy ? '/ask' : '/agent';
+const path = policy ? '/ask' : '/trips';
 const heading = policy ? '制度问答' : '差旅助手';
 const historyLabel = policy ? '制度会话' : '差旅会话';
 const route = useRoute();
@@ -21,27 +22,148 @@ const allowanceQuery = useAsyncData(`${props.kind}-allowances`, () => request<Em
 const { data: sessions, error: listError, refresh: reloadSessions } = sessionsQuery;
 const { data: trips } = tripsQuery;
 const { data: allowances } = allowanceQuery;
-const { snapshot, connection, unsupported, start, stop, retry } = useRunStream();
+const { snapshot, connection, unsupported, snapshotEpoch, start, stop, retry } = useRunStream();
+const { played, update: playText, clear: clearPlayback } = useStreamingText();
+type RunStart = typeof RunStartSchema['_output'];
+
+watch([snapshot, snapshotEpoch], ([current, epoch], [previous, priorEpoch]) => {
+  if (!current) { clearPlayback(); return; }
+  const live = current.status === 'running' && current.mode !== 'replay';
+  for (const message of current.messages) {
+    if (message.role !== 'assistant') continue;
+    const prior = previous?.messages?.find(item => item.id === message.id);
+    const complete = message.complete === true || !live;
+    if (epoch !== priorEpoch || current.status === 'cancelled') {
+      playText(message.id, message.text, { instant: true, complete });
+    } else if (!prior) {
+      playText(message.id, message.text, { instant: !live, complete });
+    } else if (prior.text !== message.text) {
+      playText(message.id, message.text, { complete });
+    } else if (complete) {
+      playText(message.id, message.text, { complete: true });
+    }
+  }
+}, { immediate: true });
 const session = shallowRef<SessionDetail | null>(null);
+const loadingEarlier = ref(false);
+async function loadEarlier() {
+  const selected = session.value;
+  if (!selected?.before || loadingEarlier.value) return;
+  loadingEarlier.value = true;
+  const epoch = selection;
+  try {
+    const area = scroll.value?.viewport();
+    const height = area?.scrollHeight ?? 0;
+    const offset = area?.scrollTop ?? 0;
+    const old = await $fetch<SessionDetail>(`/api/sessions/${encodeURIComponent(selected.id)}`, {
+      query: { branch: selected.branchId, before: selected.before },
+    });
+    if (epoch !== selection || !session.value) return;
+    const merge = <T extends { runId: string }>(prior: T[] = [], current: T[] = []) =>
+      [...new Map([...prior, ...current].map((turn) => [turn.runId, turn])).values()];
+    session.value = { ...session.value, before: old.before,
+      travelHistory: merge(old.travelHistory, session.value.travelHistory),
+      policyHistory: merge(old.policyHistory, session.value.policyHistory),
+    };
+    nearBottom.value = false;
+    await nextTick();
+    if (area) area.scrollTop = offset + area.scrollHeight - height;
+  } catch { submitError.value = '暂时无法读取更早的消息，请重试。'; }
+  finally { loadingEarlier.value = false; }
+}
 const draft = ref('');
 const mounted = ref(false);
 const historyOpen = ref(false);
+const historyCollapsed = ref(false);
+const contextCollapsed = ref(false);
 const contextTab = ref<'context' | 'trajectory'>('context');
 const selecting = ref(false);
 const sending = ref(false);
+const pendingPrompt = ref('');
 const steering = ref(false);
 const selectionError = ref('');
 const submitError = ref('');
 const nearBottom = ref(true);
 const scroll = useTemplateRef('scroll');
 const composer = useTemplateRef('composer');
+const receiptOpen = ref(false);
+const receiptTrip = ref<string>();
+const receiptInitialFiles = shallowRef<File[]>();
+const receiptReference = shallowRef<Extract<AgentUIBlock, { kind: 'receipt_review' }>['data']>();
+const receiptKey = useCommandKey();
+const receiptLinking = ref(false);
+const receiptError = ref('');
+function openReceipts(reference?: Extract<AgentUIBlock, { kind: 'receipt_review' }>['data'], pastedFiles?: File[]) {
+  receiptReference.value = reference;
+  receiptTrip.value = reference?.tripId ?? tripId.value;
+  receiptInitialFiles.value = pastedFiles?.length ? pastedFiles : undefined;
+  receiptError.value = '';
+  receiptOpen.value = true;
+}
+async function linkReceipt(trip: string, attachmentIds: string[]) {
+  if (receiptLinking.value) return;
+  if (running.value && session.value?.tripId === trip) {
+    receiptError.value = '等待当前回答结束后再添加凭证卡。'; return;
+  }
+  receiptLinking.value = true;
+  receiptError.value = '';
+  const epoch = selection;
+  try {
+    let source: { sessionId: string; branchId: string; expectedHeadId: string | null; expectedFollowupHeadId?: string | null } | undefined;
+    const active = session.value;
+    if (active?.tripId === trip) {
+      const child = active.followup?.branchId ? await $fetch<SessionDetail>(`/api/sessions/${encodeURIComponent(active.id)}`, {
+        query: { branch: active.followup.branchId },
+      }) : undefined;
+      source = { sessionId: active.id, branchId: active.branchId, expectedHeadId: active.headId, expectedFollowupHeadId: child?.headId ?? null };
+    }
+    if (epoch !== selection) return;
+    const body = { tripId: trip, attachmentIds, source };
+    const ref = await $fetch<RunReference & { sessionId: string; branchId: string }>('/api/sessions/receipts', {
+      method: 'POST', body, headers: { 'Idempotency-Key': receiptKey(body) },
+    });
+    if (epoch !== selection) return;
+    receiptOpen.value = false;
+    await navigateTo({ path, query: { session: ref.sessionId, branch: ref.branchId, run: ref.runId } });
+    void reloadSessions();
+  } catch (cause) { receiptError.value = errorPayload(cause)?.message ?? '凭证已上传，可重试添加核对卡。'; }
+  finally { receiptLinking.value = false; }
+}
 
 const queryString = (value: unknown) => typeof value === 'string' && value.length <= 160 ? value : undefined;
 const sessionId = computed(() => queryString(route.query.session));
 const branchId = computed(() => queryString(route.query.branch));
 const runId = computed(() => queryString(route.query.run));
 const tripId = computed(() => session.value?.tripId ?? queryString(route.query.trip));
-const listedTrip = computed(() => tripId.value ? trips.value?.find(({ id }) => id === tripId.value) : trips.value?.length === 1 ? trips.value[0] : undefined);
+const listedTrip = computed(() => tripId.value ? trips.value?.find(({ id }) => id === tripId.value) : undefined);
+
+const contextPills = computed(() => {
+  if (policy) return [];
+  const pills: { key: string; label: string; to?: string; action?: 'open_receipts' }[] = [];
+  if (walletUnassignedCount.value > 0) {
+    pills.push({ key: 'wallet', label: `待归属票据 ${walletUnassignedCount.value}`, to: '/tools?tool=wallet' });
+  }
+  if (snapshot.value?.approvals.some((a) => a.status === 'pending')) {
+    pills.push({ key: 'pending', label: '待确认方案 1', to: currentTrip.value ? `/trips/${currentTrip.value.id}` : undefined });
+  }
+  if (returnedCount.value > 0) {
+    pills.push({ key: 'returned', label: `退回补件 ${returnedCount.value}`, to: '/profile?tab=trips&filter=returned' });
+  }
+  return pills;
+});
+const walletUnassignedCount = ref(0);
+const returnedCount = ref(0);
+onMounted(async () => {
+  if (policy) return;
+  try {
+    const w = await $fetch<{ items: { status: string }[] }>('/api/wallet?status=unassigned');
+    walletUnassignedCount.value = w.items?.length ?? 0;
+  } catch { /* ignore */ }
+  try {
+    const prog = await $fetch<{ mine: { status: string }[] }>('/api/me/progress');
+    returnedCount.value = (prog.mine ?? []).filter((m) => m.status === '已退回').length;
+  } catch { /* ignore */ }
+});
 
 const overviewId = computed(() => policy || (sessionId.value && !session.value) ? undefined : tripId.value ?? listedTrip.value?.id);
 const overviewQuery = useAsyncData(
@@ -81,7 +203,9 @@ watch(receipt, (key) => {
   void refreshContext();
 });
 function resumePending() {
-  if (!document.hidden && snapshot.value?.status === 'waiting_approval') retry();
+  if (document.hidden) return;
+  if (snapshot.value?.status === 'waiting_approval') retry();
+  if (session.value?.protectedSource) void refreshSessionView();
 }
 onMounted(() => document.addEventListener('visibilitychange', resumePending));
 onScopeDispose(() => document.removeEventListener('visibilitychange', resumePending));
@@ -120,7 +244,7 @@ watch([() => snapshot.value?.revision, () => snapshot.value?.status], async () =
     || snapshot.value.status !== 'succeeded') return;
   pendingQuote = undefined;
   await nextTick();
-  scroll.value?.querySelector<HTMLElement>('[data-hotel="' + target.scenario + '"]')?.focus();
+  scroll.value?.viewport()?.querySelector<HTMLElement>('[data-hotel="' + target.scenario + '"]')?.focus();
 }, { flush: 'post' });
 async function adjustTrial(intent: TripSteering['intent']) {
   const current = snapshot.value;
@@ -178,6 +302,7 @@ interface RenderTurn {
   revision: number;
   toolCalls?: RunSnapshot['toolCalls'];
   retrievalStages?: RunSnapshot['retrievalStages'];
+  variant?: TravelTurn['variant'];
 }
 
 const turns = computed<RenderTurn[]>(() => {
@@ -190,7 +315,7 @@ const turns = computed<RenderTurn[]>(() => {
   const combined = policy ? earlier : travelEarlier;
   const index = combined.findIndex(({ runId }) => runId === current.runId);
   const preceding = index >= 0 ? combined.slice(0, index) : current.runId === session.value?.latestRunId ? combined : [];
-  return [...preceding, current];
+  return [...preceding, { ...current, variant: combined[index]?.variant }];
 });
 
 const orderedTurns = computed(() => turns.value.map(turn => {
@@ -200,7 +325,8 @@ const orderedTurns = computed(() => turns.value.map(turn => {
     key: [turn.runId, p.revision, p.kind, p.id].join('/'),
     message: p.kind === 'message' ? messages.get(p.id) : undefined,
     block: p.kind === 'block' ? blocks.get(p.id) : undefined,
-  })).filter(p => p.message || (p.block && p.block.kind !== 'execution_progress'));
+  })).filter(p => p.message || (p.block && (p.block.kind !== 'execution_progress' ||
+    (turn.status === 'running' && !turn.toolCalls?.length))));
   return { ...turn, ordered: parts };
 }));
 
@@ -248,33 +374,70 @@ const quickPrompts = computed(() => policy
       '目前行程有哪些已预订费用和预算？',
     ]);
 
+const quickEntries: { id: TravelQuick; label: string; hint: string }[] = [
+  { id: 'itinerary', label: '问行程', hint: '行程与预订' },
+  { id: 'budget', label: '看预算', hint: '费用与批准预算' },
+  { id: 'progress', label: '查进度', hint: '待办与审批' },
+];
+
 const blocked = computed(() => snapshot.value?.mode === 'replay' || connection.value === 'error' || steering.value || selecting.value || !!selectionError.value || connection.value === 'connecting'
   || connection.value === 'recovering' || (snapshot.value
     ? (policy ? isRunActive(snapshot.value.status) : snapshot.value.status === 'running') : Boolean(runId.value)));
 const viewKey = computed(() => sessionId.value ? `${sessionId.value}:${branchId.value ?? ''}` : `new:${queryString(route.query.trip) ?? ''}`);
-const draftsKey = computed(() => `travelflow:draft:${identity.value?.tenantId}:${identity.value?.actorId}:${policy ? 'policy:' : ''}${viewKey.value}`);
+const draftNamespace = computed(() => identity.value ? `travelflow:draft:${identity.value.tenantId}:${identity.value.actorId}:${policy ? 'policy:' : ''}` : '');
+const draftsKey = computed(() => draftNamespace.value ? draftNamespace.value + viewKey.value : '');
+const memoryDrafts = new Map<string, string>();
+const storageBlocked = ref(false);
 
 let selection = 0;
 let selectionLookup: AbortController | undefined;
 let attempt: { draft: string; view: string; sessionKey: string; runKey: string;
-  body?: { sessionId: string; branchId: string; expectedHeadId: string | null; input: string; kind?: 'policy'; retryOfRunId?: string; replaceActionId?: string } } | undefined;
+  signature: string; body?: RunStart } | undefined;
+let consultationAttempt: { signature: string; view: string; key: string; body?: typeof ConsultationStartSchema['_output'] } | undefined;
+const quoted = ref<RunStart['quote']>();
+const editing = ref<RunStart['variantOf']>();
 
 function loadDraft(key: string) {
-  try { draft.value = window.sessionStorage.getItem(key) ?? ''; } catch { draft.value = ''; }
+  let value = memoryDrafts.get(key) ?? '';
+  if (key) {
+    try { value = window.sessionStorage.getItem(key) ?? value; }
+    catch { storageBlocked.value = true; }
+  }
+  draft.value = value;
+}
+
+function saveDraft(key: string, value: string) {
+  if (!key) return;
+  if (value) memoryDrafts.set(key, value);
+  else memoryDrafts.delete(key);
+  try {
+    if (value) window.sessionStorage.setItem(key, value);
+    else window.sessionStorage.removeItem(key);
+  } catch { storageBlocked.value = true; }
 }
 
 onMounted(() => { loadDraft(draftsKey.value); mounted.value = true; });
 watch(draftsKey, (key) => { if (mounted.value) loadDraft(key); });
 watch(draft, (value) => {
   if (!mounted.value) return;
-  try { window.sessionStorage.setItem(draftsKey.value, value); } catch { /* The draft remains in memory. */ }
+  saveDraft(draftsKey.value, value);
 }, { flush: 'sync' });
+watch(draftNamespace, (namespace, prior) => {
+  if (!mounted.value || !prior || namespace) return;
+  for (const key of memoryDrafts.keys()) if (key.startsWith(prior)) memoryDrafts.delete(key);
+  try {
+    const keys = Object.keys(window.sessionStorage).filter((key) => key.startsWith(prior));
+    for (const key of keys) window.sessionStorage.removeItem(key);
+  } catch { /* The in-memory copy is already cleared. */ }
+});
 
 async function loadSelection() {
   const epoch = ++selection;
   consultation.value = null;
   replacement.value = null;
   attempt = undefined;
+  quoted.value = undefined;
+  editing.value = undefined;
   refreshEpoch++;
   pendingQuote = undefined;
   adjustedHotel.value = undefined;
@@ -306,6 +469,10 @@ async function loadSelection() {
       return;
     }
     session.value = selected;
+    if (!run && !branch && selected.followup) {
+      await navigateTo({ path, query: { session: selected.id, branch: selected.followup.branchId, run: selected.followup.latestRunId } }, { replace: true });
+      return;
+    }
     const latest = run ?? selected.latestRunId;
     if (latest) start({ runId: latest, sessionId: selected.id, branchId: selected.branchId });
   } catch (cause) {
@@ -327,11 +494,17 @@ watch([() => snapshot.value?.status, () => snapshot.value?.revision], ([status, 
   const stored = session.value?.travelHistory?.find(t => t.runId === current.runId);
   if (!before && (policy || (stored?.status === status && stored?.revision === revision))) return;
   void reloadSessions();
-  if (policy || status !== 'succeeded' || current.runId !== session.value?.latestRunId) return;
-  const epoch = selection;
-  void $fetch<SessionDetail>(`/api/sessions/${encodeURIComponent(current.sessionId)}`, { query: { branch: current.branchId } })
-    .then((updated) => { if (epoch === selection && snapshot.value?.lastSeq === current.lastSeq) session.value = updated; }, () => {});
+  if (policy || current.runId !== session.value?.latestRunId) return;
+  void refreshSessionView();
 });
+
+async function refreshSessionView() {
+  const current = snapshot.value;
+  if (!current) return;
+  const epoch = selection;
+  await $fetch<SessionDetail>(`/api/sessions/${encodeURIComponent(current.sessionId)}`, { query: { branch: current.branchId } })
+    .then((updated) => { if (epoch === selection && snapshot.value?.lastSeq === current.lastSeq) session.value = updated; }, () => {});
+}
 
 function chooseBranch(branch: string, run?: string) {
   if (!session.value) return;
@@ -345,9 +518,7 @@ function newSession() {
 
 function choose(item: SessionSummary) {
   historyOpen.value = false;
-  return navigateTo({ path, query: {
-    session: item.id, branch: item.branchId, ...(item.latestRunId ? { run: item.latestRunId } : {}),
-  } });
+  return navigateTo({ path, query: { session: item.id } });
 }
 
 const preview = shallowRef<{ scenario: string; runId: string; revision: number }>();
@@ -355,45 +526,167 @@ function previewDecision(scenario: string) {
   const run = snapshot.value;
   if (run && editableTrial.value) preview.value = { scenario, runId: run.runId, revision: run.revision };
 }
+function openCalculator(kind: 'decision' | 'stay') {
+  consultation.value = { kind, question: draft.value.trim() || (kind === 'decision' ? '行程决策试算' : '住宿标准试算'), trip: tripId.value };
+  nextTick(() => scroll.value?.viewport()?.querySelector('[aria-label="只读查询"]')?.scrollIntoView({ block: 'start' }));
+}
 const consultation = shallowRef<{ question: string; kind: ReturnType<typeof routeInput>; trip?: string } | null>(null);
 const replacement = ref<{ text: string; action: string } | null>(null);
-watch(draft, () => { replacement.value = null; });
-async function send(overrideText?: string, retryOfRunId?: string, replaceActionId?: string) {
+const replacementDiff = ref<{
+  actionId: string; scenario: string; reason: string; returnDate: string; meetingDate: string;
+  totalFen: number; baselineFen: number; deltaFen: number; excessFen: number; needsFinance: boolean;
+} | null>(null);
+const replacementError = ref('');
+watch(draft, () => { replacement.value = null; replacementDiff.value = null; replacementError.value = ''; });
+
+/** 替换待审申请前先展示当前冻结负载与本次调整，确认后才撤回并重新试算。 */
+async function previewReplacement() {
+  const pending = snapshot.value?.approvals.find(a => a.status === 'pending');
+  const id = tripId.value;
+  if (!pending || !id) return;
+  replacementError.value = '';
+  replacement.value = { text: draft.value, action: pending.actionId };
+  try {
+    replacementDiff.value = await $fetch(`/api/trips/${encodeURIComponent(id)}/pending-action`);
+  } catch (cause) {
+    replacementDiff.value = null;
+    replacementError.value = errorPayload(cause)?.message || '暂时无法读取待审申请，请稍后重试。';
+  }
+}
+/** 确认提交、撤回等动作会推进分支 head，替换前先取回最新 head，避免用旧版本撤回。 */
+async function confirmReplacement() {
+  const pending = replacement.value;
+  if (!pending || !sessionId.value) return;
+  replacementDiff.value = null;
+  try {
+    const latest = await $fetch<SessionDetail>(`/api/sessions/${encodeURIComponent(sessionId.value)}`, {
+      query: { branch: branchId.value },
+    });
+    if (latest.kind !== 'travel') throw new Error('SESSION_KIND_MISMATCH');
+    session.value = latest;
+  } catch (cause) {
+    replacementError.value = errorPayload(cause)?.message || '无法读取最新会话状态，请稍后重试。';
+    return;
+  }
+  await send(pending.text, undefined, pending.action);
+}
+
+/**
+ * 来源分支已有可编辑试算或待审申请时，普通提问落到受保护的追问分支，
+ * 不触碰原任务的 head、审批与试算记录。
+ */
+function needsConsultation(replaceActionId?: string) {
+  const current = snapshot.value;
+  const active = session.value;
+  if (policy || replaceActionId || !current || !active || current.runId !== active.latestRunId) return false;
+  if (active.protectedSource) return false;
+  if (current.status === 'waiting_approval') return true;
+  const trial = current.blocks.some(({ kind }) => kind === 'scenario_compare' || kind === 'trip_change_impact');
+  return trial && editableTrial.value;
+}
+
+async function sendConsultation(value: string, quick?: TravelQuick, variantOf?: RunStart['variantOf'], clearDraft = true) {
+  const current = snapshot.value;
+  const active = session.value;
+  if (!current || !active || sending.value) return false;
+  const view = viewKey.value;
+  const epoch = selection;
+  const signature = JSON.stringify([value, quick, variantOf, quoted.value]);
+  const submission = consultationAttempt?.signature === signature && consultationAttempt.view === view
+    ? consultationAttempt : { signature, view, key: crypto.randomUUID() };
+  consultationAttempt = submission;
+  sending.value = true;
+  submitError.value = '';
+  try {
+    if (!submission.body) {
+      const child = active.followup?.branchId ? await $fetch<SessionDetail>(`/api/sessions/${encodeURIComponent(active.id)}`, {
+        query: { branch: active.followup.branchId },
+      }) : undefined;
+      if (selection !== epoch) return true;
+      submission.body = {
+        sourceBranchId: current.branchId, sourceRunId: current.runId, expectedRevision: current.revision,
+        expectedHeadId: active.headId, input: value, expectedFollowupHeadId: child?.headId ?? null,
+        quick, variantOf, quote: !quick ? quoted.value : undefined,
+      };
+    }
+    let ref: (RunReference & { sessionId: string; branchId: string }) | undefined;
+    for (let retry = 0; retry < 3; retry++) {
+      try {
+        ref = await $fetch<RunReference & { sessionId: string; branchId: string }>(
+          `/api/sessions/${encodeURIComponent(active.id)}/consultations`,
+          { method: 'POST', headers: { 'Idempotency-Key': submission.key }, body: submission.body });
+        break;
+      } catch (cause) {
+        if (retry < 2 && !errorStatus(cause)) { await new Promise(resolve => setTimeout(resolve, 300 * (retry + 1))); continue; }
+        throw cause;
+      }
+    }
+    if (!ref) throw new Error('CONSULTATION_NOT_CREATED');
+    if (selection !== epoch) return true;
+    consultationAttempt = undefined;
+    if (clearDraft && draft.value.trim() === value) draft.value = '';
+    attempt = undefined;
+    await navigateTo({ path, query: { session: ref.sessionId, branch: ref.branchId, run: ref.runId } });
+    void reloadSessions();
+    return true;
+  } catch (cause) {
+    if (selection !== epoch) return true;
+    const status = errorStatus(cause);
+    if (status) consultationAttempt = undefined;
+    submitError.value = status === 409 ? '来源会话已经更新，请核对最新状态后再追问。'
+      : errorPayload(cause)?.message || '追问暂未发送，请重试。';
+    if (status === 409) await loadSelection();
+    return true;
+  } finally { sending.value = false; }
+}
+
+function sendQuick(quick: TravelQuick) {
+  return send(quickTexts[quick], undefined, undefined, quick);
+}
+
+function planTrip() {
+  return send('帮我规划一次出差');
+}
+
+async function send(overrideText?: string, retryOfRunId?: string, replaceActionId?: string, quick?: TravelQuick,
+  variantOf?: RunStart['variantOf'], continueFrom?: RunStart['continueFrom'], newTrip?: string) {
   const value = (typeof overrideText === 'string' ? overrideText : draft.value).trim();
   if (!value || blocked.value || sending.value) return;
   const kind = routeInput(value);
-  const pending = snapshot.value?.approvals.find(a => a.status === 'pending');
-  if (!policy && kind === 'change' && !tripId.value && trips.value?.length !== 1) {
-    consultation.value = { question: value, kind };
-    await nextTick();
-    scrollToBottom();
-    return;
-  }
-  const quick = policy ? ['help', 'upload', 'stay'] : ['budget', 'pool', 'claim', 'approval', 'trip', 'upload', 'help', 'stay', 'decision'];
-  if (!retryOfRunId && quick.includes(kind)) {
+  if (policy && !retryOfRunId && ['help', 'upload', 'stay'].includes(kind)) {
     consultation.value = { question: value, kind, trip: tripId.value ?? (trips.value?.length === 1 ? trips.value[0]?.id : undefined) };
     if (!overrideText) draft.value = '';
     submitError.value = '';
     await nextTick();
-    scroll.value?.querySelector('[aria-label="只读查询"]')?.scrollIntoView({ block: 'start' });
+    scroll.value?.viewport()?.querySelector('[aria-label="只读查询"]')?.scrollIntoView({ block: 'start' });
     return;
   }
-  if (pending && pending.actionId !== replaceActionId) {
-    if (kind === 'change') replacement.value = { text: value, action: pending.actionId };
-    else submitError.value = '当前申请正在审批。可查询预算和进度，其他问题请另开会话。';
+  const variant = !quick && !policy ? variantOf ?? editing.value : undefined;
+  if (!overrideText && !continueFrom && !policy && snapshot.value?.runId === session.value?.latestRunId) {
+    const run = snapshot.value;
+    const missing = run?.blocks.find((block) => block.kind === 'missing_information' && block.data.fields.includes('trip'));
+    if (run && missing?.kind === 'missing_information') {
+      const matches = missing.data.candidates?.filter((item) => [item.id, item.title, item.toCity, item.toCity + '那趟', item.toCity + '那一趟'].includes(value));
+      if (matches?.length === 1) continueFrom = { runId: run.runId, revision: run.revision, tripId: matches[0]!.id };
+    }
+  }
+  if (!newTrip && needsConsultation(replaceActionId)) {
+    await sendConsultation(value, quick, variant, !overrideText);
     return;
   }
   consultation.value = null;
   replacement.value = null;
   const view = viewKey.value;
   const epoch = selection;
-  const id = sessionId.value;
-  const linkedTrip = policy ? undefined : tripId.value ?? (trips.value?.length === 1 ? trips.value[0]?.id : undefined);
-  const submission = attempt?.draft === value && attempt.view === view && attempt.body?.replaceActionId === replaceActionId && !retryOfRunId ? attempt : {
-    draft: value, view, sessionKey: crypto.randomUUID(), runKey: crypto.randomUUID(),
+  const id = newTrip ? undefined : sessionId.value;
+  const linkedTrip = policy ? undefined : newTrip ?? tripId.value;
+  const signature = JSON.stringify([value, retryOfRunId, replaceActionId, quick, variant, continueFrom, quoted.value, newTrip]);
+  const submission = attempt?.signature === signature && attempt.view === view ? attempt : {
+    draft: value, view, signature, sessionKey: crypto.randomUUID(), runKey: crypto.randomUUID(),
   };
   attempt = submission;
   sending.value = true;
+  pendingPrompt.value = value;
   submitError.value = '';
   try {
     if (!submission.body) {
@@ -405,12 +698,29 @@ async function send(overrideText?: string, retryOfRunId?: string, replaceActionI
         });
       if (selection !== epoch) return;
       submission.body = { sessionId: target.id, branchId: target.branchId, expectedHeadId: target.headId, input: value, replaceActionId,
-        ...(policy ? { kind: 'policy' } : {}), ...(retryOfRunId ? { retryOfRunId } : {}) };
+        ...(policy ? { kind: 'policy' } : { quote: quick || newTrip ? undefined : quoted.value, variantOf: newTrip ? undefined : variant, continueFrom }),
+        ...(retryOfRunId ? { retryOfRunId } : {}), ...(quick ? { quick } : {}) };
     }
-    const ref = await $fetch<RunReference>('/api/runs', {
-      method: 'POST', body: submission.body, headers: { 'Idempotency-Key': submission.runKey },
-    });
+    // 网络抖动时用同一幂等键重试；服务端按键返回首次结果，不会重复创建 Run。
+    let ref: RunReference | undefined;
+    for (let retry = 0; retry < 3; retry++) {
+      try {
+        ref = await $fetch<RunReference>('/api/runs', {
+          method: 'POST', body: submission.body, headers: { 'Idempotency-Key': submission.runKey },
+        });
+        break;
+      } catch (cause) {
+        if (retry < 2 && !errorStatus(cause)) { await new Promise(resolve => setTimeout(resolve, 300 * (retry + 1))); continue; }
+        throw cause;
+      }
+    }
+    if (!ref) throw new Error('RUN_NOT_CREATED');
     if (selection !== epoch) return;
+    if (quick && draft.value && !id) {
+      const prior = draftsKey.value;
+      saveDraft(draftNamespace.value + `${submission.body.sessionId}:${submission.body.branchId}`, draft.value);
+      saveDraft(prior, '');
+    }
     if (!overrideText && draft.value.trim() === value) draft.value = '';
     attempt = undefined;
     await navigateTo({ path, query: { session: submission.body.sessionId, branch: submission.body.branchId, run: ref.runId } });
@@ -424,13 +734,12 @@ async function send(overrideText?: string, retryOfRunId?: string, replaceActionI
     } else {
       const payload = errorPayload(cause);
       if (payload?.code === 'MODEL_UNCONFIGURED') {
-        attempt = undefined;
         submitError.value = payload.message || runErrorMessage('MODEL_UNCONFIGURED');
       } else {
         submitError.value = payload?.message || '消息暂未发送，请重试。';
       }
     }
-  } finally { sending.value = false; }
+  } finally { sending.value = false; pendingPrompt.value = ''; }
 }
 
 function resendLastPrompt() {
@@ -441,16 +750,38 @@ function resendLastPrompt() {
 }
 
 function scrollToBottom() {
-  if (scroll.value) scroll.value.scrollTop = scroll.value.scrollHeight;
-  nearBottom.value = true;
-}
-
-function onScroll() {
-  const node = scroll.value;
-  if (node) nearBottom.value = node.scrollHeight - node.clientHeight - node.scrollTop < 64;
+  scroll.value?.latest();
 }
 
 watch(() => snapshot.value?.lastSeq, () => { if (nearBottom.value) scrollToBottom(); }, { flush: 'post' });
+
+function quoteMessage(run: string, messageId: string) {
+  quoted.value = { runId: run, messageId };
+  composer.value?.focus();
+}
+
+function editMessage(run: string, text: string) {
+  editing.value = { runId: run, mode: 'edit' };
+  fillSuggestion(text);
+}
+
+function regenerate(turn: RenderTurn) {
+  const original = turn.messages.find(({ role }) => role === 'user');
+  if (original) void send(original.text, undefined, undefined, undefined, { runId: turn.runId, mode: 'regenerate' });
+}
+function scrollToOriginal(run: string) {
+  const id = turns.value.find((item) => item.runId === run)?.messages[0]?.id;
+  if (id) document.getElementById(id)?.scrollIntoView({ block: 'center' });
+}
+
+function chooseTrip(option: { id: string; title: string }, turn: RenderTurn) {
+  if (turn.blocks.some(block => block.kind === 'missing_information' && block.data.newSessionRequired)) {
+    const question = turn.messages.find(({ role }) => role === 'user')?.text;
+    if (question) void send(question, undefined, undefined, undefined, undefined, undefined, option.id);
+    return;
+  }
+  void send(option.title, undefined, undefined, undefined, undefined, { runId: turn.runId, revision: turn.revision, tripId: option.id });
+}
 
 function fillSuggestion(text: string) {
   draft.value = text;
@@ -463,29 +794,38 @@ function useSuggestion() {
 </script>
 
 <template>
-  <div class="agent-grid">
+  <div class="agent-grid" :class="{ 'is-history-collapsed': historyCollapsed, 'is-context-collapsed': contextCollapsed }">
     <aside class="agent-history" :aria-label="historyLabel">
-      <div class="mb-3 flex items-center justify-between">
+      <div class="mb-3 flex items-center justify-between gap-2">
         <h2 class="text-sm font-semibold">{{ historyLabel }}</h2>
-        <span v-if="sessions?.length" class="text-xs text-muted-foreground tabular-nums">{{ sessions.length }}</span>
+        <div class="flex items-center gap-1">
+          <span v-if="sessions?.length" class="text-xs text-muted-foreground tabular-nums">{{ sessions.length }}</span>
+          <UiButton type="button" variant="ghost" size="icon" class="size-7" aria-label="收起会话列表" @click="historyCollapsed = true">
+            <PanelLeftClose class="size-3.5" aria-hidden="true" />
+          </UiButton>
+        </div>
       </div>
-      <AgentSessionList :sessions="sessions ?? []" :selected="sessionId" :error="Boolean(listError)"
+      <AgentSessionList :sessions="sessions ?? []" :kind="props.kind" :selected="sessionId" :error="Boolean(listError)"
         @choose="choose" @create="newSession" @retry="reloadSessions()" />
     </aside>
 
     <section class="agent-main" aria-labelledby="assistant-heading">
-      <header class="flex min-h-[4.25rem] shrink-0 items-center gap-2 border-b border-border px-4 py-2 sm:gap-3 sm:px-6">
+      <header class="flex min-h-[4rem] shrink-0 flex-wrap items-center gap-1.5 border-b border-border px-3 py-2 sm:min-h-[4.25rem] sm:flex-nowrap sm:gap-3 sm:px-6">
+        <UiButton v-if="historyCollapsed" type="button" variant="ghost" size="icon" class="hidden lg:inline-flex" aria-label="展开会话列表" @click="historyCollapsed = false">
+          <PanelLeft class="size-4" aria-hidden="true" />
+        </UiButton>
         <UiAdaptivePanel v-model:open="historyOpen" :title="historyLabel" description="打开已有会话或创建新会话">
           <template #trigger>
             <UiButton class="agent-history-button" variant="ghost" size="icon" aria-label="打开会话列表"><History aria-hidden="true" /></UiButton>
           </template>
-          <AgentSessionList :sessions="sessions ?? []" :selected="sessionId" :error="Boolean(listError)" @choose="choose" @create="newSession" @retry="reloadSessions()" />
+          <AgentSessionList :sessions="sessions ?? []" :kind="props.kind" :selected="sessionId" :error="Boolean(listError)" @choose="choose" @create="newSession" @retry="reloadSessions()" />
         </UiAdaptivePanel>
         <div class="min-w-0 flex-1">
           <div class="flex flex-wrap items-center gap-2">
             <h1 id="assistant-heading" class="truncate text-lg font-bold tracking-tight sm:text-xl">{{ heading }}</h1>
-            <span class="rounded bg-muted px-2 py-0.5 text-[11px] font-medium text-muted-foreground">
-              {{ snapshot?.mode === 'live' ? '在线模型' : snapshot?.mode === 'replay' ? '只读回放' : '本地基线' }}
+            <span v-if="snapshot" class="rounded bg-muted px-2 py-0.5 text-[11px] font-medium text-muted-foreground">
+              {{ snapshot.blocks.some(block => block.kind === 'receipt_review') ? '凭证记录'
+                : snapshot.mode === 'replay' ? '只读回放' : snapshot.mode === 'live' ? (policy ? '在线检索' : '在线模型') : '本地基线' }}
             </span>
           </div>
           <p v-if="!policy && currentTrip" class="truncate text-xs text-muted-foreground">
@@ -498,6 +838,9 @@ function useSuggestion() {
 
         <AgentBranches v-if="!policy && session && snapshot?.mode !== 'replay'" :key="session.branchId" :session="session" @choose="chooseBranch" @created="chooseBranch" />
         <template v-if="policy">
+          <UiButton v-if="contextCollapsed" type="button" variant="outline" size="icon" class="hidden min-[1330px]:inline-flex" aria-label="展开制度参考栏" @click="contextCollapsed = false">
+            <PanelRight class="size-4" aria-hidden="true" />
+          </UiButton>
           <UiAdaptivePanel title="制度参考" description="查看个人常用差旅标准与当前会话引用条款">
             <template #trigger>
               <UiButton variant="outline" size="icon" aria-label="制度参考" class="min-[1330px]:hidden"><PanelRight aria-hidden="true" /></UiButton>
@@ -535,10 +878,14 @@ function useSuggestion() {
           <UiButton as-child variant="outline"><NuxtLink to="/policies"><BookOpen aria-hidden="true" />制度库</NuxtLink></UiButton>
         </template>
 
-        <UiAdaptivePanel v-else title="行程信息" description="查看本次对话的差旅上下文和预算">
-          <template #trigger>
-            <UiButton variant="outline" size="icon" aria-label="行程信息"><PanelRight aria-hidden="true" /></UiButton>
-          </template>
+        <template v-else>
+          <UiButton v-if="contextCollapsed" type="button" variant="outline" size="icon" class="hidden min-[1330px]:inline-flex" aria-label="展开详情栏" @click="contextCollapsed = false">
+            <PanelRight class="size-4" aria-hidden="true" />
+          </UiButton>
+          <UiAdaptivePanel title="行程信息" description="查看本次对话的差旅上下文和预算">
+            <template #trigger>
+              <UiButton variant="outline" size="icon" aria-label="行程信息" class="min-[1330px]:hidden"><PanelRight aria-hidden="true" /></UiButton>
+            </template>
           <div class="grid gap-4">
             <section v-if="currentTrip" aria-label="最新行程">
               <TripSummary :trip="currentTrip" compact :breakdown="tripOverview?.terms" />
@@ -561,48 +908,92 @@ function useSuggestion() {
               <NuxtLink :to="`/trips/${currentTrip.id}`">查看完整行程单<ArrowUpRight aria-hidden="true" /></NuxtLink>
             </UiButton>
           </div>
-        </UiAdaptivePanel>
+          </UiAdaptivePanel>
+        </template>
       </header>
 
-      <div ref="scroll" class="agent-scroll" @scroll.passive="onScroll">
-        <div v-if="selecting || (!snapshot && connection === 'connecting')" class="px-5 py-4 text-sm text-muted-foreground" role="status">正在读取会话…</div>
+      <AgentConversationThread ref="scroll" v-model:near-bottom="nearBottom">
+        <div v-if="selecting || (!snapshot && connection === 'connecting')" class="agent-message-width grid gap-4 py-6" role="status" aria-label="正在读取会话">
+          <div class="ml-auto h-10 w-48 skeleton-line" />
+          <div class="grid gap-2">
+            <div class="h-4 w-3/4 skeleton-line" />
+            <div class="h-4 w-1/2 skeleton-line" />
+          </div>
+          <span class="sr-only">正在读取会话…</span>
+        </div>
         <div v-else-if="selectionError" class="agent-message-width grid justify-items-start gap-3 py-8" role="alert">
           <p class="text-sm">{{ selectionError }}</p><UiButton variant="outline" @click="newSession">开启新会话</UiButton>
+        </div>
+        <div v-else-if="!snapshot && pendingPrompt" class="agent-message-width grid grid-cols-1 content-start gap-4 py-5 sm:gap-6" role="status">
+          <div class="flex justify-end">
+            <div class="max-w-[90%] rounded-2xl bg-muted px-3.5 py-2.5 text-sm leading-[1.75] sm:text-base">{{ pendingPrompt }}</div>
+          </div>
+          <div class="flex items-start gap-2.5">
+            <span class="grid size-8 shrink-0 place-items-center rounded-lg border border-border bg-muted"><Sparkles class="size-3.5 text-primary" aria-hidden="true" /></span>
+            <div class="grid flex-1 gap-2 py-2">
+              <p class="text-xs text-muted-foreground">正在建立授权会话并准备读取…</p>
+              <div class="h-4 w-2/3 skeleton-line" />
+            </div>
+          </div>
         </div>
         <div v-else-if="!snapshot && !consultation && connection === 'idle'" class="agent-message-width agent-empty">
           <span class="grid size-11 place-items-center rounded-xl border border-border bg-muted text-foreground">
             <component :is="policy ? BookOpen : Sparkles" class="size-5" aria-hidden="true" />
           </span>
           <h2 class="mt-4 text-xl font-semibold tracking-tight sm:text-2xl">{{ policy ? '想查哪条差旅制度？' : '今天要处理哪项差旅？' }}</h2>
-          <button class="mt-4 inline-flex max-w-full items-center gap-3 rounded-xl border border-border bg-background px-4 py-3 text-left text-sm font-medium hover:border-primary"
-            type="button" @click="useSuggestion">
-            <span>{{ policy ? '深圳 P5 酒店住宿限额是多少？' : '会议延期两天，帮我看下行程受哪些影响' }}</span>
-            <ArrowRight class="size-4 shrink-0 text-primary" aria-hidden="true" />
-          </button>
-          <div class="mt-3 flex max-w-xl flex-wrap justify-center gap-2">
-            <button v-for="promptText in quickPrompts" :key="promptText" type="button"
-              class="rounded-lg border border-border bg-muted/40 px-3 py-1.5 text-left text-xs text-muted-foreground hover:border-primary hover:text-foreground"
-              @click="fillSuggestion(promptText)">
-              {{ promptText }}
+          <template v-if="policy">
+            <button class="mt-4 inline-flex max-w-full items-center gap-3 rounded-xl border border-border bg-background px-4 py-3 text-left text-sm font-medium hover:border-primary"
+              type="button" @click="useSuggestion">
+              <span>深圳 P5 酒店住宿限额是多少？</span>
+              <ArrowRight class="size-4 shrink-0 text-primary" aria-hidden="true" />
+            </button>
+            <div class="mt-3 flex max-w-xl flex-wrap justify-center gap-2">
+              <button v-for="promptText in quickPrompts" :key="promptText" type="button"
+                class="rounded-lg border border-border bg-muted/40 px-3 py-1.5 text-left text-xs text-muted-foreground hover:border-primary hover:text-foreground"
+                @click="fillSuggestion(promptText)">
+                {{ promptText }}
+              </button>
+            </div>
+          </template>
+          <div v-else class="mt-4 grid w-full max-w-xl gap-2 sm:grid-cols-3">
+            <button v-for="entry in quickEntries" :key="entry.id" type="button" :disabled="sending"
+              class="flex flex-col items-start gap-1 rounded-xl border border-border bg-background px-4 py-3 text-left hover:border-primary disabled:opacity-60"
+              @click="sendQuick(entry.id)">
+              <span class="text-sm font-medium">{{ entry.label }}</span>
+              <span class="text-xs text-muted-foreground">{{ entry.hint }}</span>
             </button>
           </div>
         </div>
         <div v-if="snapshot" class="agent-message-width grid grid-cols-1 content-start gap-4 py-5 sm:gap-6">
+          <UiButton v-if="session?.before" class="justify-self-center" variant="ghost" :disabled="loadingEarlier" @click="loadEarlier">加载更早消息</UiButton>
+          <section v-if="session?.protectedSource" aria-label="受保护分支冻结提示"
+            class="sticky top-0 z-10 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--coral-border)] bg-[var(--coral-surface)] px-3.5 py-2.5 text-xs shadow-sm sm:text-sm">
+            <div class="min-w-0">
+              <strong class="font-semibold text-primary">假设方案 2 · 只读冻结</strong>
+              <span class="ml-2 text-muted-foreground">当前追问不影响已提交申请（{{ { trial: '方案 1（试算）', employee: '方案 1（当前待审）', finance: '方案 1（财务审核中）', closed: '历史备选方案' }[session.protectedSource.state] }}）</span>
+            </div>
+            <div class="flex flex-wrap gap-1.5">
+              <UiButton variant="ghost" size="sm" @click="refreshSessionView">刷新状态</UiButton>
+              <UiButton variant="outline" size="sm" @click="chooseBranch(session.protectedSource.branchId, session.protectedSource.runId)">查看原申请</UiButton>
+              <UiButton v-if="session.protectedSource.state === 'employee'" size="sm" @click="chooseBranch(session.protectedSource.branchId, session.protectedSource.runId)">以此替换原申请</UiButton>
+            </div>
+          </section>
           <template v-for="turn in orderedTurns" :key="turn.runId">
+            <p v-if="turn.variant" class="text-xs text-muted-foreground">
+              {{ { regenerate: '重新回答', edit: '编辑重问', retry: '重试' }[turn.variant.mode] }}
+              <UiButton v-if="turns.some(item => item.runId === turn.variant?.runId)" size="sm" variant="ghost"
+                @click="scrollToOriginal(turn.variant.runId)">查看原问题</UiButton>
+            </p>
             <template v-for="({ key, message, block }, index) in turn.ordered" :key="key">
-              <div v-if="message" class="flex items-start gap-2.5" :class="message.role === 'user' ? 'justify-end' : ''">
-                <span v-if="message.role === 'assistant'" class="grid size-8 shrink-0 place-items-center rounded-lg border border-border bg-muted text-foreground">
-                  <Sparkles class="size-3.5" aria-hidden="true" />
-                </span>
-                <div class="max-w-[90%] rounded-2xl px-3.5 py-2.5 text-sm leading-[1.75] whitespace-pre-wrap break-words sm:text-base"
-                  :class="message.role === 'user' ? 'bg-muted' : 'px-0'">
-                  <span class="sr-only">{{ message.role === 'user' ? '你：' : `${heading}：` }}</span>{{ message.text }}
-                </div>
-              </div>
+              <AgentConversationMessage v-if="message" :message="message" :heading="heading" :visible="played[message.id] ?? message.text"
+                :actions="!policy && !blocked && !sending && turn.mode !== 'replay'" :failed="turn.status === 'failed' || turn.status === 'interrupted' || turn.status === 'cancelled'"
+                @quote="quoteMessage(turn.runId, message.id)" @edit="editMessage(turn.runId, message.text)" @regenerate="regenerate(turn)" />
               <AgentRunBlock v-else-if="block" :block="block" :run-id="turn.runId"
                 :stay-question="policy && snapshot.runId === turn.runId && snapshot.runId === session?.latestRunId && snapshot.mode !== 'replay' && snapshot.status === 'succeeded' ? turn.messages[0]?.text : undefined"
                 :level="identity?.level"
                 :preview="preview" :hotel="adjustedHotel" :trips="trips" :pending="steering" @adjust="adjustTrial"
+                :can-select-trip="snapshot.runId === turn.runId && turn.runId === session?.latestRunId && !blocked && !sending"
+                @select-trip="chooseTrip($event, turn)" @review-receipt="openReceipts"
                 :can-propose="editableTrial && turn.runId === snapshot.runId && block.revision === snapshot.revision
                   && (block.kind !== 'scenario_compare' || block.data.scenarios.every(s => s.branchId === snapshot?.branchId))"
                 :can-resolve="actionable && turn.runId === snapshot.runId && block.revision === snapshot.revision
@@ -622,7 +1013,7 @@ function useSuggestion() {
         </div>
         <AgentConsultation v-if="consultation" :key="consultation.question" :request="consultation" :trips="trips ?? []"
           :run="snapshot" :level="identity?.level" :editable="editableTrial && !steering" @preview="previewDecision" @adjust="adjustTrial" @close="consultation = null" />
-      </div>
+      </AgentConversationThread>
 
       <footer class="agent-message-width shrink-0 bg-background pt-2 pb-3 sm:pb-4">
         <div v-if="!nearBottom" class="mb-2 flex justify-center"><UiButton variant="outline" @click="scrollToBottom"><ArrowDown aria-hidden="true" />查看最新消息</UiButton></div>
@@ -631,41 +1022,90 @@ function useSuggestion() {
           无法读取运行状态<UiButton variant="outline" @click="retry">重新连接</UiButton>
         </div>
         <div v-else-if="running" class="mb-2 flex items-center justify-between gap-2 text-sm text-muted-foreground">
-          <p role="status">{{ policy ? '正在核对制度…' : (snapshot?.revision ?? 1) > 1 ? '正在重新试算…' : '正在核对行程…' }}</p>
-          <UiButton v-if="!policy" variant="outline" :disabled="steering" @click="cancelTrial">取消试算</UiButton>
+          <p role="status">{{ policy ? '正在核对制度…' : (snapshot?.revision ?? 1) > 1 ? '正在重新试算…' : '正在整理回答…' }}</p>
         </div>
         <p v-else-if="snapshot?.status === 'waiting_approval'" class="mb-2 text-sm text-muted-foreground">可继续查询，替换待审申请需确认。</p>
-        <p v-if="staleContext" role="alert" class="text-sm">行程数据未刷新 <UiButton variant="outline" @click="refreshContext">重新读取</UiButton></p>
-        <div v-if="replacement" class="mb-2 flex flex-wrap gap-2 text-sm">
-          <UiButton @click="send(undefined, undefined, replacement.action)">撤回待审申请并重新试算</UiButton>
-          <UiButton variant="outline" @click="replacement = null">保留申请</UiButton>
+        <UiStatusNotice v-if="staleContext" class="mb-2" tone="error">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <span>行程数据未刷新，请重新读取。</span>
+            <UiButton size="sm" variant="outline" @click="refreshContext">重新读取</UiButton>
+          </div>
+        </UiStatusNotice>
+        <div v-if="replacementDiff" class="mb-2 rounded-xl border border-border bg-muted/30 px-3 py-2 text-sm" role="region" aria-label="替换差异预览">
+          <p class="font-medium">将撤回当前待审申请，并按本次调整重新试算</p>
+          <dl class="mt-2 grid gap-1">
+            <div class="flex justify-between gap-3"><dt class="text-muted-foreground">当前待审方案</dt><dd class="text-right">{{ replacementDiff.scenario }}</dd></div>
+            <div class="flex justify-between gap-3"><dt class="text-muted-foreground">申请金额</dt><dd class="text-right tabular-nums">{{ money(replacementDiff.totalFen) }}（较基准 {{ moneyChange(replacementDiff.deltaFen) }}，超出 {{ money(replacementDiff.excessFen) }}）</dd></div>
+            <div class="flex justify-between gap-3"><dt class="text-muted-foreground">当前返程日期</dt><dd class="text-right">{{ replacementDiff.returnDate }}</dd></div>
+            <div class="flex justify-between gap-3"><dt class="text-muted-foreground">财务审批</dt><dd class="text-right">{{ replacementDiff.needsFinance ? '需要' : '不需要' }}</dd></div>
+            <div class="flex justify-between gap-3"><dt class="shrink-0 text-muted-foreground">本次调整</dt><dd class="text-right">{{ replacement?.text }}</dd></div>
+          </dl>
+          <p class="mt-2 text-xs text-muted-foreground">撤回后需重新试算并再次确认；金额以重新试算结果为准，正式行程和项目余额在确认前保持不变。</p>
+          <div class="mt-2 flex flex-wrap gap-2">
+            <UiButton @click="confirmReplacement">确认撤回并重新试算</UiButton>
+            <UiButton variant="outline" @click="replacement = null; replacementDiff = null">取消</UiButton>
+          </div>
         </div>
-        <div v-if="!policy && !blocked && !consultation" class="mb-2 flex gap-3 overflow-x-auto text-xs whitespace-nowrap">
-          <button v-for="q in ['我的预算还剩多少','项目余额','报销进度','审批进度','行程详情','最低费用']" :key="q" class="min-h-8 hover:text-primary" @click="send(q)">{{ q }}</button>
+        <div v-else-if="replacement" class="mb-2 rounded-xl border border-border bg-muted/30 px-3 py-2 text-sm">
+          <p>{{ replacementError || '正在读取待审申请…' }}</p>
+          <div class="mt-2 flex flex-wrap gap-2">
+            <UiButton @click="confirmReplacement">撤回待审申请并重新试算</UiButton>
+            <UiButton variant="outline" @click="replacement = null; replacementError = ''">保留申请</UiButton>
+          </div>
         </div>
-        <p v-if="submitError" class="mb-2 text-sm text-[var(--risk)]" role="alert">{{ submitError }}</p>
+        <div v-else-if="!policy && snapshot?.approvals.some(a => a.status === 'pending') && routeInput(draft) === 'change'" class="mb-2 flex flex-wrap gap-2">
+          <UiButton variant="outline" @click="previewReplacement">预览替换待审申请</UiButton>
+        </div>
+        <div v-if="quoted || editing" class="mb-2 flex items-center justify-between rounded-lg border border-border bg-muted/30 px-3 py-1.5 text-sm">
+          <span>{{ quoted ? '已引用上方回答' : '根据历史问题重问' }}</span>
+          <UiButton variant="ghost" size="sm" @click="quoted = undefined; editing = undefined">移除</UiButton>
+        </div>
+        <UiStatusNotice v-if="submitError" class="mb-2" tone="error">{{ submitError }}</UiStatusNotice>
+        <p v-if="storageBlocked && draft" role="status" class="mb-2 text-xs text-muted-foreground">浏览器限制了草稿存储，当前文字保留在此页面。</p>
         <TripSteering v-if="canSteer && !snapshot?.blocks.some(b => b.kind === 'missing_information')" :pending="steering" @adjust="adjustTrial" />
+        <div v-if="!policy && contextPills.length" aria-label="快捷上下文提示" class="mb-2 flex gap-1.5 overflow-x-auto pb-0.5 md:hidden">
+          <NuxtLink
+            v-for="pill in contextPills"
+            :key="pill.key"
+            :to="pill.to ?? '/tools'"
+            class="inline-flex min-h-8 shrink-0 items-center gap-1 rounded-full border border-[var(--coral-border)] bg-[var(--coral-surface)] px-3 text-xs font-medium text-primary"
+          >
+            {{ pill.label }} →
+          </NuxtLink>
+        </div>
+        <div v-if="!policy && currentTrip && !running && !selecting" class="mb-1 flex flex-wrap gap-1">
+          <UiButton size="sm" variant="ghost" @click="openCalculator('decision')">打开行程决策</UiButton>
+          <UiButton size="sm" variant="ghost" @click="openCalculator('stay')">打开住宿试算</UiButton>
+        </div>
         <AgentPromptInput ref="composer" v-model="draft" :blocked="blocked" :pending="sending"
-          :label="policy ? '制度问题' : undefined" :placeholder="policy ? '输入要查询的差旅制度…' : undefined" @send="send()" />
+          :running="running && !policy" :label="policy ? '制度问题' : undefined" :placeholder="policy ? '输入要查询的差旅制度…' : undefined"
+          :attachments="!policy" @send="send()" @stop="cancelTrial" @attachments="openReceipts()" @plan="planTrip()"
+          @paste-files="files => openReceipts(undefined, files)" />
       </footer>
+      <AgentReceiptComposer v-if="!policy && receiptOpen" v-model:open="receiptOpen" :trips="trips ?? []" :initial-trip="receiptTrip"
+        :initial-files="receiptInitialFiles" :reference-ids="receiptReference?.attachmentIds" :reference-version="receiptReference?.evidenceVersion"
+        :linking="receiptLinking" :link-error="receiptError" @link="linkReceipt" @progress-changed="tripsQuery.refresh()" />
     </section>
 
     <aside v-if="policy" class="agent-context" aria-label="制度原文">
       <div class="grid gap-4">
         <div class="flex items-center justify-between gap-2">
-          <div class="inline-flex rounded-lg border border-border bg-muted/40 p-0.5 text-xs font-medium" role="tablist" aria-label="制度右侧栏视图">
-            <button type="button" role="tab" :aria-selected="contextTab === 'context'" class="rounded-md px-2.5 py-1 transition-colors"
-              :class="contextTab === 'context' ? 'bg-background text-foreground shadow-xs' : 'text-muted-foreground'" @click="contextTab = 'context'">
-              制度参考
-            </button>
-            <button type="button" role="tab" :aria-selected="contextTab === 'trajectory'" class="rounded-md px-2.5 py-1 transition-colors"
-              :class="contextTab === 'trajectory' ? 'bg-background text-foreground shadow-xs' : 'text-muted-foreground'" @click="contextTab = 'trajectory'">
-              检索轨迹
-            </button>
-          </div>
-          <div class="flex flex-wrap gap-x-2 text-xs font-medium text-primary">
+          <TabsRoot v-model="contextTab">
+            <TabsList class="inline-flex rounded-lg border border-border bg-muted/40 p-0.5 text-xs font-medium" aria-label="制度右侧栏视图">
+              <TabsTrigger value="context" class="rounded-md border border-transparent px-2.5 py-1 text-muted-foreground transition-colors hover:text-foreground focus-visible:border-ring focus-visible:outline-none data-[state=active]:border-border data-[state=active]:bg-background data-[state=active]:text-foreground">
+                制度参考
+              </TabsTrigger>
+              <TabsTrigger value="trajectory" class="rounded-md border border-transparent px-2.5 py-1 text-muted-foreground transition-colors hover:text-foreground focus-visible:border-ring focus-visible:outline-none data-[state=active]:border-border data-[state=active]:bg-background data-[state=active]:text-foreground">
+                检索轨迹
+              </TabsTrigger>
+            </TabsList>
+          </TabsRoot>
+          <div class="flex items-center gap-2 text-xs font-medium text-primary">
             <NuxtLink to="/policies" class="hover:underline">制度库</NuxtLink>
             <NuxtLink to="/policies?tab=knowledge" class="hover:underline">知识文档</NuxtLink>
+            <UiButton type="button" variant="ghost" size="icon" class="size-7 text-muted-foreground" aria-label="收起制度参考栏" @click="contextCollapsed = true">
+              <PanelRightClose class="size-3.5" aria-hidden="true" />
+            </UiButton>
           </div>
         </div>
 
@@ -715,17 +1155,22 @@ function useSuggestion() {
     <aside v-else class="agent-context" aria-label="当前差旅">
       <div class="grid gap-4">
         <div class="flex items-center justify-between gap-2">
-          <div class="inline-flex rounded-lg border border-border bg-muted/40 p-0.5 text-xs font-medium" role="tablist" aria-label="差旅右侧栏视图">
-            <button type="button" role="tab" :aria-selected="contextTab === 'context'" class="rounded-md px-2.5 py-1 transition-colors"
-              :class="contextTab === 'context' ? 'bg-background text-foreground shadow-xs' : 'text-muted-foreground'" @click="contextTab = 'context'">
-              业务上下文
-            </button>
-            <button type="button" role="tab" :aria-selected="contextTab === 'trajectory'" class="rounded-md px-2.5 py-1 transition-colors"
-              :class="contextTab === 'trajectory' ? 'bg-background text-foreground shadow-xs' : 'text-muted-foreground'" @click="contextTab = 'trajectory'">
-              轨迹与计算
-            </button>
+          <TabsRoot v-model="contextTab">
+            <TabsList class="inline-flex rounded-lg border border-border bg-muted/40 p-0.5 text-xs font-medium" aria-label="差旅右侧栏视图">
+              <TabsTrigger value="context" class="rounded-md border border-transparent px-2.5 py-1 text-muted-foreground transition-colors hover:text-foreground focus-visible:border-ring focus-visible:outline-none data-[state=active]:border-border data-[state=active]:bg-background data-[state=active]:text-foreground">
+                业务上下文
+              </TabsTrigger>
+              <TabsTrigger value="trajectory" class="rounded-md border border-transparent px-2.5 py-1 text-muted-foreground transition-colors hover:text-foreground focus-visible:border-ring focus-visible:outline-none data-[state=active]:border-border data-[state=active]:bg-background data-[state=active]:text-foreground">
+                轨迹与计算
+              </TabsTrigger>
+            </TabsList>
+          </TabsRoot>
+          <div class="flex items-center gap-1">
+            <NuxtLink v-if="currentTrip" :to="`/trips/${currentTrip.id}`" class="text-xs font-medium text-primary hover:underline">完整账单</NuxtLink>
+            <UiButton type="button" variant="ghost" size="icon" class="size-7 text-muted-foreground" aria-label="收起详情栏" @click="contextCollapsed = true">
+              <PanelRightClose class="size-3.5" aria-hidden="true" />
+            </UiButton>
           </div>
-          <NuxtLink v-if="currentTrip" :to="`/trips/${currentTrip.id}`" class="text-xs font-medium text-primary hover:underline">完整账单</NuxtLink>
         </div>
 
         <template v-if="contextTab === 'context'">

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ArrowRight, ArrowUpRight, LogOut } from 'lucide-vue-next';
-import { SwitchRoot, SwitchThumb } from 'reka-ui';
+import { SwitchRoot, SwitchThumb, TabsList, TabsRoot, TabsTrigger } from 'reka-ui';
 import type { EmployeeAllowances } from '@travelflow/shared/policy';
 import type { Identity, SessionSummary } from '@travelflow/shared/protocol';
 import { runStatusLabel, shortDate } from '~/lib/ui';
@@ -9,6 +9,28 @@ definePageMeta({ middleware: 'employee' });
 useHead({ title: '个人中心' });
 const identity = useState<Identity | null>('identity');
 const request = useRequestFetch();
+const route = useRoute();
+const router = useRouter();
+const tab = ref<'info' | 'trips'>(route.query.tab === 'trips' ? 'trips' : 'info');
+const section = ref<'records' | 'plans'>(route.query.section === 'plans' ? 'plans' : 'records');
+watch(() => route.query.tab, (value) => { tab.value = value === 'trips' ? 'trips' : 'info'; });
+watch(() => route.query.section, (value) => { section.value = value === 'plans' ? 'plans' : 'records'; });
+
+function selectTab(next: 'info' | 'trips') {
+  tab.value = next;
+  const query = { ...route.query };
+  if (next === 'trips') query.tab = 'trips';
+  else { delete query.tab; delete query.section; delete query.plan; }
+  void router.push({ query });
+}
+
+function selectSection(next: 'records' | 'plans') {
+  section.value = next;
+  const query: Record<string, string | string[] | null | undefined> = { ...route.query, tab: 'trips' };
+  if (next === 'plans') query.section = 'plans';
+  else { delete query.section; delete query.plan; }
+  void router.push({ query });
+}
 const { data: allowances } = await useAsyncData('me-allowances', () => request<EmployeeAllowances>('/api/me/allowances'));
 const { data: recentSessions } = await useAsyncData('me-recent-sessions', async () => {
   const [travel, policy] = await Promise.all([
@@ -49,9 +71,15 @@ async function signOut() {
 
 <template>
   <div class="page-width">
-    <h1 class="mb-6 text-[1.75rem] font-bold tracking-tight">个人中心</h1>
-    <div v-if="identity" class="grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.45fr)] lg:gap-6">
-      <div class="grid gap-4">
+    <h1 class="mb-4 text-[1.75rem] font-bold tracking-tight">个人中心</h1>
+    <TabsRoot :model-value="tab" class="mb-5" @update:model-value="selectTab($event as 'info' | 'trips')">
+      <TabsList class="inline-flex rounded-lg border border-border bg-muted/40 p-0.5 text-sm font-medium" aria-label="个人中心分区">
+        <TabsTrigger value="info" class="rounded-md border border-transparent px-3 py-1.5 text-muted-foreground transition-colors hover:text-foreground focus-visible:border-ring focus-visible:outline-none data-[state=active]:border-border data-[state=active]:bg-background data-[state=active]:text-foreground">个人资料</TabsTrigger>
+        <TabsTrigger value="trips" class="rounded-md border border-transparent px-3 py-1.5 text-muted-foreground transition-colors hover:text-foreground focus-visible:border-ring focus-visible:outline-none data-[state=active]:border-border data-[state=active]:bg-background data-[state=active]:text-foreground">我的差旅</TabsTrigger>
+      </TabsList>
+    </TabsRoot>
+    <div v-if="identity" class="grid items-start gap-5" :class="tab === 'info' ? 'lg:grid-cols-[minmax(0,1fr)_minmax(0,1.45fr)] lg:gap-6' : ''">
+      <div v-if="tab === 'info'" class="grid gap-4">
         <UiCard class="p-5 sm:p-6">
           <div class="flex items-center gap-3">
             <div class="grid size-11 shrink-0 place-items-center rounded-full border border-border bg-muted font-semibold text-foreground">{{ identity.name[0] }}</div>
@@ -74,8 +102,11 @@ async function signOut() {
               <SwitchThumb class="absolute top-[0.8125rem] left-[0.1875rem] size-[1.125rem] rounded-full bg-white shadow-sm transition-transform data-[state=checked]:translate-x-6" />
             </SwitchRoot>
           </div>
-          <NuxtLink to="/trips" class="flex min-h-12 items-center justify-between px-4 text-sm font-medium hover:bg-muted/50">
+          <button type="button" class="flex min-h-12 w-full items-center justify-between px-4 text-sm font-medium hover:bg-muted/50" @click="selectTab('trips')">
             我的差旅<ArrowRight class="size-4 text-muted-foreground" aria-hidden="true" />
+          </button>
+          <NuxtLink to="/tools" class="flex min-h-12 items-center justify-between px-4 text-sm font-medium hover:bg-muted/50">
+            工具中心<ArrowRight class="size-4 text-muted-foreground" aria-hidden="true" />
           </NuxtLink>
           <NuxtLink to="/policies" class="flex min-h-12 items-center justify-between px-4 text-sm font-medium hover:bg-muted/50">
             完整制度库<ArrowRight class="size-4 text-muted-foreground" aria-hidden="true" />
@@ -86,7 +117,8 @@ async function signOut() {
         <UiButton variant="outline" class="justify-self-start" :disabled="busy" @click="signOut"><LogOut aria-hidden="true" />退出登录</UiButton>
       </div>
 
-      <div class="grid gap-5">
+      <div class="grid min-w-0 gap-5">
+        <template v-if="tab === 'info'">
         <UiCard as="section" aria-labelledby="my-allowances-heading" class="overflow-hidden">
           <div class="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-muted/40 px-5 py-3">
             <h2 id="my-allowances-heading" class="text-sm font-semibold">我的差标</h2>
@@ -126,11 +158,11 @@ async function signOut() {
         <UiCard as="section" aria-labelledby="my-sessions-heading" class="overflow-hidden">
           <div class="flex items-center justify-between border-b border-border bg-muted/40 px-5 py-3">
             <h2 id="my-sessions-heading" class="text-sm font-semibold">近期会话</h2>
-            <NuxtLink to="/agent" class="text-xs font-medium text-primary hover:underline">差旅助手</NuxtLink>
+            <NuxtLink to="/trips" class="text-xs font-medium text-primary hover:underline">差旅助手</NuxtLink>
           </div>
           <ul v-if="recentSessions?.length" class="divide-y divide-border text-sm">
             <li v-for="item in recentSessions" :key="item.id">
-              <NuxtLink :to="{ path: item.kind === 'policy' ? '/ask' : '/agent', query: { session: item.id, branch: item.branchId, ...(item.latestRunId ? { run: item.latestRunId } : {}) } }"
+              <NuxtLink :to="{ path: item.kind === 'policy' ? '/ask' : '/trips', query: { session: item.id, branch: item.branchId, ...(item.latestRunId ? { run: item.latestRunId } : {}) } }"
                 class="flex min-h-11 items-center justify-between gap-2 px-5 py-2.5 hover:bg-muted/50">
                 <div class="min-w-0">
                   <p class="truncate font-medium">{{ item.title }}</p>
@@ -145,6 +177,17 @@ async function signOut() {
           </ul>
           <p v-else class="px-5 py-4 text-sm text-muted-foreground">暂无近期对话记录。</p>
         </UiCard>
+        </template>
+        <template v-else>
+          <TabsRoot :model-value="section" @update:model-value="selectSection($event as 'records' | 'plans')">
+            <TabsList class="inline-flex w-fit rounded-lg border border-border bg-muted/40 p-0.5 text-sm font-medium" aria-label="我的差旅分区">
+              <TabsTrigger value="records" class="rounded-md border border-transparent px-3 py-1.5 text-muted-foreground transition-colors hover:text-foreground focus-visible:border-ring focus-visible:outline-none data-[state=active]:border-border data-[state=active]:bg-background data-[state=active]:text-foreground">行程与凭证</TabsTrigger>
+              <TabsTrigger value="plans" class="rounded-md border border-transparent px-3 py-1.5 text-muted-foreground transition-colors hover:text-foreground focus-visible:border-ring focus-visible:outline-none data-[state=active]:border-border data-[state=active]:bg-background data-[state=active]:text-foreground">规划草稿</TabsTrigger>
+            </TabsList>
+          </TabsRoot>
+          <TripLedger v-if="section === 'records'" />
+          <PlanPlansPanel v-else />
+        </template>
       </div>
     </div>
   </div>

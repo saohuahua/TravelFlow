@@ -195,6 +195,43 @@ test('trip comparison persists two calculations with one frozen policy and leave
   } finally { db.close(); }
 });
 
+test('follow-up questions after a settled trial open a protected consultation branch', async () => {
+  const cookie = await login('chen-yu');
+  const other = await login('test-colleague');
+  const created = await session(cookie, 'consultation-session');
+  const ref = await json(await run(cookie, created, 'consultation-run'), 201);
+  await (await request(ref.eventsUrl.slice(4), { cookie })).text();
+  const settled = await json(await request(ref.snapshotUrl.slice(4), { cookie }), 200);
+  assert.equal(settled.status, 'succeeded');
+  const detail = await json(await request(`/sessions/${created.id}`, { cookie }), 200);
+  const body = {
+    sourceBranchId: settled.branchId, sourceRunId: settled.runId, expectedRevision: settled.revision,
+    expectedHeadId: detail.headId, expectedFollowupHeadId: null, input: '谢谢，B 为啥便宜',
+  };
+  const followUp = (key = 'consult-follow', actor = cookie, payload = body) =>
+    request(`/sessions/${created.id}/consultations`, { method: 'POST', cookie: actor, key, body: payload });
+  const follow = await json(await followUp(), 201);
+  assert.equal(follow.sessionId, created.id);
+  assert.notEqual(follow.branchId, settled.branchId);
+  await (await request(follow.eventsUrl.slice(4), { cookie })).text();
+  const child = await json(await request(follow.snapshotUrl.slice(4), { cookie }), 200);
+  assert.equal(child.branchId, follow.branchId);
+  assert.equal(child.status, 'succeeded');
+  assert.ok(child.blocks.every(({ kind }) => kind !== 'scenario_compare'));
+
+  const sourceAfter = await json(await request(ref.snapshotUrl.slice(4), { cookie }), 200);
+  assert.deepEqual(sourceAfter, settled);
+  const detailAfter = await json(await request(`/sessions/${created.id}`, { cookie }), 200);
+  assert.equal(detailAfter.headId, detail.headId);
+  assert.equal(detailAfter.latestRunId, detail.latestRunId);
+  assert.ok(detailAfter.branches.every(({ branchId }) => branchId !== follow.branchId));
+  assert.ok(detailAfter.travelHistory.every(({ runId }) => runId !== follow.runId));
+
+  assert.deepEqual(await json(await followUp(), 201), follow);
+  assert.equal((await followUp('consult-other', other)).status, 404);
+  assert.equal((await followUp('consult-stale', cookie, { ...body, expectedHeadId: 'stale-head' })).status, 409);
+});
+
 test('steering while a Mock tool is in flight writes only the latest calculation and reuses three unchanged nodes', async () => {
   const cookie = await login('chen-yu');
   const other = await login('test-colleague');

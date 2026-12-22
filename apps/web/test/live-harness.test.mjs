@@ -64,6 +64,7 @@ test('live default rejects missing credentials before creating a Run and classif
   const liveDir = await mkdtemp(join(tmpdir(), 'travelflow-live-'));
   const liveDb = join(liveDir, 'demo.sqlite');
   const attemptCounts = new Map();
+  const streamGate = Promise.withResolvers();
 
   const provider = createServer(async (req, res) => {
     const chunks = [];
@@ -74,6 +75,15 @@ test('live default rejects missing credentials before creating a Run and classif
     const lastRole = payload.messages.at(-1)?.role;
     const hasToolResult = lastRole === 'tool';
     const toolCount = payload.messages.filter((m) => m.role === 'tool').length;
+    const planning = payload.messages.some((m) => m.role === 'system' && JSON.stringify(m.content).includes('意图解析器'));
+    const writeAnswer = (id, content, done = true) => {
+      res.write(`data: ${JSON.stringify({ id, model: 'deepseek-flash', choices: [{ index: 0, delta: { role: 'assistant', content }, finish_reason: null }] })}\n\n`);
+      if (done) finishAnswer(id);
+    };
+    const finishAnswer = (id) => {
+      res.write(`data: ${JSON.stringify({ id, model: 'deepseek-flash', choices: [{ index: 0, delta: {}, finish_reason: 'stop' }], usage: { prompt_tokens: 30, completion_tokens: 10, total_tokens: 40 } })}\n\n`);
+      res.end('data: [DONE]\n\n');
+    };
     const key = userText.includes('401') ? '401'
       : userText.includes('429') ? '429'
       : userText.includes('断流') ? 'drop'
@@ -93,6 +103,28 @@ test('live default rejects missing credentials before creating a Run and classif
     if (key === '429') {
       res.writeHead(429, { 'content-type': 'application/json', 'retry-after-ms': '1' });
       res.end(JSON.stringify({ error: { message: '429 rate limit exceeded' } }));
+      return;
+    }
+    if (planning && key !== 'drop') {
+      assert.equal(payload.tools?.length ?? 0, 0);
+      const office = userText.includes('润色') || userText.includes('英文版');
+      const consult = key === 'policy_only';
+      const plan = office ? { goal: 'office', reads: [], subject: 'none', missing: [] }
+        : consult ? { goal: 'consult', reads: ['policy'], subject: 'none', missing: [] }
+          : { goal: 'trial', reads: key === 'multitool' ? ['trip', 'policy', 'budget'] : ['trip'], subject: 'current', missing: [] };
+      if (userText.includes('英文版')) assert.ok(payload.messages.some((m) => m.role === 'assistant' && JSON.stringify(m.content).includes('会议延期通知')));
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      writeAnswer('semantic-plan', JSON.stringify(plan));
+      return;
+    }
+    if (userText.includes('润色') || userText.includes('英文版')) {
+      assert.equal(payload.tools?.length ?? 0, 0);
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      if (userText.includes('英文版')) { writeAnswer('office-followup', 'Please note that the meeting has been postponed.'); return; }
+      writeAnswer('office-stream', '会议延期通知。', false);
+      writeAnswer('office-stream', '请等候更新后的日程。', false);
+      await streamGate.promise;
+      writeAnswer('office-stream', '谢谢。');
       return;
     }
     if (key === 'drop') {
@@ -256,7 +288,7 @@ test('live default rejects missing credentials before creating a Run and classif
     });
     const traceCookie = traceLogin.headers.get('set-cookie').split(';', 1)[0];
 
-    async function runPrompt(input, key, existingSession) {
+    async function runPrompt(input, key, existingSession, beforeComplete) {
       let target = existingSession;
       if (!target) {
         const sRes = await fetch(`${liveOrigin}/api/sessions`, {
@@ -270,13 +302,22 @@ test('live default rejects missing credentials before creating a Run and classif
         const detail = await fetch(`${liveOrigin}/api/sessions/${target.id}`, { headers: { cookie } });
         target = await detail.json();
       }
-      const rRes = await fetch(`${liveOrigin}/api/runs`, {
+      let rRes = await fetch(`${liveOrigin}/api/runs`, {
         method: 'POST',
         headers: { origin: liveOrigin, cookie, 'content-type': 'application/json', 'idempotency-key': `run-${key}` },
         body: JSON.stringify({ sessionId: target.id, branchId: target.branchId, expectedHeadId: target.headId, input }),
       });
+      if (rRes.status === 409 && input.includes('查看深圳')) {
+        const before = await (await fetch(`${liveOrigin}/api/runs/${target.latestRunId}/snapshot`, { headers: { cookie } })).json();
+        rRes = await fetch(`${liveOrigin}/api/sessions/${target.id}/consultations`, {
+          method: 'POST', headers: { origin: liveOrigin, cookie, 'content-type': 'application/json', 'idempotency-key': `consult-${key}` },
+          body: JSON.stringify({ sourceBranchId: target.branchId, sourceRunId: before.runId, expectedRevision: before.revision,
+            expectedHeadId: target.headId, expectedFollowupHeadId: null, input }),
+        });
+      }
       assert.equal(rRes.status, 201);
       const ref = await rRes.json();
+      if (beforeComplete) await beforeComplete(ref);
       for (let i = 0; i < 60; i++) {
         const snapRes = await fetch(`${liveOrigin}${ref.snapshotUrl}`, { headers: { cookie } });
         const snap = await snapRes.json();
@@ -295,11 +336,40 @@ test('live default rejects missing credentials before creating a Run and classif
     const rateFail = await runPrompt('测试 429 限流', '429', authFail.session);
     assert.equal(rateFail.snapshot.status, 'failed');
     assert.equal(rateFail.snapshot.errorCode, 'MODEL_RATE_LIMIT');
-    assert.equal(attemptCounts.get('429'), 2);
+    assert.equal(attemptCounts.get('429'), 1);
 
     const dropFail = await runPrompt('测试 断流 场景', 'drop', rateFail.session);
     assert.equal(dropFail.snapshot.status, 'failed');
     assert.equal(dropFail.snapshot.errorCode, 'MODEL_STREAM_ABORTED');
+
+    const office = await runPrompt('润色这份会议延期通知', 'office', undefined, async (ref) => {
+      const abort = AbortSignal.timeout(3500);
+      try {
+        const events = await fetch(`${liveOrigin}${ref.eventsUrl}?after=0`, { headers: { cookie }, signal: abort });
+        const reader = events.body.getReader();
+        const decode = new TextDecoder();
+        let wire = '';
+        let deltas = [];
+        while (deltas.length < 2) {
+          const { value, done } = await reader.read();
+          assert.equal(done, false);
+          wire += decode.decode(value, { stream: true });
+          const frames = wire.split('\n\n');
+          wire = frames.pop();
+          deltas.push(...frames.flatMap((frame) => [...frame.matchAll(/^data: (.+)$/gm)].map((match) => JSON.parse(match[1])))
+            .filter((event) => event.type === 'message.delta'));
+        }
+        assert.equal(new Set(deltas.map((event) => event.payload.messageId)).size, 1);
+        assert.match(deltas.map((event) => event.payload.delta).join(''), /会议延期通知。请等候更新后的日程。/);
+        const running = await (await fetch(`${liveOrigin}${ref.snapshotUrl}`, { headers: { cookie } })).json();
+        assert.equal(running.status, 'running');
+        void reader.cancel();
+      } finally { streamGate.resolve(); }
+    });
+    assert.equal(office.snapshot.toolCalls?.length ?? 0, 0);
+    assert.match(office.snapshot.messages.at(-1).text, /谢谢。$/);
+    const followup = await runPrompt('英文版，短点', 'office2', office.session);
+    assert.match(followup.snapshot.messages.at(-1).text, /postponed/);
 
     const okRun = await runPrompt('会议延期两天，帮我试算', 'ok', dropFail.session);
     assert.equal(okRun.snapshot.status, 'succeeded');
@@ -320,8 +390,8 @@ test('live default rejects missing credentials before creating a Run and classif
     assert.doesNotMatch(traceText, /sk-live-test-secret-never-leak/);
     const traceJson = JSON.parse(traceText);
     assert.equal(traceJson.contexts[0]?.provider?.provider, 'deepseek');
-    assert.equal(traceJson.contexts[0]?.provider?.totalTokens, 300);
-    assert.equal(traceJson.contexts[0]?.provider?.measuredRequests, 2);
+    assert.equal(traceJson.contexts[0]?.provider?.totalTokens, 340);
+    assert.equal(traceJson.contexts[0]?.provider?.measuredRequests, 3);
 
     // Multi-tool sequence + repeated identical tool call produces exactly 2 drafts and 0 formal writes
     const multiRun = await runPrompt('多工具 核对行程与政策并试算延期两天', 'multi');
@@ -343,8 +413,22 @@ test('live default rejects missing credentials before creating a Run and classif
     const journey2 = await runPrompt('查看深圳 P5 住宿政策', 'j2', journey1.session);
     assert.equal(journey2.snapshot.status, 'succeeded');
     assert.ok(journey2.snapshot.blocks.some((b) => b.kind === 'policy_evidence'));
-    const journey3 = await runPrompt('要求修改酒店为每晚300元并比较 A/B', 'j3', journey2.session);
-    assert.equal(journey3.snapshot.status, 'succeeded');
+    const parentView = await (await fetch(`${liveOrigin}/api/sessions/${journey1.session.id}`, { headers: { cookie } })).json();
+    assert.equal(parentView.latestRunId, journey1.snapshot.runId);
+    const childView = await (await fetch(`${liveOrigin}/api/sessions/${journey1.session.id}?branch=${journey2.snapshot.branchId}`, { headers: { cookie } })).json();
+    assert.deepEqual(childView.travelHistory.map(({ runId }) => runId), [journey1.snapshot.runId, journey2.snapshot.runId]);
+    const quoteUpdate = await fetch(`${liveOrigin}/api/runs/${journey1.snapshot.runId}/steering`, {
+      method: 'POST', headers: { origin: liveOrigin, cookie, 'content-type': 'application/json', 'idempotency-key': 'journey-quote' },
+      body: JSON.stringify({ expectedRevision: 1, intent: { kind: 'hotel_quote', scenario: 'B', nightFen: 30_000 } }),
+    });
+    assert.equal(quoteUpdate.status, 200);
+    const journey3 = { snapshot: null };
+    for (let i = 0; i < 60; i++) {
+      const snap = await (await fetch(`${liveOrigin}/api/runs/${journey1.snapshot.runId}/snapshot`, { headers: { cookie } })).json();
+      if (terminalStatuses.has(snap.status)) { journey3.snapshot = snap; break; }
+      await delay(100);
+    }
+    assert.equal(journey3.snapshot?.status, 'succeeded');
     const compareBlock = journey3.snapshot.blocks.find((b) => b.kind === 'scenario_compare');
     assert.deepEqual(compareBlock.data.scenarios.map((s) => s.totalFen), [380_000, 350_000]);
     const calcB = await (await fetch(`${liveOrigin}/api/runs/${journey3.snapshot.runId}/calculations/${compareBlock.data.scenarios[1].calculationId}`, { headers: { cookie } })).json();
@@ -352,7 +436,7 @@ test('live default rejects missing credentials before creating a Run and classif
 
     // Refresh recovery check: session detail returns all 3 turns
     const refreshed = await (await fetch(`${liveOrigin}/api/sessions/${journey1.session.id}`, { headers: { cookie } })).json();
-    assert.equal(refreshed.travelHistory.length, 3);
+    assert.equal(refreshed.travelHistory.length, 1);
 
     // Mid-flight steering on a slow live call discards revision 1 and publishes revision 2
     const steerSession = await (await fetch(`${liveOrigin}/api/sessions`, {

@@ -48,6 +48,7 @@ const policyToolRefSchema = z.strictObject({
 });
 
 export const PolicySearchOutputSchema = z.strictObject({
+  retrievalSource: z.enum(['rule', 'live', 'mock', 'local']).optional(),
   snapshotId: z.string().optional(),
   indexRevision: z.string().optional(),
   coverage: z.enum(['supported', 'partial', 'conflicted', 'unsupported']),

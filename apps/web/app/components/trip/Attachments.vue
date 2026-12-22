@@ -1,20 +1,62 @@
 <script setup lang="ts">
-import { FileUp } from 'lucide-vue-next';
-import { receiptKindLabels, type ReceiptAttachment } from '@travelflow/shared/receipt';
-import { errorStatus, money } from '~/lib/ui';
+import { Camera, FileUp, Paperclip, X } from 'lucide-vue-next';
+import { invoiceSourceKindLabels, receiptKindLabels, type ReceiptAttachment } from '@travelflow/shared/receipt';
+import { money } from '~/lib/ui';
 
-const props = defineProps<{ tripId: string; locked?: boolean }>();
-const emit = defineEmits<{ changed: [] }>();
-const path = computed(() => `/api/trips/${encodeURIComponent(props.tripId)}/attachments`);
-const request = useRequestFetch();
-const { data, error, refresh } = await useAsyncData(() => `trip-attachments-${props.tripId}`,
-  () => request<{ items: ReceiptAttachment[] }>(path.value));
+const props = defineProps<{ tripId: string; locked?: boolean; embedded?: boolean; initialFiles?: File[] }>();
+const emit = defineEmits<{ changed: []; uploaded: [items: ReceiptAttachment[]]; pending: [value: boolean]; busy: [value: boolean] }>();
+const port = useTripAttachments(() => props.tripId, { localOnly: props.embedded, onChanged: () => emit('changed') });
+const { path, message, failure, action, failedQueue, retry, retryFailedUpload } = port;
+const { data, error, refresh } = await port.listing;
 const files = useTemplateRef('files');
+const camera = useTemplateRef('camera');
 const hydrated = ref(false);
-onMounted(() => { hydrated.value = true; });
-const action = ref('');
-const message = ref('');
-const failure = ref('');
+onMounted(() => {
+  hydrated.value = true;
+  if (props.initialFiles?.length) add(props.initialFiles);
+});
+watch(() => props.initialFiles, (incoming) => {
+  if (hydrated.value && incoming?.length) add(incoming);
+});
+const pending = shallowRef<{ file: File; url?: string }[]>([]);
+const issues = ref<string[]>([]);
+const pickerId = props.embedded ? useId() : 'receipt-upload';
+const accepted = new Set(['image/png', 'image/jpeg', 'application/pdf', 'text/plain', 'application/xml', 'text/xml', 'application/ofd', 'application/x-ofd']);
+const maxBatchBytes = 12 * 1024 * 1024;
+watch(pending, (items) => emit('pending', items.length > 0));
+watch(action, (value) => emit('busy', Boolean(value)));
+onScopeDispose(() => { for (const row of pending.value) if (row.url) URL.revokeObjectURL(row.url); });
+
+function add(selected: File[]) {
+  if (props.locked || action.value || !props.tripId) return;
+  const next = [...pending.value];
+  issues.value = [];
+  for (const file of selected) {
+    if (!file.size || file.size > 4 * 1024 * 1024) issues.value.push(file.name + '：请选择 4 MiB 以内的非空原件');
+    else if (file.type && file.type !== 'application/octet-stream' ? (!accepted.has(file.type) && !/\.(?:xml|ofd)$/i.test(file.name))
+      : !/\.(?:png|jpe?g|pdf|txt|xml|ofd)$/i.test(file.name)) issues.value.push(file.name + '：请选 PNG、JPEG、PDF、XML、OFD 或 UTF-8 文本');
+    else if (next.length >= 8) issues.value.push(file.name + '：每批最多 8 份');
+    else if (next.reduce((sum, row) => sum + row.file.size, file.size) > maxBatchBytes) issues.value.push(file.name + '：超出本批 12 MiB 上限，请分批上传');
+    else next.push({ file, url: ['image/jpeg','image/png'].includes(file.type) ? URL.createObjectURL(file) : undefined });
+  }
+  pending.value = next;
+}
+function readSelection(event: Event) {
+  const input = event.target as HTMLInputElement;
+  add(Array.from(input.files ?? []));
+  input.value = '';
+}
+function paste(event: ClipboardEvent) {
+  const selected = Array.from(event.clipboardData?.files ?? []);
+  if (!selected.length) return;
+  event.preventDefault();
+  add(selected);
+}
+function remove(index: number) {
+  const item = pending.value[index];
+  if (item?.url) URL.revokeObjectURL(item.url);
+  pending.value = pending.value.filter((_, i) => i !== index);
+}
 const status = { processing: '识别中', ready: '已提取', needs_review: '待核对', failed: '识别失败' };
 const source = { local: '本地解析', live: '实时识图', mock: '模拟模式' };
 const failureReasons: Record<string, string> = { VISION_MANUAL_REVIEW: '图片需要人工核对', VISION_NOT_CONFIGURED: '识图服务未配置',
@@ -23,38 +65,12 @@ const failureReasons: Record<string, string> = { VISION_MANUAL_REVIEW: '图片�
   PDF_UNREADABLE: '无法提取 PDF 文本', RECEIPT_INTERRUPTED: '识别中断，可以重试', ATTACHMENT_UNAVAILABLE: '原件暂不可用' };
 
 async function upload() {
-  const selected = Array.from(files.value?.files ?? []);
-  if (!selected.length || action.value) return;
-  message.value = '';
-  failure.value = '';
-  action.value = 'upload';
-  const body = new FormData();
-  for (const file of selected) body.append('files', file);
-  try {
-    const result = await $fetch<{ items: (ReceiptAttachment & { duplicate: boolean })[] }>(path.value, {
-      method: 'POST', headers: { 'Idempotency-Key': crypto.randomUUID() }, body,
-    });
-    const unique = result.items.filter(({ duplicate }) => !duplicate).length;
-    message.value = `已上传 ${unique} 份，${result.items.length - unique} 份已存在。`;
-    if (files.value) files.value.value = '';
-    await refresh();
-    emit('changed');
-  } catch (cause) {
-    failure.value = errorStatus(cause) === 413 ? '文件超出上传大小限制。' : '上传未完成，请检查文件格式、数量和行程状态。';
-  } finally { action.value = ''; }
-}
-
-async function retry(item: ReceiptAttachment) {
-  if (action.value) return;
-  action.value = item.id;
-  failure.value = '';
-  try {
-    await $fetch(`${path.value}/${encodeURIComponent(item.id)}/retry`, { method: 'POST',
-      headers: { 'Idempotency-Key': crypto.randomUUID() }, body: { expectedAttempt: item.attempt } });
-    await refresh();
-    emit('changed');
-  } catch { failure.value = '当前识别状态已更新或暂时无法重试。'; }
-  finally { action.value = ''; }
+  const items = await port.upload(pending.value.map(({ file }) => file));
+  if (!items) return;
+  for (const row of pending.value) if (row.url) URL.revokeObjectURL(row.url);
+  pending.value = [];
+  issues.value = [];
+  emit('uploaded', items);
 }
 </script>
 
@@ -62,15 +78,39 @@ async function retry(item: ReceiptAttachment) {
   <UiCard as="section" aria-label="行程凭证" class="grid gap-4 p-4 sm:p-5">
     <div class="flex items-center gap-2"><FileUp class="size-4 text-primary" aria-hidden="true" /><h2 class="text-sm font-semibold">行程凭证</h2></div>
     <p v-if="locked" class="text-xs text-muted-foreground">报销审核中，当前材料只读。退回补件后可继续编辑。</p>
-    <form v-else class="grid gap-2 text-sm" @submit.prevent="upload">
-      <label for="receipt-upload" class="font-medium">选择凭证文件</label>
-      <input id="receipt-upload" ref="files" type="file" name="files" accept=".png,.jpg,.jpeg,.pdf,.txt" multiple
-        class="min-h-11 min-w-0 w-full rounded-md border border-border bg-muted/30 px-2 py-2" :disabled="Boolean(action)">
-      <p class="text-xs text-muted-foreground">每批最多 8 份，每份最多 4 MiB。支持 PNG、JPEG、PDF 和 UTF-8 文本。</p>
-      <UiButton type="submit" class="min-h-11 justify-self-start" :disabled="!hydrated || Boolean(action)">{{ action === 'upload' ? '正在上传和识别…' : '上传凭证' }}</UiButton>
+    <form v-else-if="hydrated" class="grid gap-2 text-sm" @submit.prevent="upload" @paste="paste" @dragover.prevent @drop.prevent="add(Array.from($event.dataTransfer?.files ?? []))">
+      <label :for="pickerId" class="font-medium" :class="embedded && 'sr-only'">选择凭证文件</label>
+      <input :id="pickerId" ref="files" type="file" name="files" accept=".png,.jpg,.jpeg,.pdf,.txt,.xml,.ofd" multiple
+        :class="embedded ? 'sr-only' : 'min-h-11 min-w-0 w-full rounded-md border border-border bg-muted/30 px-2 py-2'"
+        :disabled="Boolean(action)" @change="readSelection">
+      <template v-if="embedded">
+        <input ref="camera" type="file" accept="image/jpeg,image/png" capture="environment" class="hidden" aria-label="拍摄凭证" @change="readSelection" />
+        <div tabindex="0" class="grid gap-2 rounded-xl border border-dashed p-3">
+          <div class="flex flex-wrap gap-2">
+            <UiButton type="button" variant="outline" :disabled="Boolean(action)" @click="camera?.click()"><Camera aria-hidden="true" />拍照</UiButton>
+            <UiButton type="button" variant="outline" :disabled="Boolean(action)" @click="files?.click()"><Paperclip aria-hidden="true" />选择文件</UiButton>
+          </div>
+          <p class="text-xs text-muted-foreground">也可拖入文件或按 Ctrl/⌘ + V 粘贴图片。本地提取 PDF 和文本，图片可预览并人工订正。</p>
+        </div>
+      </template>
+      <p class="text-xs text-muted-foreground">每批最多 8 份、合计 12 MiB，每份最多 4 MiB。支持 PNG、JPEG、PDF、数电 XML/OFD 和 UTF-8 文本。</p>
+      <ul v-if="pending.length" data-slot="attachments" class="grid gap-2">
+        <li v-for="({ file, url }, index) in pending" :key="index" class="flex items-center gap-2 rounded-lg border p-2">
+          <img v-if="url" :src="url" alt="" class="size-11 shrink-0 rounded bg-muted object-contain" />
+          <span class="min-w-0 flex-1 break-all">{{ file.name }}<small class="block text-muted-foreground">{{ Math.max(1, Math.ceil(file.size / 1024)) }} KiB</small></span>
+          <UiButton size="icon" type="button" variant="ghost" :aria-label="'移除 ' + file.name" :disabled="Boolean(action)" @click="remove(index)"><X aria-hidden="true" /></UiButton>
+        </li>
+      </ul>
+      <ul v-if="issues.length" class="text-xs text-[var(--risk)]" role="alert"><li v-for="issue in issues" :key="issue">{{ issue }}</li></ul>
+      <UiButton type="submit" class="min-h-11 justify-self-start" :disabled="!hydrated || Boolean(action) || !pending.length">{{ action === 'upload' ? '正在上传和识别…' : embedded ? '上传并识别 ' + pending.length + ' 份' : '上传凭证' }}</UiButton>
     </form>
     <p v-if="message" role="status" class="text-sm text-[var(--success)]">{{ message }}</p>
-    <p v-if="failure" role="alert" class="text-sm text-[var(--risk)]">{{ failure }}</p>
+    <div v-if="failure" role="alert" class="flex flex-wrap items-center justify-between gap-2 text-sm text-[var(--risk)]">
+      <span>{{ failure }}</span>
+      <UiButton v-if="failedQueue.length" type="button" size="sm" variant="outline" :disabled="Boolean(action)" @click="retryFailedUpload">
+        重试暂存队列 ({{ failedQueue.length }})
+      </UiButton>
+    </div>
     <div v-if="error" class="flex items-center gap-2 text-sm">无法读取凭证<UiButton variant="outline" @click="refresh()">重试</UiButton></div>
     <ul v-else-if="data?.items.length" class="divide-y divide-border border-t border-border">
       <li v-for="item in data.items" :key="item.id" class="flex flex-wrap items-center justify-between gap-2 py-3 text-sm">
@@ -80,8 +120,8 @@ async function retry(item: ReceiptAttachment) {
             {{ receiptKindLabels[item.fact.kind] }} · {{ item.fact.serviceDate ?? '日期待核对' }} ·
             {{ item.fact.amountFen === undefined ? '金额待核对' : money(item.fact.amountFen) }}
           </p>
-          <p v-if="item.source" class="text-xs text-muted-foreground">
-            {{ source[item.source.mode] }}{{ item.source.model ? ` · ${item.source.model}` : '' }}
+          <p v-if="item.source || item.sourceKind" class="text-xs text-muted-foreground">
+            {{ item.sourceKind ? invoiceSourceKindLabels[item.sourceKind] : source[item.source!.mode] }}{{ item.source?.model ? ` · ${item.source.model}` : '' }}
             {{ item.errorCode ? ` · ${failureReasons[item.errorCode] ?? '请核对原件'}` : '' }}
           </p>
         </div>

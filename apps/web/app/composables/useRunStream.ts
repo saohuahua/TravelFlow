@@ -8,6 +8,7 @@ export function useRunStream() {
   const snapshot = shallowRef<RunSnapshot | null>(null);
   const connection = ref<'idle' | 'connecting' | 'live' | 'recovering' | 'error'>('idle');
   const unsupported = ref(false);
+  const snapshotEpoch = ref(0);
   let generation = 0;
   let source: EventSource | undefined;
   let lookup: AbortController | undefined;
@@ -51,6 +52,7 @@ export function useRunStream() {
       const next = RunSnapshotSchema.parse(projection);
       if (active !== generation) return;
       if (!sameRun(next, expected)) { connection.value = 'error'; return; }
+      snapshotEpoch.value++;
       snapshot.value = next;
       unsupported.value = unknownBlock;
       if (!isRunActive(next.status)) { connection.value = 'idle'; return; }
@@ -116,5 +118,5 @@ export function useRunStream() {
     void sync(target, ++generation);
   }
   onScopeDispose(stop);
-  return { snapshot, connection, unsupported, start, stop, retry };
+  return { snapshot, connection, unsupported, snapshotEpoch, start, stop, retry };
 }

@@ -76,7 +76,7 @@ const hoveredCase = ref<EvalCaseReport | null>(null);
             type="button"
             class="group relative flex h-6 min-w-5 flex-col items-center justify-center rounded-[3px] border px-0.5 transition-all"
             :class="[
-              selectedCaseId === item.caseId ? 'ring-2 ring-primary ring-offset-1' : 'border-transparent hover:scale-110',
+              selectedCaseId === item.caseId ? 'border-primary' : 'border-transparent hover:scale-110',
               item.degraded
                 ? 'bg-[#875100]/85 text-white'
                 : item.pass

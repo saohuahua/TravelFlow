@@ -25,6 +25,14 @@ export function stayLabel(status: string) {
   }
 }
 
+/** 新会话的三个直查入口。文字与服务端 TurnPlan 共用，避免前后端口径漂移。 */
+export const quickTexts = {
+  itinerary: '帮我看看行程安排',
+  budget: '帮我核对预计费用和批准预算',
+  progress: '我有哪些待办和正在审批的单据？',
+} as const;
+export type TravelQuick = keyof typeof quickTexts;
+
 type Preferences = { latestArrivalMinute?: number; preferSameHotel?: boolean };
 type Owner = { tenant: string; actor: string };
 type Stored = Owner & Preferences & { expiresAt?: number; trip?: string };
@@ -47,3 +55,13 @@ export function resolvePreferences(scope: (Owner & { trip: string; now: number }
   }
   return out;
 }
+import { z } from 'zod';
+
+export const TurnPlanSchema = z.strictObject({
+  goal: z.enum(['greet', 'office', 'redirect', 'plan', 'consult', 'trial', 'clarify']),
+  reads: z.array(z.enum(['trip', 'budget', 'progress', 'policy', 'receipts'])).max(5),
+  subject: z.enum(['none', 'current', 'choose', 'mine']),
+  missing: z.array(z.enum(['trip', 'city', 'meeting_date', 'stay_dates', 'return_ticket', 'quote'])).max(6),
+});
+
+export type TurnPlan = z.infer<typeof TurnPlanSchema>;

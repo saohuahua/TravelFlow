@@ -15,6 +15,11 @@ export async function launchBuiltServer(origin, env = {}) {
     windowsHide: true,
   });
   const closed = once(child, 'close');
+  if (process.env.DEBUG_BUILT_SERVER) {
+    child.stdout.on('data', (chunk) => process.stdout.write(`[server ${new URL(origin).port}] ${chunk}`));
+    child.stderr.on('data', (chunk) => process.stdout.write(`[server ${new URL(origin).port} ERR] ${chunk}`));
+    closed.then(([code, signal]) => process.stdout.write(`[server ${new URL(origin).port}] closed code=${code} signal=${signal}\n`)).catch(() => {});
+  }
   let shutdown = false;
   const stop = async () => {
     if (!shutdown) {

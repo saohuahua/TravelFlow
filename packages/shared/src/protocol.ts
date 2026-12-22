@@ -1,5 +1,7 @@
 import { z } from 'zod';
+import { planItemSchema } from './plan.ts';
 import type { EmployeeAllowanceItem } from './policy.ts';
+import type { ColdStartChecklist, InvoiceTitleConfig, MonthCloseBannerInfo } from './enterprise.ts';
 
 const id = z.string().min(1).max(160);
 const version = z.int().positive();
@@ -78,15 +80,36 @@ export const AgentUIBlockSchema = z.discriminatedUnion('kind', [
       totalFen: currency, lines: z.array(expenseLine), conflicts: z.array(text), deltaFen: z.int().optional(),
       excessFen: currency.optional() })).min(2),
   }) }),
+  z.strictObject({ ...blockHeader, kind: z.literal('trip_summary'), data: z.strictObject({
+    title: text, city: text.optional(), startDate: date.optional(), endDate: date.optional(),
+    estimatedFen: currency.optional(), budgetFen: currency.optional(), remainingFen: z.int().optional(),
+    action: z.strictObject({ label: text, href: text }).optional(),
+  }) }),
+  z.strictObject({ ...blockHeader, kind: z.literal('progress_inbox'), data: z.strictObject({
+    items: z.array(z.strictObject({ id, title: text, status: text, href: text.optional(), next: text.optional(), at: timestamp.optional() })),
+  }) }),
+  z.strictObject({ ...blockHeader, kind: z.literal('plan_outline'), data: z.strictObject({
+    title: text, city: text.optional(), startDate: date.optional(), endDate: date.optional(),
+    items: z.array(planItemSchema).max(200),
+    checks: z.array(z.strictObject({ id, label: text, done: z.boolean() })).max(80),
+    tags: z.array(text).max(12),
+  }) }),
   z.strictObject({ ...blockHeader, kind: z.literal('receipt_timeline'), data: z.strictObject({
     events: z.array(z.strictObject({ id, at: date, label: text, evidenceIds: z.array(id),
       conflicts: z.array(text), missing: z.array(text) })),
   }) }),
+  z.strictObject({ ...blockHeader, kind: z.literal('receipt_review'), data: z.strictObject({
+    tripId: id, attachmentIds: z.array(id).min(1).max(8), evidenceVersion: id, caseId: id.optional(),
+    countReady: z.int().min(0).max(8), countNeedsReview: z.int().min(0).max(8),
+  }) }),
   z.strictObject({ ...blockHeader, kind: z.literal('policy_evidence'), data: z.strictObject({
     level: z.enum(['supported', 'partial', 'conflicted', 'unsupported']), refs: z.array(policyRef), snapshotId: id.optional(),
+    retrievalSource: z.enum(['rule', 'live', 'mock', 'local']).optional(),
   }) }),
   z.strictObject({ ...blockHeader, kind: z.literal('approval_action'), data: ApprovalProjectionSchema }),
   z.strictObject({ ...blockHeader, kind: z.literal('missing_information'), data: z.strictObject({ fields: z.array(id).nonempty(), message: text,
+    candidates: z.array(z.strictObject({ id, title: text, toCity: text, startDate: date, endDate: date })).max(60).optional(),
+    newSessionRequired: z.boolean().optional(),
     tripConditions: z.strictObject({ keepOriginalTicket: z.boolean(), extendDays: z.int().min(1).max(366).optional(),
       meetingDate: date.optional(), hotelQuotes: z.strictObject({ A: currency.optional(), B: currency.optional() }).optional() }).optional() }) }),
   z.strictObject({ ...blockHeader, kind: z.literal('error_recovery'), data: z.strictObject({
@@ -150,10 +173,31 @@ export const LoginSchema = z.strictObject({ accountId: id });
 export const PreferenceSchema = z.strictObject({ compact: z.boolean() });
 export const ShowcaseActionSchema = z.strictObject({ action: z.enum(['load', 'reset']) });
 export const SessionCreateSchema = z.strictObject({ kind: z.enum(['travel', 'policy']), tripId: id.optional() });
+export const SessionDisplaySchema = z.strictObject({ expectedVersion: z.int().nonnegative(), title: z.string().trim().min(1).max(60).optional(),
+  pinned: z.boolean().optional() }).refine((data) => data.title !== undefined || data.pinned !== undefined);
+export const SessionSearchSchema = z.strictObject({ kind: z.enum(['travel', 'policy']), q: z.string().trim().min(1).max(160),
+  cursor: z.string().max(320).optional(), limit: z.int().min(1).max(60).optional() });
+export const ReceiptConversationSchema = z.strictObject({
+  tripId: id, attachmentIds: z.array(id).min(1).max(8),
+  source: z.strictObject({ sessionId: id, branchId: id, expectedHeadId: id.nullable(), expectedFollowupHeadId: id.nullable().optional() }).optional(),
+});
 export const BranchCreateSchema = z.strictObject({ sourceBranchId: id, forkNodeId: id, expectedHeadId: id.nullable() });
 export type BranchCreate = z.infer<typeof BranchCreateSchema>;
+export const TurnQuickSchema = z.enum(['itinerary', 'budget', 'progress']);
+export type TurnQuick = z.infer<typeof TurnQuickSchema>;
 export const RunStartSchema = z.strictObject({ sessionId: id, branchId: id, expectedHeadId: id.nullable(), input: z.string().trim().min(1).max(2000),
-  kind: z.enum(['travel', 'policy']).optional(), retryOfRunId: id.optional(), replaceActionId: id.optional() });
+  kind: z.enum(['travel', 'policy']).optional(), retryOfRunId: id.optional(), replaceActionId: id.optional(),
+  quick: TurnQuickSchema.optional(),
+  quote: z.strictObject({ runId: id, messageId: id }).optional(),
+  continueFrom: z.strictObject({ runId: id, revision: version, tripId: id }).optional(),
+  variantOf: z.strictObject({ runId: id, mode: z.enum(['edit', 'regenerate']) }).optional() });
+export const ConsultationStartSchema = z.strictObject({
+  sourceBranchId: id, sourceRunId: id, expectedRevision: version, expectedHeadId: id.nullable(),
+  input: z.string().trim().min(1).max(2000), expectedFollowupHeadId: id.nullable(),
+  quick: TurnQuickSchema.optional(),
+  quote: RunStartSchema.shape.quote,
+  variantOf: RunStartSchema.shape.variantOf,
+});
 
 export interface Identity {
   tenantId: string;
@@ -183,6 +227,8 @@ export interface DemoTrip {
 }
 
 export interface SessionSummary {
+  displayVersion?: number;
+  pinned?: boolean;
   id: string;
   kind: 'travel' | 'policy';
   title: string;
@@ -244,6 +290,10 @@ export interface HomeOverview {
   allowances: EmployeeAllowanceItem[];
   budgetPools?: HomeBudgetPool[];
   showcaseActive?: boolean;
+  demoEnabled?: boolean;
+  invoiceTitle?: InvoiceTitleConfig;
+  monthCloseBanner?: MonthCloseBannerInfo;
+  coldStart?: ColdStartChecklist;
 }
 
 export interface RunReference { runId: string; snapshotUrl: string; eventsUrl: string }
@@ -255,7 +305,9 @@ export type ApprovalProjection = z.infer<typeof ApprovalProjectionSchema>;
 export type PolicyRule = z.infer<typeof PolicyRuleSchema>;
 export type RunSnapshot = z.infer<typeof RunSnapshotSchema>;
 export type PolicyTurn = Pick<RunSnapshot, 'runId' | 'messages' | 'blocks' | 'parts' | 'retrievalStages'>;
-export type TravelTurn = Pick<RunSnapshot, 'runId' | 'messages' | 'blocks' | 'parts' | 'status' | 'mode' | 'revision' | 'errorCode' | 'toolCalls'>;
+export type TravelTurn = Pick<RunSnapshot, 'runId' | 'messages' | 'blocks' | 'parts' | 'status' | 'mode' | 'revision' | 'errorCode' | 'toolCalls'> & {
+  variant?: { runId: string; revision: number; mode: 'edit' | 'regenerate' | 'retry' };
+};
 
 export interface TrajectoryStep {
   id: string;
@@ -297,8 +349,14 @@ export interface SessionBranch {
 }
 export interface SessionCheckpoint { nodeId: string; runId: string; revision: number; label: string }
 export interface SessionDetail extends SessionSummary {
+  before?: string;
   policyHistory?: PolicyTurn[];
   travelHistory?: TravelTurn[];
   branches?: SessionBranch[];
   checkpoints?: SessionCheckpoint[];
+  protectedSource?: {
+    branchId: string; headId: string | null; runId: string; revision: number;
+    state: 'trial' | 'employee' | 'finance' | 'closed';
+  };
+  followup?: { branchId: string; latestRunId: string };
 }

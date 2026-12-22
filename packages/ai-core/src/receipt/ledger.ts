@@ -1,5 +1,14 @@
-import type { ReceiptAttachment, ReceiptCorrection, ReceiptEvent, ReceiptFact, ReceiptLedger } from '@travelflow/shared/receipt';
+import type {
+  PaymentMethod,
+  ReceiptAttachment,
+  ReceiptCorrection,
+  ReceiptEvent,
+  ReceiptFact,
+  ReceiptLedger,
+  SettlementSplit,
+} from '@travelflow/shared/receipt';
 import { policyHash } from '../policy/rules.ts';
+import { findRedOffsetReplacedIds, isAggregatedTaxiReceipt } from './native-invoice.ts';
 
 type Category = ReceiptEvent['category'];
 type Evidence = { id: string; attempt: number; fact?: ReceiptFact; manual: boolean; requiresReview: boolean; target?: string | null };
@@ -8,7 +17,7 @@ const categories = new Map<ReceiptFact['kind'], Category>([
   ['flight_order', 'flight'], ['hotel_order', 'hotel'], ['rail_ticket', 'rail'], ['taxi_receipt', 'taxi'], ['meal_receipt', 'meal'],
 ]);
 const supporting = new Map<ReceiptFact['kind'], Category>([
-  ['flight_itinerary', 'flight'], ['flight_change', 'flight'], ['hotel_invoice', 'hotel'],
+  ['flight_itinerary', 'flight'], ['flight_change', 'flight'], ['hotel_invoice', 'hotel'], ['itinerary_sheet', 'taxi'],
 ]);
 const normalize = (value?: string) => value?.normalize('NFKC').toUpperCase().replace(/\s+/g, '') ?? '';
 
@@ -27,9 +36,27 @@ export function receiptClaimKeys(fact: ReceiptFact) {
   return [...new Set([key, fact.paymentRef ? `payment:${normalize(fact.paymentRef)}` : ''].filter(Boolean))];
 }
 
+export function computeSettlementSplit(events: readonly ReceiptEvent[]): SettlementSplit {
+  let totalCompanyCostFen = 0;
+  let employeeReimburseFen = 0;
+  let corporateCardFen = 0;
+  let companyDirectFen = 0;
+  for (const event of events) {
+    const amount = event.eligibleFen;
+    if (amount <= 0) continue;
+    totalCompanyCostFen += amount;
+    const method: PaymentMethod = event.paymentMethod ?? 'personal_advance';
+    if (method === 'corporate_card') corporateCardFen += amount;
+    else if (method === 'company_direct') companyDirectFen += amount;
+    else employeeReimburseFen += amount;
+  }
+  return { totalCompanyCostFen, employeeReimburseFen, corporateCardFen, companyDirectFen };
+}
+
 export function buildReceiptLedger(attachments: readonly ReceiptAttachment[], corrections: readonly ReceiptCorrection[],
-  confirmations: Readonly<Record<string, string>>): ReceiptLedger {
+  confirmations: Readonly<Record<string, string>>, paymentOverrides: Readonly<Record<string, PaymentMethod>> = {}): ReceiptLedger {
   const correctionsById = new Map(corrections.map((item) => [item.attachmentId, item]));
+  const replacedIds = findRedOffsetReplacedIds(attachments);
   const evidence: Evidence[] = attachments.map((item) => {
     const correction = correctionsById.get(item.id);
     const fields = correction?.attempt === item.attempt ? correction.fields : undefined;
@@ -37,22 +64,31 @@ export function buildReceiptLedger(attachments: readonly ReceiptAttachment[], co
     return { id: item.id, attempt: item.attempt, fact, manual: Boolean(fields), target: correction?.eventId,
       requiresReview: Boolean(!fields && item.status !== 'ready') };
   });
+  const metaById = new Map(attachments.map((item) => [item.id, item]));
   const groups = new Map<string, Group>();
   const firstByRef = new Map<string, Evidence>();
   const duplicates = new Map<string, Evidence>();
   for (const item of evidence) {
     if (!item.fact || item.target === null) continue;
+    if (replacedIds.has(item.id)) continue;
     const ref = reference(item);
     const previous = ref ? firstByRef.get(ref) : undefined;
-    if (previous) duplicates.set(item.id, previous);
-    else if (ref) firstByRef.set(ref, item);
+    // refund_fee does NOT trigger duplicate conflict against an original rail/flight ticket
+    const sameRefIsRefundPair = previous && (item.fact.subtype === 'refund_fee' || previous.fact?.subtype === 'refund_fee')
+      && previous.fact?.kind === item.fact.kind;
+    if (previous && !sameRefIsRefundPair) duplicates.set(item.id, previous);
+    else if (ref && !previous) firstByRef.set(ref, item);
     const category = categories.get(item.fact.kind);
-    if (category && !previous && !item.target) groups.set(item.id, { anchor: item, category, evidence: [], conflicts: new Set() });
+    if (category && (!previous || sameRefIsRefundPair) && !item.target) groups.set(item.id, { anchor: item, category, evidence: [], conflicts: new Set() });
   }
 
   const unlinked: ReceiptLedger['unlinked'] = [];
   for (const item of evidence) {
     const amountFen = item.fact?.amountFen ?? null;
+    if (replacedIds.has(item.id)) {
+      unlinked.push({ attachmentId: item.id, amountFen, reason: 'excluded' });
+      continue;
+    }
     if (item.target === null || !item.fact) {
       unlinked.push({ attachmentId: item.id, amountFen, reason: item.target === null ? 'excluded' : 'unreadable' });
       continue;
@@ -83,12 +119,27 @@ export function buildReceiptLedger(attachments: readonly ReceiptAttachment[], co
 
   const events = [...groups.values()].map(({ anchor, category, evidence: members, conflicts }): ReceiptEvent => {
     const fact = anchor.fact!;
+    const anchorMeta = metaById.get(anchor.id);
     const unique = members.filter(({ id }) => !duplicates.has(id));
     const changes = category === 'flight' ? unique.filter(({ fact: member }) => member?.kind === 'flight_change') : [];
     const amountFen = (fact.amountFen ?? 0) + changes.reduce((sum, item) => sum + (item.fact?.amountFen ?? 0), 0);
     const missing: string[] = [];
     if (category === 'flight' && !unique.some(({ fact }) => fact?.kind === 'flight_itinerary')) missing.push('flight_itinerary');
     if (category === 'hotel' && !unique.some(({ fact }) => fact?.kind === 'hotel_invoice')) missing.push('hotel_invoice');
+
+    // PairedDocumentRule: aggregated ride-hailing e-invoice requires matching itinerary_sheet
+    let pairStatus: ReceiptEvent['pairStatus'] = 'not_required';
+    if (category === 'taxi' && isAggregatedTaxiReceipt({ name: anchorMeta?.name, sourceKind: anchorMeta?.sourceKind, subtype: anchorMeta?.subtype, fact })) {
+      const hasSheet = unique.some(({ fact: m }) => m?.kind === 'itinerary_sheet'
+        && (!m.serviceDate || !fact.serviceDate || m.serviceDate === fact.serviceDate)
+        && (m.amountFen === undefined || fact.amountFen === undefined || m.amountFen === fact.amountFen));
+      if (hasSheet) pairStatus = 'complete';
+      else {
+        pairStatus = 'incomplete_pair';
+        missing.push('INCOMPLETE_PAIR');
+      }
+    }
+
     if (!fact.serviceDate) missing.push('service_date');
     if (fact.amountFen === undefined || changes.some(({ fact }) => fact?.amountFen === undefined)) missing.push('amount');
     if (!reference(anchor)) missing.push('reference');
@@ -103,10 +154,13 @@ export function buildReceiptLedger(attachments: readonly ReceiptAttachment[], co
     const fingerprint = policyHash(unique.map(({ id, attempt, fact }) => ({ id, attempt, fact })));
     const blocked = missing.length > 0 || [...conflicts].some((reason) => reason !== 'duplicate_document');
     const status = blocked ? 'blocked' : confirmations[anchor.id] === fingerprint ? 'confirmed' : 'ready';
+    const paymentMethod: PaymentMethod = paymentOverrides[anchor.id] ?? anchorMeta?.paymentMethod ?? fact.paymentMethod ?? 'personal_advance';
+    const subtype = anchorMeta?.subtype ?? fact.subtype;
     const claimKeys = [...new Set(unique.flatMap(({ fact }) => fact ? receiptClaimKeys(fact) : []))].map((key) => policyHash(key));
     return { id: anchor.id, category, date: fact.serviceDate ?? null, endDate: fact.endDate, subcategory: fact.subcategory,
       amountFen: Number.isSafeInteger(amountFen) ? amountFen : 0, eligibleFen: status === 'confirmed' ? amountFen : 0, status,
-      missing, conflicts: [...conflicts], fingerprint, claimKeys,
+      missing, conflicts: [...conflicts], fingerprint, claimKeys, paymentMethod, pairStatus,
+      ...(subtype && subtype !== 'standard' ? { subtype } : {}),
       evidence: members.map(({ id, fact, manual }) => ({ attachmentId: id, kind: fact!.kind, manual })) };
   }).sort((a, b) => (a.date ?? '9999').localeCompare(b.date ?? '9999'));
   return { events, unlinked, totalFen: events.reduce((sum, event) => sum + event.eligibleFen, 0) };

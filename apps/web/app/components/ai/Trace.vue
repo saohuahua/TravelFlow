@@ -8,6 +8,7 @@ const mode = ref<NonNullable<TraceFilter['mode']> | ''>('');
 const status = ref<NonNullable<TraceFilter['status']> | ''>('');
 const kind = ref<NonNullable<TraceFilter['kind']> | ''>('');
 const viewMode = ref<'waterfall' | 'structure'>('waterfall');
+const explorerOpen = ref(typeof route.query.panel === 'string' || typeof route.query.session === 'string');
 const query = computed(() => ({ mode: mode.value || undefined, status: status.value || undefined, kind: kind.value || undefined }));
 const { data: listing, status: listState, error: listError, refresh: refreshList } = await useAsyncData('trace-runs',
   () => request<{ runs: TraceRun[] }>('/api/ai/trace', { query: query.value }), { watch: [query] });
@@ -70,6 +71,7 @@ const phaseLabels: Record<TraceSpan['kind'], string> = {
   travel: '差旅运行', policy: '制度问答', steering: '行程纠偏', trip_calculation: '行程试算', tool: '工具调用',
   receipt_extraction: '凭证识别', filter: '适用范围过滤', lexical: '词法检索', vector: '向量检索',
   fusion: '候选融合', rerank: '重排', coverage: '证据覆盖', retry: '补检',
+  user_input: '用户输入', llm: '模型调用', render: '界面渲染',
 };
 const modeLabels: Record<TraceRun['mode'], string> = { mock: '本地基线', replay: '沙盒回放', live: '在线模型', local: '本机处理', unknown: '处理中' };
 const statuses: Record<TraceSpan['status'], string> = {
@@ -79,6 +81,12 @@ const statuses: Record<TraceSpan['status'], string> = {
 const kindLabels = { travel: '差旅助手', policy: '制度问答', receipt: '凭证识别' };
 const coverageLabels = { supported: '证据充分', partial: '部分支持', conflicted: '证据冲突', unsupported: '证据不足' };
 const tokenLabels = { skill: 'Skill', historyBefore: '压缩前对话', historyAfter: '压缩后对话', evidence: '证据引用', tools: '工具定义' };
+const kindOptions = computed(() => [{ value: '', label: '全部类型' },
+  ...traceKinds.map((item) => ({ value: item, label: kindLabels[item] }))]);
+const modeOptions = computed(() => [{ value: '', label: '全部模式' },
+  ...traceModes.map((item) => ({ value: item, label: modeLabels[item] }))]);
+const statusOptions = computed(() => [{ value: '', label: '全部结果' },
+  ...traceStatuses.map((item) => ({ value: item, label: statuses[item] }))]);
 
 const time = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', month: '2-digit', day: '2-digit',
   hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
@@ -118,9 +126,13 @@ async function selectRun(id: string) {
 
 <template>
   <div class="grid gap-4">
+    <div class="flex justify-end">
+      <UiButton variant="outline" @click="explorerOpen = true">打开调用工作台</UiButton>
+    </div>
+    <AiTraceExplorer v-model:open="explorerOpen" :filters="query" :initial-run="selectedRun" />
     <UiCard v-if="listing" as="section" aria-label="Trace 运行概览" class="grid grid-cols-2 gap-px overflow-hidden bg-border md:grid-cols-4">
       <div class="bg-card px-4 py-3">
-        <p class="text-xs text-muted-foreground">匹配运行记录</p>
+        <p class="text-xs text-muted-foreground">最近匹配的运行</p>
         <p class="mt-0.5 text-lg font-semibold tabular-nums">{{ summaryMetrics.total }} 条</p>
       </div>
       <div class="bg-card px-4 py-3">
@@ -150,21 +162,9 @@ async function selectRun(id: string) {
           </UiButton>
         </div>
         <div class="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-2">
-          <label class="grid gap-1 text-xs text-muted-foreground">类型
-            <select v-model="kind" class="min-h-9 rounded-lg border border-border bg-background px-1.5 text-foreground">
-              <option value="">全部类型</option><option v-for="item in traceKinds" :key="item" :value="item">{{ kindLabels[item] }}</option>
-            </select>
-          </label>
-          <label class="grid gap-1 text-xs text-muted-foreground">模式
-            <select v-model="mode" class="min-h-9 rounded-lg border border-border bg-background px-1.5 text-foreground">
-              <option value="">全部模式</option><option v-for="item in traceModes" :key="item" :value="item">{{ modeLabels[item] }}</option>
-            </select>
-          </label>
-          <label class="grid gap-1 text-xs text-muted-foreground">结果
-            <select v-model="status" class="min-h-9 rounded-lg border border-border bg-background px-1.5 text-foreground">
-              <option value="">全部结果</option><option v-for="item in traceStatuses" :key="item" :value="item">{{ statuses[item] }}</option>
-            </select>
-          </label>
+          <UiChoice v-model="kind" label="类型" :options="kindOptions" />
+          <UiChoice v-model="mode" label="模式" :options="modeOptions" />
+          <UiChoice v-model="status" label="结果" :options="statusOptions" />
         </div>
         <p v-if="listError" role="alert" class="mt-4 text-sm text-[var(--risk)]">读取运行记录失败，请刷新。</p>
         <p v-else-if="listState === 'pending'" role="status" class="mt-4 text-sm text-muted-foreground">正在读取运行记录</p>
@@ -172,8 +172,8 @@ async function selectRun(id: string) {
         <ul v-else class="mt-4 grid max-h-[36rem] gap-1.5 overflow-auto pr-1">
           <li v-for="item in listing.runs" :key="item.runId">
             <button type="button" :aria-pressed="item.runId === selectedRun"
-              class="grid w-full gap-1 rounded-xl border px-3 py-2.5 text-left transition-colors focus-visible:outline-2 focus-visible:outline-primary"
-              :class="item.runId === selectedRun ? 'border-primary/40 bg-[var(--coral-soft)]' : 'border-transparent hover:bg-muted'"
+              class="grid w-full gap-1 rounded-xl border px-3 py-2.5 text-left transition-colors focus-visible:border-ring focus-visible:outline-none"
+              :class="item.runId === selectedRun ? 'border-primary bg-[var(--coral-soft)]' : 'border-transparent hover:border-border hover:bg-muted/50'"
               @click="selectRun(item.runId)">
               <span class="flex items-center justify-between gap-2 text-sm font-medium">
                 <span>{{ kindLabels[item.kind] }}</span>
@@ -241,7 +241,7 @@ async function selectRun(id: string) {
             <ul class="mt-2 grid gap-1">
               <li v-for="entry in spans" :key="entry.spanId">
                 <button type="button" :aria-pressed="entry.spanId === span?.spanId" @click="selectedSpan = entry.spanId"
-                  class="grid min-h-10 w-full grid-cols-[minmax(7rem,10.5rem)_1fr_auto] items-center gap-2 rounded-lg px-2 text-left text-xs hover:bg-muted focus-visible:outline-2 focus-visible:outline-primary sm:text-sm"
+                  class="grid min-h-10 w-full grid-cols-[minmax(7rem,10.5rem)_1fr_auto] items-center gap-2 rounded-lg px-2 text-left text-xs hover:bg-muted focus-visible:outline-primary sm:text-sm"
                   :class="entry.spanId === span?.spanId ? 'bg-[var(--coral-soft)]' : ''">
                   <span class="flex min-w-0 items-center gap-1.5" :class="entry.parentSpanId ? 'border-l-2 border-border pl-2.5 text-muted-foreground' : 'font-medium text-foreground'">
                     <Wrench v-if="entry.kind === 'tool' || entry.kind === 'trip_calculation'" class="size-3.5 shrink-0 text-[#08785D]" aria-hidden="true" />
@@ -285,6 +285,13 @@ async function selectRun(id: string) {
               <span v-if="duration(span) !== null">· 耗时 {{ duration(span) }} ms</span>
             </p>
             <p v-if="span.provider" class="mt-2 text-sm">来源 {{ span.provider }}<span v-if="span.fallbackFrom"> · 从 {{ span.fallbackFrom }} 降级</span></p>
+            <div v-if="span.kind === 'llm'" class="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-sm tabular-nums text-muted-foreground">
+              <span>第 {{ span.attempt ?? 1 }} 次调用</span>
+              <span v-if="span.totalTokens">输入 {{ span.inputTokens ?? '未采集' }} · 输出 {{ span.outputTokens ?? '未采集' }} · 合计 {{ span.totalTokens }}</span>
+              <span v-else>{{ span.endAt ? '用量未采集' : '用量待采集' }}</span>
+              <span v-if="span.cacheReadTokens">缓存读 {{ span.cacheReadTokens }}</span>
+              <span v-if="span.firstPublicAt">首片段 {{ Math.max(0, Date.parse(span.firstPublicAt) - Date.parse(span.startAt)) }} ms</span>
+            </div>
             <p v-if="span.errorCode" class="mt-2 break-all text-sm text-[var(--risk)]">错误码 {{ span.errorCode }}</p>
 
             <!-- Structured sanitized execution summary -->

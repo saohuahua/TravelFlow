@@ -37,7 +37,7 @@ watch(() => [props.document.versionId, props.anchor], reveal, { flush: 'post' })
     </header>
     <p v-if="anchor && !focused" role="status" class="mt-4 text-sm text-muted-foreground">此版本没有对应的制度锚点。</p>
     <section v-for="section in prose" :key="section.anchorId" :data-anchor="section.anchorId"
-      class="mt-3 rounded-xl p-3" :class="anchor === section.anchorId ? 'bg-[var(--coral-soft)] outline outline-primary/30' : ''">
+      class="mt-3 rounded-xl border p-3" :class="anchor === section.anchorId ? 'border-primary/50 bg-[var(--coral-soft)]' : 'border-transparent'">
       <h3 class="text-sm font-semibold">{{ section.title }}</h3>
       <p class="mt-1.5 text-sm leading-relaxed">{{ section.text }}</p>
     </section>

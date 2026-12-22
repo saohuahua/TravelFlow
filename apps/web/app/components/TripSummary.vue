@@ -24,7 +24,7 @@ const remaining = computed(() => props.trip.budgetFen - props.trip.estimatedFen)
           <span>·</span>
           <span>{{ days }} 天 {{ Math.max(days - 1, 0) }} 晚</span>
         </div>
-        <span class="rounded-md bg-[#eaf7f2] px-2 py-0.5 text-xs font-semibold text-[var(--success)]">{{ badge ?? '行程中' }}</span>
+        <span class="rounded-md bg-[var(--success-soft)] px-2 py-0.5 text-xs font-semibold text-[var(--success)]">{{ badge ?? '行程中' }}</span>
       </div>
       <h2 class="mt-2 text-lg font-semibold tracking-tight" :class="{ 'sm:text-xl': !compact }">{{ trip.title }}</h2>
       <div class="mt-2.5 grid gap-1.5 text-sm text-muted-foreground" :class="{ 'sm:flex sm:items-center sm:gap-5': !compact }">
@@ -58,7 +58,7 @@ const remaining = computed(() => props.trip.budgetFen - props.trip.estimatedFen)
         <div class="mt-2 h-1.5 overflow-hidden rounded-full bg-muted" role="progressbar" aria-label="预计预算占比" :aria-valuenow="Math.min(used, 100)" :aria-valuetext="`${used}%`">
           <div class="h-full rounded-full bg-primary" :style="{ width: `${Math.min(used, 100)}%` }" />
         </div>
-        <p v-if="!compact" class="mt-2 flex items-center justify-between text-xs text-muted-foreground tabular-nums">
+        <p v-if="!compact" class="mt-2 flex items-center justify-between text-xs text-muted-foreground tabular-nums" :class="{ 'max-sm:hidden': detail }">
           <span>已占用 {{ used }}%</span>
           <span>{{ remaining >= 0 ? `剩余可用 ${money(remaining)}` : `超出 ${money(-remaining)}` }}</span>
         </p>

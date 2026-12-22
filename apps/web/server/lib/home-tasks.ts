@@ -38,13 +38,14 @@ export function homeTasks(db: DatabaseSync, scope: Scope): HomeTodoItem[] {
       AND a.actor_id=s.actor_id AND a.status IN ('pending','expired','stale') AND a.rowid=(SELECT max(z.rowid) FROM demo_trip_actions z WHERE z.run_id=r.id AND z.revision=r.revision)
     LEFT JOIN demo_trip_change_requests c ON c.id=a.change_id AND c.tenant_id=s.tenant_id AND c.trip_id=t.id AND c.status='pending'
     WHERE s.tenant_id=? AND s.actor_id=? AND (s.trip_id IS NULL OR t.id IS NOT NULL)
+      AND NOT EXISTS (SELECT 1 FROM demo_consultation_links l WHERE l.child_branch_id = s.branch_id)
       AND (b.trip_id IS NULL OR b.trip_id=t.id) AND json_extract(r.snapshot_json,'$.mode') <> 'replay'
       AND (r.status IN ('interrupted','failed','running','waiting_approval') OR
         (r.status='succeeded' AND (a.status IN ('expired','stale') OR NOT EXISTS (SELECT 1 FROM demo_trip_actions x WHERE x.run_id=r.id
           AND x.tenant_id=s.tenant_id AND x.actor_id=s.actor_id AND x.revision=r.revision))))`).all(...owner);
   for (const row of rows) {
     const policy = row.kind === 'policy';
-    const to = (policy ? '/ask?' : '/agent?') + new URLSearchParams({
+    const to = (policy ? '/ask?' : '/trips?') + new URLSearchParams({
       session: String(row.session), branch: String(row.branch_id), run: String(row.id),
     });
     const add = (priority: number, kind: HomeTodoItem['kind'], label: string, meta: string) =>

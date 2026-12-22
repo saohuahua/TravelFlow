@@ -29,7 +29,7 @@ test('showcase pack renders formal Chinese copy, observable Trace/Eval details, 
 
     if (mobile) {
       await expect(page.locator('#todos')).toBeInViewport();
-      await expect(page.locator('a[href^="/agent?trip="]').first()).toBeInViewport({ ratio: 0.9 });
+      await expect(page.locator('a[href^="/trips?trip="]').first()).toBeInViewport({ ratio: 0.9 });
       await page.setViewportSize({ width: 320, height: 844 });
       await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
       await page.setViewportSize({ width: 390, height: 844 });
@@ -44,13 +44,14 @@ test('showcase pack renders formal Chinese copy, observable Trace/Eval details, 
     await page.keyboard.press('Control+k');
     const palette = page.getByRole('dialog', { name: '快捷检索' });
     await expect(palette).toBeVisible();
-    await palette.getByPlaceholder(/搜索差旅单号/).fill('华东医疗峰会');
+    await expect(palette.getByText('业务办理', { exact: true })).toBeVisible();
+    await palette.getByPlaceholder(/搜索工具、行程、会话/).fill('华东医疗峰会');
     await expect(palette).toContainText('TRIP-002');
     await page.keyboard.press('Escape');
     await expect(palette).toBeHidden();
 
     // Trips compact ledger + card toggle
-    await page.goto(`${origin}/trips`);
+    await page.goto(`${origin}/profile?tab=trips`);
     await expect(page.getByRole('table')).toContainText('华北政企招投标');
     await expect(page.getByRole('table')).toContainText('待补件');
 
@@ -63,6 +64,20 @@ test('showcase pack renders formal Chinese copy, observable Trace/Eval details, 
 
     // Check zero horizontal overflow on employee showcase
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(page.viewportSize().width + 1);
+
+    // Wallet & supplement linkage on returned showcase trip (TRIP-002)
+    await page.goto(`${origin}/tools?trip=TRIP-002&tool=wallet`);
+    const wallet = page.getByRole('dialog', { name: '票夹与重复检查' });
+    await expect(wallet).toContainText('待补件');
+    await wallet.getByRole('link', { name: '查看缺票与补件' }).click();
+    const missing = page.getByRole('dialog', { name: '缺票与补件' });
+    await expect(missing).toContainText('退回待补件');
+    await expect(missing.getByRole('link', { name: /定位补件区/ })).toBeVisible();
+    if (mobile) {
+      await page.setViewportSize({ width: 320, height: 844 });
+      await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
+      await page.setViewportSize({ width: 390, height: 844 });
+    }
 
     // Finance workbench Master-Detail + pools
     await page.goto(`${origin}/auth?next=/finance`);
@@ -91,8 +106,10 @@ test('showcase pack renders formal Chinese copy, observable Trace/Eval details, 
     // Sandbox: structured parameter controls + enterprise-mix dataset
     await page.getByRole('link', { name: '规则沙盒' }).click();
     const sandbox = page.getByRole('region', { name: '规则沙盒' });
-    await sandbox.getByLabel('回放样本集').selectOption('enterprise-mix-v1');
-    await sandbox.getByLabel('城市等级').selectOption('2');
+    await sandbox.getByLabel('回放样本集').click();
+    await page.getByRole('option', { name: /库内行程与补充样本/ }).click();
+    await sandbox.getByLabel('城市等级').click();
+    await page.getByRole('option', { name: '二线城市' }).click();
     await sandbox.getByRole('button', { name: '预览改动' }).click();
     await expect(sandbox.getByRole('heading', { name: 'V3 → V4 改动' })).toBeVisible();
     await expect(sandbox).toContainText('二线城市');

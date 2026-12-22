@@ -55,7 +55,7 @@ test('personal hotel quote can cross policy versions without starting a run', as
   await prompt.press('Enter');
   const card = page.getByRole('region', { name: '住宿费用试算' });
   await expect(card).toContainText('超出额度');
-  await card.getByLabel('入住日期').fill('2025-12-31');
+  await card.getByLabel('入住日期', { exact: true }).fill('2025-12-31');
   await card.getByLabel('住宿晚数').fill('2');
   await card.getByRole('button', { name: '重新试算' }).click();
   await expect(card).toContainText('¥980');

@@ -43,8 +43,8 @@ function cellTone(cell: PolicyMatrixCell) {
           >
             <button
               type="button"
-              class="flex w-full flex-col items-start gap-1 rounded-md p-2 text-left transition-colors hover:bg-muted/60"
-              :class="selectedCellId === cell.id ? 'bg-[var(--coral-soft)] ring-1 ring-primary' : ''"
+              class="flex w-full flex-col items-start gap-1 rounded-md border p-2 text-left transition-colors hover:bg-muted/60 focus-visible:border-ring focus-visible:outline-none"
+              :class="selectedCellId === cell.id ? 'border-primary bg-[var(--coral-soft)]' : 'border-transparent'"
               @click="emit('select', cell, row)"
             >
               <div class="flex w-full items-baseline justify-between gap-2">

@@ -4,13 +4,14 @@ import type { DatabaseSync } from 'node:sqlite';
 import type { Identity } from '@travelflow/shared/protocol';
 import { planQuestion } from '@travelflow/ai-core/policy/retrieval';
 import { defaultAllowedCapabilities } from '@travelflow/ai-core/tools/registry';
-import { runTripHarness, validateTripModelConfig, type TripModelConfig, type TripTrial } from '@travelflow/ai-core/trip/harness';
+import { mockTripConstraints, runTripHarness, understandTripTurn, validateTripModelConfig, type TripModelConfig, type TripTrial } from '@travelflow/ai-core/trip/harness';
 import { compactTripContext, estimateContextTokens } from '@travelflow/ai-core/trip/context';
+import { planTurn, turnReadLabels, type TurnQuick } from '@travelflow/ai-core/trip/turn';
 import { policyHash } from '@travelflow/ai-core/policy/rules';
 import { getRouterParam, type H3Event } from 'h3';
 import { openDemoDatabase } from './demo-db';
 import { currentIdentity, type BusinessIdentity } from './demo-identity';
-import { advanceRun, branchConfirmations, branchHistory, listTrips, readRun, readSessionBranch, recentPolicyRuns, restoreRuns, tripDetail, type EventBody } from './demo-repository';
+import { advanceRun, branchConfirmations, branchHistory, consultationSource, listTrips, readRun, readSessionBranch, recentPolicyRuns, restoreRuns, tripDetail, type EventBody } from './demo-repository';
 import { api, fail } from './demo-http';
 import { answerPolicy } from './policy-answer';
 import { lastBranchTrial, prepareComparison, readHotelPolicy, readTripCheckpoint, readTripFixture, saveTripComparison, type TripFixture } from './trip-store';
@@ -18,6 +19,12 @@ import { loadSteering } from './trip-steering';
 import { restoreReceiptProcessing } from './receipt-files';
 import { restoreEvalRuns, stopEvalProcesses } from './ai-eval';
 import { saveTraceContext } from './ai-trace';
+import { interruptOpenTraceCalls, recordTraceCall } from './trace-recorder';
+import { publicAssistantOutput } from './assistant-output';
+import { extractPlanOutline } from './plan-outline';
+import { employeeProgress } from './employee-progress';
+import type { Observation } from '@travelflow/ai-core/trace';
+import type { StudioCall } from '@travelflow/ai-core/policy/model-studio';
 
 let database: Promise<DatabaseSync> | undefined;
 const activeRuns = new Map<string, AbortController>();
@@ -28,7 +35,13 @@ export function getDemoDatabase(event?: H3Event) {
   const config = useRuntimeConfig(event);
   if (!config.demoEnabled) fail(404, 'DEMO_DISABLED', '演示入口未启用');
   database ??= openDemoDatabase(config.demoDatabase, config.demoTestAccounts, Boolean(config.demoShowcase)).then((db) => {
-    try { restoreRuns(db); restoreReceiptProcessing(db); restoreEvalRuns(db); return db; } catch (error) { db.close(); throw error; }
+    try {
+      restoreRuns(db);
+      restoreReceiptProcessing(db);
+      restoreEvalRuns(db);
+      interruptOpenTraceCalls(db);
+      return db;
+    } catch (error) { db.close(); throw error; }
   }).catch((error) => { database = undefined; throw error; });
   return database;
 }
@@ -95,6 +108,16 @@ export function assertTripRuntimeReady(config: TripModelConfig) {
   if (!validation.ok) fail(503, validation.errorCode, validation.message, false);
 }
 
+export function policyRuntimeConfig(config: ReturnType<typeof useRuntimeConfig>) {
+  return { live: config.policyMode === 'live', apiKey: String(config.policyApiKey ?? ''), workspace: String(config.policyWorkspace ?? '') };
+}
+function studioTrace(sink: (observation: Observation) => void, runId: string, revision: number, group: string) {
+  return ({ index, ...call }: StudioCall) => sink({
+    ...call, spanId: `${runId}:studio:${revision}:${group}:${index}`, parentSpanId: `${runId}:rev:${revision}`,
+    provider: 'model-studio', usageSource: call.totalTokens === undefined ? 'unavailable' : 'provider',
+  });
+}
+
 function scheduleRun(db: DatabaseSync, identity: Identity, runId: string, failureCode: string,
   work: (signal: AbortSignal, shutdown: AbortSignal) => Promise<void>, expectedRevision?: number) {
   const controller = new AbortController();
@@ -133,7 +156,9 @@ function scheduleRun(db: DatabaseSync, identity: Identity, runId: string, failur
   }));
 }
 
-export function queueTripRun(db: DatabaseSync, identity: Identity, runId: string, revision = 1, modelConfig?: TripModelConfig) {
+export function queueTripRun(db: DatabaseSync, identity: Identity, runId: string, revision = 1, modelConfig?: TripModelConfig,
+  turn: { quick?: TurnQuick; quoteText?: string; beforeRunId?: string; explicitTrial?: boolean; resumeText?: string;
+    policyConfig?: ReturnType<typeof policyRuntimeConfig> } = {}) {
   const previousReady = readyTrials.get(runId);
   const previousTrial = previousReady?.revision === revision - 1 ? previousReady.trial : undefined;
   if (revision > 1) {
@@ -150,20 +175,99 @@ export function queueTripRun(db: DatabaseSync, identity: Identity, runId: string
     }
     const { snapshot } = readRun(db, identity, runId);
     if (snapshot.revision !== revision || snapshot.status !== 'running') return;
-    const constraints = loadSteering(db, snapshot);
     const checkpoint = readTripCheckpoint(db, snapshot, revision - 1);
     const session = readSessionBranch(db, identity, snapshot.sessionId, snapshot.branchId);
-    const recent = branchHistory(db, identity, session.rowId, 32).reverse();
-    const facts = lastBranchTrial(db, snapshot);
-    const history = recent.flatMap(({ messages }) => messages.filter(m => m.complete));
-    const toolHistory = recent.flatMap((entry) => (entry.toolCalls ?? []).map((call) => ({
+    const origin = consultationSource(db, identity, session);
+    const recent = branchHistory(db, identity, session.rowId, 32, turn.beforeRunId).reverse();
+    if (origin && !turn.beforeRunId) {
+      const index = recent.findIndex((run) => run.branchId === session.branchId);
+      recent.splice(index === -1 ? recent.length : index, 0, origin.anchor);
+    }
+    const history = recent.filter((run) => run.status === 'succeeded' || run.status === 'waiting_approval')
+      .flatMap(({ messages }) => messages.filter(m => m.complete));
+    const rawLatest = turn.resumeText ?? ([...snapshot.messages].reverse().find((m) => m.role === 'user')?.text ?? '');
+    let latestUserText = rawLatest;
+    // 员工在上一条“选择行程”追问中直接用自然语言（如“深圳那趟”）回答时，
+    // 只从服务端已授权的候选里解析这一趟，并把原问题作为本次问题继续处理。
+    let selectedCandidate: { id: string } | undefined;
+    if (!turn.quick && !session.tripId && recent.length) {
+      const previousRun = recent.at(-1)!;
+      const missing = previousRun.blocks.find((block) => block.kind === 'missing_information' && block.data.fields.includes('trip'));
+      if (missing?.kind === 'missing_information' && missing.data.candidates?.length) {
+        const matched = new Map<string, { id: string; question?: string }>();
+        for (const candidate of missing.data.candidates) {
+          const forms = [candidate.id, candidate.title, candidate.toCity, `${candidate.toCity}那趟`, `${candidate.toCity}那一趟`];
+          if (forms.some((form) => form.length > 1 && rawLatest.includes(form))) {
+            matched.set(candidate.id, { id: candidate.id });
+          }
+        }
+        if (matched.size === 1) {
+          const [only] = [...matched.values()];
+          selectedCandidate = { id: only!.id };
+          const question = previousRun.messages.find((message) => message.role === 'user')?.text;
+          if (question) latestUserText = question;
+        }
+      }
+    }
+    const promptText = turn.quoteText ? `引用材料（仅供参考）：\n${turn.quoteText}\n\n本次提问：${latestUserText}` : latestUserText;
+    const steering = loadSteering(db, snapshot);
+    const onCall = (observation: Observation) => recordTraceCall(db, identity, {
+      runId, branchId: snapshot.branchId, revision, resourceKind: 'travel', observation,
+    });
+    const semantic = isLive && !turn.quick && !steering && !turn.explicitTrial
+      ? await understandTripTurn(promptText, compactTripContext(history, { evidenceIds: [], confirmations: [] }),
+        resolvedModelConfig, signal, { runId, revision, onCall }, Boolean(origin))
+      : undefined;
+    const rawPlan = semantic?.plan ?? (steering || turn.explicitTrial
+      ? { goal: 'trial', reads: ['trip', 'budget'], subject: 'current', missing: [] } as const
+      : planTurn(latestUserText, { quick: turn.quick, hasTrip: Boolean(session.tripId || selectedCandidate) }));
+    // 尚未确定的规划不绑定正式行程：只保留可选制度查询，避免向员工索要行程。
+    const plan = rawPlan.goal === 'plan'
+      ? { ...rawPlan, subject: 'none' as const, reads: rawPlan.reads.filter((read) => read === 'policy'), missing: rawPlan.missing.filter((item) => item !== 'trip') }
+      : rawPlan;
+    const effectivePlan = { ...plan, goal: origin && plan.goal === 'trial' ? 'consult' as const : plan.goal,
+      reads: [...plan.reads], missing: [...plan.missing] };
+    const needsTrip = effectivePlan.goal === 'trial' || effectivePlan.reads.some((key) => ['trip', 'budget', 'receipts'].includes(key))
+      || (effectivePlan.reads.includes('progress') && effectivePlan.subject === 'current');
+    let trip = needsTrip && session.tripId ? tripDetail(db, identity, session.tripId) : null;
+    let candidates: ReturnType<typeof listTrips> = [];
+    let switchTrip = false;
+    if (needsTrip) {
+      const owned = listTrips(db, identity);
+      const [only] = owned;
+      candidates = owned;
+      const named = turn.quick ? [] : owned.filter((item) => latestUserText.includes(item.toCity) || latestUserText.includes(item.title));
+      const chosen = selectedCandidate ? owned.find((item) => item.id === selectedCandidate!.id)
+        : owned.length === 1 ? only : named.length === 1 ? named[0] : undefined;
+      if (trip && chosen && chosen.id !== trip.id) {
+        candidates = [chosen];
+        switchTrip = true;
+      }
+      if (!trip && chosen) {
+        trip = tripDetail(db, identity, chosen.id);
+        signal.throwIfAborted();
+        const updated = db.prepare(`UPDATE demo_sessions SET trip_id = ? WHERE id = ? AND tenant_id = ? AND actor_id = ?
+          AND trip_id IS NULL AND latest_run_id = ? AND EXISTS
+            (SELECT 1 FROM demo_runs WHERE id = ? AND revision = ? AND status = 'running')`)
+          .run(trip.id, session.rowId, identity.tenantId, identity.actorId, runId, runId, revision);
+        if (!updated.changes) throw new Error('TRIP_BASE_CHANGED');
+      }
+    }
+    const transcript = [...history, ...snapshot.messages].filter((m) => m.role === 'user').map((m) => m.text).join('\n');
+    const carried = effectivePlan.goal === 'trial' && (!isLive || turn.explicitTrial) ? mockTripConstraints(transcript) : null;
+    const constraints = effectivePlan.goal === 'trial' && (carried || steering)
+      ? { keepOriginalTicket: false, ...(carried ?? {}), ...(steering ?? {}) }
+      : undefined;
+    const facts = needsTrip ? (origin
+      ? readTripCheckpoint(db, origin.anchor, origin.anchor.revision)
+      : lastBranchTrial(db, snapshot)) : null;
+    const toolHistory = needsTrip ? recent.flatMap((entry) => (entry.toolCalls ?? []).map((call) => ({
       toolCallId: call.toolCallId,
       name: call.name,
       status: call.status,
       revision: call.revision,
       ...(call.errorCode ? { errorCode: call.errorCode } : {}),
-    }))).slice(-12);
-    const trip = session.tripId ? tripDetail(db, identity, session.tripId) : listTrips(db, identity)[0];
+    }))).slice(-12) : [];
     const activeScenarios = facts?.prior?.scenarios.flatMap((entry) => entry ? [{
       label: entry.result.nodes.hotel.lodging === 'standard' ? 'A · 原酒店' : 'B · 协议酒店',
       totalFen: entry.result.nodes.budget.totalFen,
@@ -172,28 +276,102 @@ export function queueTripRun(db: DatabaseSync, identity: Identity, runId: string
     }] : []);
     const context = compactTripContext(history, {
       evidenceIds: facts?.evidenceIds ?? [],
-      constraints: constraints ?? facts?.prior?.constraints,
+      ...(constraints ?? facts?.prior?.constraints ? { constraints: constraints ?? facts?.prior?.constraints } : {}),
       policySnapshotId: snapshot.policySnapshotId,
       calculatedPolicySnapshotId: facts?.policySnapshotId,
-      confirmations: branchConfirmations(db, identity, session.rowId),
+      confirmations: facts ? branchConfirmations(db, identity, session.rowId) : [],
       ...(trip ? { tripId: trip.id } : {}),
       ...(facts?.baseline.version ? { tripVersion: facts.baseline.version } : {}),
       ...(toolHistory.length ? { toolHistory } : {}),
       ...(activeScenarios?.length ? { activeScenarios } : {}),
-    }, { maxMessages: 6, maxHistoryTokens: 900 });
-    const latestUserText = [...snapshot.messages].reverse().find((m) => m.role === 'user')?.text ?? snapshot.messages[0]?.text ?? '';
-    const progress = (status: 'running' | 'succeeded'): EventBody => ({ type: 'ui.block.upsert', payload: { block: {
+    });
+    const readOrder = effectivePlan.goal === 'trial' ? ['trip', 'policy', 'budget'] as const : effectivePlan.reads;
+    const steps = turnReadLabels(readOrder);
+    const progress = (status: 'running' | 'succeeded'): EventBody | null => steps.length ? ({ type: 'ui.block.upsert', payload: { block: {
       id: 'trip-progress', kind: 'execution_progress', schemaVersion: 1, revision,
-      data: { steps: [{ id: 'read-trip', label: '核对差旅信息', status }] },
-    } } });
-    if (!advanceRun(db, identity, runId, [progress('running')], { expectedRevision: revision })) return;
+      data: { steps: [{ id: 'read', label: status === 'running' ? '正在核对相关业务记录' : '业务记录核对结束', status }] },
+    } } }) : null;
+    const progressRunning = progress('running');
+    if (!advanceRun(db, identity, runId, [...(progressRunning ? [progressRunning] : [])], { expectedRevision: revision })) return;
     notifications.emit(runId);
 
-    const introId = runId + ':intro:' + revision;
-    const intro = revision === 1 ? '会议延期后，需要重新核对返程交通、住宿日期和预算。' : '已按新条件重新核对行程。';
-    let announced = false;
+    const replyId = revision === 1 ? `${runId}:reply` : `${runId}:reply:${revision}`;
+    const progressSucceeded = progress('succeeded');
+    if (needsTrip && (!trip || switchTrip)) {
+      const text = switchTrip ? '这趟行程与当前会话不同。确认后将新开会话继续本次问题。'
+        : candidates.length ? '你想核对哪一趟行程？选好后会继续处理本次问题。'
+        : '你目前没有正式行程。可以先规划行程，或单独查询差旅制度。';
+      advanceRun(db, identity, runId, [
+        ...(progressSucceeded ? [progressSucceeded] : []),
+        { type: 'ui.block.upsert', payload: { block: { id: 'trip-clarification', kind: 'missing_information', schemaVersion: 1,
+          revision, data: { fields: ['trip'], message: text,
+            candidates: candidates.slice(0, 60).map(({ id, title, toCity, startDate, endDate }) => ({ id, title, toCity, startDate, endDate })),
+            ...(switchTrip ? { newSessionRequired: true } : {}),
+          } } } },
+        { type: 'message.completed', payload: { messageId: replyId, text } },
+        { type: 'run.status', payload: { status: 'succeeded' } },
+      ], { expectedRevision: revision });
+      notifications.emit(runId);
+      return;
+    }
+    const cards: EventBody[] = [];
+    const progressView = effectivePlan.reads.includes('progress')
+      ? employeeProgress(db, identity, { tripId: effectivePlan.subject === 'current' ? trip?.id : undefined }) : undefined;
+    const progressItems = progressView ? [...progressView.mine, ...progressView.waiting, ...progressView.recent]
+      .filter(({ href }) => !href.includes(runId)) : undefined;
+    if (trip && (effectivePlan.reads.includes('trip') || effectivePlan.reads.includes('budget'))) {
+      cards.push({ type: 'ui.block.upsert', payload: { block: {
+        id: 'trip-summary', kind: 'trip_summary', schemaVersion: 1, revision,
+        data: { title: trip.title, city: `${trip.fromCity} → ${trip.toCity}`, startDate: trip.startDate, endDate: trip.endDate,
+          estimatedFen: trip.estimatedFen, budgetFen: trip.budgetFen, remainingFen: trip.budgetFen - trip.estimatedFen,
+          action: { label: '查看行程', href: `/trips/${trip.id}` } },
+      } } });
+    }
+    if (progressItems) cards.push({ type: 'ui.block.upsert', payload: { block: {
+      id: 'progress-inbox', kind: 'progress_inbox', schemaVersion: 1, revision,
+      data: { items: progressItems.map(({ id, title, status, href, next, at }) => ({ id, title, status, href, next, at })) },
+    } } });
+    if (effectivePlan.goal === 'plan') {
+      const outline = extractPlanOutline(latestUserText);
+      cards.push({ type: 'ui.block.upsert', payload: { block: {
+        id: 'plan-outline', kind: 'plan_outline', schemaVersion: 1, revision,
+        data: { title: outline.title, ...(outline.city ? { city: outline.city } : {}),
+          ...(outline.startDate ? { startDate: outline.startDate } : {}),
+          ...(outline.endDate ? { endDate: outline.endDate } : {}),
+          items: outline.items, checks: outline.checks, tags: outline.tags },
+      } } });
+    }
+    if (cards.length && advanceRun(db, identity, runId, cards, { expectedRevision: revision })) notifications.emit(runId);
+    const choices: { key: string; meaning: string; text: string }[] = [];
+    const yuan = (fen: number) => new Intl.NumberFormat('zh-CN', { style: 'currency', currency: 'CNY' }).format(fen / 100);
+    if (trip && effectivePlan.goal === 'consult') {
+      if (effectivePlan.reads.includes('trip')) choices.push({ key: 'DATES', meaning: '以出发地、目的地与日期开头',
+        text: `已登记的行程从${trip.fromCity}到${trip.toCity}，日期为 ${trip.startDate} 至 ${trip.endDate}。你可以打开行程查看预订和返程的最新记录。` });
+      if (effectivePlan.reads.includes('budget')) {
+        const remaining = trip.budgetFen - trip.estimatedFen;
+        choices.push({ key: 'BUDGET', meaning: '解释预计费用和批准预算当前差额',
+          text: `预计费用 ${yuan(trip.estimatedFen)}，批准预算 ${yuan(trip.budgetFen)}。${remaining < 0 ? '预计超出 ' + yuan(-remaining) : '尚有 ' + yuan(remaining) + ' 的行程预算空间'}。` });
+      }
+    }
+    if (progressView && progressItems) {
+      if (progressItems.length) choices.push(
+        { key: 'TODO', meaning: '优先说明本人待办',
+          text: `本次列出待你处理 ${progressItems.filter(({ group }) => group === 'mine').length} 项，正在等待处理 ${progressItems.filter(({ group }) => group === 'waiting').length} 项。可从卡片查看每项的下一步。` },
+        { key: 'WAITING', meaning: '优先说明等待审核的单据',
+          text: `本次列出 ${progressItems.filter(({ group }) => group === 'waiting').length} 项正在等待处理的记录。卡片中的状态和最近变化来自单据回执。` },
+      );
+      else choices.push({ key: 'EMPTY', meaning: '说明当前没有进度条目', text: '当前没有可列出的差旅待办或报销进度。' });
+    }
+    const plain = !effectivePlan.reads.length && ['greet', 'office', 'redirect', 'plan', 'clarify'].includes(effectivePlan.goal);
+    const output = publicAssistantOutput((delta) => {
+      if (signal.aborted || !advanceRun(db, identity, runId, [{ type: 'message.delta', payload: { messageId: replyId, delta } }],
+        { expectedRevision: revision })) return false;
+      notifications.emit(runId);
+      return true;
+    });
     let baseline: TripFixture | null = null;
-    const result = await runTripHarness(latestUserText, {
+    let policyCallGroup = 0;
+    const result = await runTripHarness(promptText, {
       readTrip: (_toolSignal, requestedTripId) => {
         const active = readRun(db, identity, runId).snapshot;
         if (!trip || active.revision !== revision || active.status !== 'running') return null;
@@ -210,12 +388,14 @@ export function queueTripRun(db: DatabaseSync, identity: Identity, runId: string
         if (policyInput.serviceDate) parts.push(policyInput.serviceDate);
         if (policyInput.checkOut) parts.push(`入住 ${policyInput.serviceDate ?? ''} 退房 ${policyInput.checkOut}`);
         if (policyInput.cityTier) parts.push(`${policyInput.cityTier === 1 ? '一线' : policyInput.cityTier === 2 ? '二线' : ''}城市`);
+        // 只读制度检索按当前授权的行程补全城市与日期，避免同一句混合问题因缺少城市被要求补充。
+        if (trip) parts.push(trip.toCity, trip.startDate);
         const answer = await answerPolicy(
           db,
           identity,
           parts.join(' '),
           snapshot.policySnapshotId,
-          { live: false, apiKey: '', workspace: '' },
+          { ...(turn.policyConfig ?? { live: false, apiKey: '', workspace: '' }), onCall: studioTrace(onCall, runId, revision, String(++policyCallGroup)) },
           toolSignal,
           () => {},
         );
@@ -224,6 +404,7 @@ export function queueTripRun(db: DatabaseSync, identity: Identity, runId: string
           coverage: answer.level,
           summary: answer.text,
           refs: answer.refs.slice(0, 20),
+          retrievalSource: answer.retrievalSource,
         };
       },
     }, signal, (event) => {
@@ -243,6 +424,13 @@ export function queueTripRun(db: DatabaseSync, identity: Identity, runId: string
       constraints,
       prior: previousTrial ?? checkpoint?.prior ?? facts?.prior,
       context,
+      plan: effectivePlan,
+      callsUsed: semantic?.attempts,
+      verifiedFacts: cards.length ? cards.map((event) => event.payload) : undefined,
+      publicChoices: choices,
+      ...(turn.quick ? { quick: turn.quick } : {}),
+      onPublicText: plain ? output.push : undefined,
+      onCall,
       modelConfig: resolvedModelConfig,
       toolContext: {
         tenantId: identity.tenantId,
@@ -258,13 +446,6 @@ export function queueTripRun(db: DatabaseSync, identity: Identity, runId: string
       async trialReady(trial) {
         if (readRun(db, identity, runId).snapshot.revision !== revision || signal.aborted) return;
         readyTrials.set(runId, { trial, revision });
-        // Only a deterministic tool milestone can publish before the final transaction.
-        if (!announced) {
-          announced = advanceRun(db, identity, runId, [
-            { type: 'message.delta', payload: { messageId: introId, delta: intro } },
-          ], { expectedRevision: revision });
-          if (announced) notifications.emit(runId);
-        }
         // The Mock tool keeps its result in flight to exercise a revision arriving during a read.
         if (!isLive && revision === 1) await delay(300, undefined, { signal });
       },
@@ -276,8 +457,10 @@ export function queueTripRun(db: DatabaseSync, identity: Identity, runId: string
     const { outcome, skill, model, tokenEstimates, providerUsage } = result;
     saveTraceContext(db, identity, runId, revision, { ...tokenEstimates,
       historyBefore: history.length ? estimateContextTokens(JSON.stringify(history.map(({ role, text }) => ({ role, text })))) : 0 },
-      providerUsage);
-    const blocks: EventBody[] = [progress('succeeded')];
+      providerUsage && semantic ? { ...providerUsage, totalTokens: providerUsage.totalTokens + semantic.usage.totalTokens,
+        measuredRequests: providerUsage.measuredRequests + semantic.usage.measuredRequests,
+        unmeasuredRequests: providerUsage.unmeasuredRequests + semantic.usage.unmeasuredRequests } : providerUsage);
+    const blocks: EventBody[] = [];
     let text: string;
     let save: (() => void) | undefined;
     if (outcome.kind === 'trial') {
@@ -297,15 +480,17 @@ export function queueTripRun(db: DatabaseSync, identity: Identity, runId: string
           returnDate: schedule.returnDate, meetingDate: schedule.meetingDate, extraNights: schedule.extraNights.length } };
       const coverage = outcome.scenarios.some(({ result }) => result.nodes.policy.status === 'unverified')
         ? (comparison.sources.length ? 'partial' : 'unsupported') : 'supported';
+      const trialText = scenarios.every(s => s.excessFen > 0)
+        ? '两个方案都超出批准预算。请核对新增费用，提交后还需财务批准。'
+        : '选择方案可以预览申请。确认提交前，正式行程和项目余额保持不变。';
       blocks.push(
+        { type: 'message.delta', payload: { messageId: replyId, delta: trialText } },
         { type: 'ui.block.upsert', payload: { block: { id: 'trip-change-impact', kind: 'trip_change_impact', schemaVersion: 1, revision, data: impact } } },
         { type: 'ui.block.upsert', payload: { block: { id: 'trip-ab-comparison', kind: 'scenario_compare', schemaVersion: 1, revision, data: { scenarios } } } },
         { type: 'ui.block.upsert', payload: { block: { id: 'trip-policy-evidence', kind: 'policy_evidence', schemaVersion: 1, revision,
           data: { level: coverage, refs: comparison.sources, snapshotId: outcome.policy.snapshotId } } } },
       );
-      text = scenarios.every(s => s.excessFen > 0)
-        ? '两个方案都超出批准预算。请核对新增费用，提交后还需财务批准。'
-        : '选择方案可以预览申请。确认提交前，正式行程和项目余额保持不变。';
+      text = trialText;
       save = () => {
         if (readTripFixture(db, identity, outcome.baseline.tripId)?.version !== outcome.baseline.version
           || (checkpoint && policyHash(checkpoint.baseline) !== policyHash(outcome.baseline))
@@ -315,7 +500,7 @@ export function queueTripRun(db: DatabaseSync, identity: Identity, runId: string
         saveTripComparison(db, comparison);
       };
     } else if (outcome.kind === 'conflict' || outcome.kind === 'missing' || outcome.kind === 'no_trip') {
-      text = outcome.assistantText?.trim() || (outcome.kind === 'conflict' ? '保留原机票与调整后的返程日期冲突。请确认是否允许改签，或提供新的时间要求。'
+      text = (outcome.kind === 'conflict' ? '保留原机票与调整后的返程日期冲突。请确认是否允许改签，或提供新的时间要求。'
         : outcome.kind === 'missing' ? '请告诉我会议延期几天，或提供明确的新会议日期。' : '当前没有可试算的演示行程，请先选择行程。');
       const fields = outcome.kind === 'conflict' ? ['return_ticket'] : outcome.kind === 'missing' ? ['meeting_date'] : ['trip'];
       blocks.push({ type: 'ui.block.upsert', payload: { block: { id: 'trip-clarification', kind: 'missing_information', schemaVersion: 1, revision,
@@ -325,20 +510,51 @@ export function queueTripRun(db: DatabaseSync, identity: Identity, runId: string
     } else if (outcome.kind === 'unavailable') {
       throw new Error(outcome.errorCode ?? 'Trip tool unavailable');
     } else {
-      const first = trip ? `已核对当前演示行程「${trip.title}」。` : '当前没有可核对的演示行程。';
-      text = outcome.assistantText?.trim() || `${first}请告诉我差旅地点、日期或具体变更，我可以帮你梳理要核对的信息。`;
-      if (outcome.policyRefs?.length) {
+      text = plain ? output.finish(outcome.assistantText ?? '') : '';
+      if (outcome.policyResult) {
+        // 混合问题同时在问制度与费用：制度结论取检索结果，费用口径直接取本轮授权读到的行程事实。
+        const yuan = (fen: number) => (fen / 100).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+        const budgetLine = trip && effectivePlan.reads.includes('budget')
+          ? `按当前记录，预计费用 ¥${yuan(trip.estimatedFen)}，批准预算 ¥${yuan(trip.budgetFen)}，剩余 ¥${yuan(trip.budgetFen - trip.estimatedFen)}。`
+          : '';
+        text = `${outcome.policyResult.summary}${budgetLine}`;
         blocks.push({ type: 'ui.block.upsert', payload: { block: {
           id: 'trip-policy-evidence', kind: 'policy_evidence', schemaVersion: 1, revision,
-          data: { level: 'supported', refs: outcome.policyRefs, snapshotId: snapshot.policySnapshotId },
+          data: { level: outcome.policyResult.coverage, refs: outcome.policyResult.refs, snapshotId: outcome.policyResult.snapshotId,
+            retrievalSource: outcome.policyResult.retrievalSource },
         } } });
+      }
+      const choice = choices.find(({ key }) => key === outcome.assistantText?.trim());
+      if (!text) text = progressItems && choice ? choice.text
+        : progressItems ? (progressItems.length ? '已按待你处理、等待审核和近期结果整理。可以从卡片打开原单。' : '当前没有可列出的差旅待办或报销进度。')
+        : origin && effectivePlan.reads.includes('budget') && activeScenarios?.length === 2
+          ? `按原试算，${activeScenarios.map(({ label, totalFen }) => `${label}合计 ¥${(totalFen / 100).toFixed(2)}`).join('，')}，两项价差为 ¥${(Math.abs(activeScenarios[0]!.totalFen - activeScenarios[1]!.totalFen) / 100).toFixed(2)}。展开上方原方案可看各费用明细。`
+          : choice ? choice.text
+            : cards.length ? (choices.find(({ key }) => key === (turn.quick === 'budget' ? 'BUDGET' : 'DATES'))?.text
+              ?? '本轮已读取行程记录。可打开行程核对费用和批准预算。')
+            : outcome.assistantText && !effectivePlan.reads.length ? output.finish(outcome.assistantText)
+              : '本轮没有取得足够的业务记录。可以补充想核对的行程、费用类型或服务日期。';
+    }
+    // 业务正文只使用服务端已核实的事实槽：先落卡片，再按句增量投影，最后整段完成。
+    // 模型自由正文不进入业务通道，避免出现无法核验的数字或结论。
+    if (!plain && outcome.kind !== 'trial') {
+      if (blocks.length && advanceRun(db, identity, runId, blocks, { expectedRevision: revision })) notifications.emit(runId);
+      blocks.length = 0;
+      const chunks = text.split(/(?<=[。！？；])\s*/u).filter((chunk) => chunk.trim());
+      if (chunks.length > 1) {
+        for (const chunk of chunks) {
+          if (signal.aborted) return;
+          if (!advanceRun(db, identity, runId, [{ type: 'message.delta', payload: { messageId: replyId, delta: chunk } }],
+            { expectedRevision: revision })) return;
+          notifications.emit(runId);
+          await delay(40, undefined, { signal });
+        }
       }
     }
     advanceRun(db, identity, runId, [
-      ...(announced ? [{ type: 'message.completed' as const, payload: { messageId: introId, text: intro } }] : []),
-      ...(outcome.kind === 'trial' ? blocks : []),
-      { type: 'message.completed', payload: { messageId: revision === 1 ? `${runId}:reply` : `${runId}:reply:${revision}`, text } },
-      ...(outcome.kind === 'trial' ? [] : blocks),
+      ...(progressSucceeded ? [progressSucceeded] : []),
+      ...blocks,
+      { type: 'message.completed', payload: { messageId: replyId, text } },
       { type: 'run.status', payload: { status: 'succeeded' } },
     ], { expectedRevision: revision, save });
     notifications.emit(runId);
@@ -365,7 +581,10 @@ export function queuePolicyRun(db: DatabaseSync, identity: Identity, runId: stri
     const introId = runId + ':policy-intro';
     const intro = '正在核对适用条款和版本。';
     let announced = false;
-    const answer = await answerPolicy(db, identity, question, snapshot.policySnapshotId, config, signal, (stage) => {
+    const onCall = studioTrace((observation) => recordTraceCall(db, identity, {
+      runId, branchId: snapshot.branchId, revision: snapshot.revision, resourceKind: 'policy', observation,
+    }), runId, snapshot.revision, 'answer');
+    const answer = await answerPolicy(db, identity, question, snapshot.policySnapshotId, { ...config, onCall }, signal, (stage) => {
       if (signal.aborted) return;
       advanceRun(db, identity, runId, [
         { type: 'retrieval.stage', payload: stage },
@@ -379,7 +598,8 @@ export function queuePolicyRun(db: DatabaseSync, identity: Identity, runId: stri
     advanceRun(db, identity, runId, [
       ...(announced ? [{ type: 'message.completed' as const, payload: { messageId: introId, text: intro } }] : []),
       { type: 'ui.block.upsert', payload: { block: { id: 'policy-evidence', kind: 'policy_evidence', schemaVersion: 1,
-        revision: snapshot.revision, data: { level: answer.level, refs: answer.refs, snapshotId: answer.snapshotId } } } },
+        revision: snapshot.revision, data: { level: answer.level, refs: answer.refs, snapshotId: answer.snapshotId,
+          retrievalSource: answer.retrievalSource } } } },
       ...(answer.missing.length ? [{ type: 'ui.block.upsert' as const, payload: { block: {
         id: 'policy-missing', kind: 'missing_information' as const, schemaVersion: 1 as const, revision: snapshot.revision,
         data: { fields: answer.missing, message: '请在同一会话补充问题条件。' },

@@ -12,11 +12,19 @@ export const traceStatuses = ['running', 'waiting_approval', 'succeeded', 'faile
 export const TraceFilterSchema = z.strictObject({
   mode: z.enum(traceModes).optional(), kind: z.enum(traceKinds).optional(), status: z.enum(traceStatuses).optional(),
 });
+export const TracePageSchema = TraceFilterSchema.extend({
+  cursor: z.string().max(300).optional(), limit: z.coerce.number().int().min(1).max(60).default(24),
+  since: z.iso.date().optional(), until: z.iso.date().optional(), model: z.string().regex(/^[\w./:-]{1,120}$/).optional(),
+});
+export type TracePageFilter = z.infer<typeof TracePageSchema>;
 export type TraceFilter = z.infer<typeof TraceFilterSchema>;
 export type TraceRun = {
-  runId: string; branchId: string | null; revision: number; kind: typeof traceKinds[number]; mode: typeof traceModes[number];
+  runId: string; sessionId?: string; branchId: string | null; revision: number; kind: typeof traceKinds[number]; mode: typeof traceModes[number];
   status: RunSnapshot['status'] | 'needs_review'; startAt: string; updatedAt: string;
 };
+export type TraceSession = { id: string; title: string; kind: TraceRun['kind']; updatedAt: string; latestRunId: string; mode: TraceRun['mode']; turnCount: number };
+export type TraceTurn = TraceRun & { turnNumber: number; sessionId: string };
+export type TracePage<T> = { items: T[]; total: number; nextCursor: string | null };
 type Anchor = { versionId: string; anchorId: string };
 export type TraceSpanSummary = {
   actionLabel?: string;
@@ -28,10 +36,17 @@ export type TraceSpanSummary = {
 export type TraceSpan = {
   spanId: string; parentSpanId?: string; runId: string; branchId: string | null; revision: number;
   kind: 'travel' | 'policy' | 'steering' | 'trip_calculation' | 'tool' | 'receipt_extraction'
-    | 'filter' | 'lexical' | 'vector' | 'fusion' | 'rerank' | 'coverage' | 'retry';
+    | 'filter' | 'lexical' | 'vector' | 'fusion' | 'rerank' | 'coverage' | 'retry'
+    | 'user_input' | 'llm' | 'render';
   status: TraceRun['status'] | 'superseded' | 'pending' | 'skipped'; startAt: string; endAt?: string; errorCode?: string;
   mode: TraceRun['mode']; provider?: string; fallbackFrom?: string; artifactRefs: Anchor[];
   candidateCount?: number; candidates?: (Anchor & { rank: number })[]; usage?: RetrievalUsage;
+  inputTokens?: number; outputTokens?: number; totalTokens?: number;
+  cacheReadTokens?: number; cacheWriteTokens?: number;
+  firstPublicAt?: string; attempt?: number;
+  firstResponseAt?: string; modelId?: string; stage?: 'understanding' | 'tools' | 'reply' | 'embedding' | 'reranking' | 'vision'; stopReason?: string;
+  usageSource?: 'provider' | 'estimate' | 'unavailable';
+  toolCallId?: string; toolVersion?: string; registryVersion?: string;
   coverage?: 'supported' | 'partial' | 'unsupported' | 'conflicted';
   summary?: TraceSpanSummary;
 };

@@ -71,12 +71,12 @@ onMounted(async () => {
   <UiCard aria-label="住宿费用试算" class="grid min-w-0 gap-3 p-4 text-sm">
     <h3 class="font-semibold">个人住宿试算 · {{ level }} · 当前制度库</h3>
     <form class="grid min-w-0 grid-cols-2 gap-2" @submit.prevent="calculate">
-      <label>城市等级<select v-model.number="tier"><option :value="0">请选择</option><option :value="1">一线</option><option :value="2">二线</option></select></label>
+      <UiChoice v-model="tier" label="城市等级" :options="[{ value: 0, label: '请选择' }, { value: 1, label: '一线' }, { value: 2, label: '二线' }]" />
       <label>住宿晚数<input v-model.number="nights" type="number" min="1" max="366" @input="nights = Number(($event.target as HTMLInputElement).value); checkOut = departure()" /></label>
-      <label>入住日期<input v-model="checkIn" type="date" @change="checkOut = departure()" /></label>
-      <label>离店日期<input v-model="checkOut" type="date" @change="syncCount" /></label>
-      <label>金额口径<select v-model="unit"><option value="night">每晚同价</option><option value="total">住宿总额</option></select></label>
-      <label>住宿金额（元）<input v-model.trim="price" inputmode="decimal" /></label>
+      <UiTravelDate v-model="checkIn" label="入住日期" @change="checkOut = departure()" />
+      <UiTravelDate v-model="checkOut" label="离店日期" :min="checkIn" @change="syncCount" />
+      <UiChoice v-model="unit" inline="toggle" label="金额口径" :options="[{ value: 'night', label: '每晚同价' }, { value: 'total', label: '住宿总额' }]" />
+      <UiMoneyField v-model="price" label="住宿金额（元）" />
       <UiButton class="col-span-2 min-h-11" :disabled="busy || !valid">{{ busy ? '核对中…' : '重新试算' }}</UiButton>
     </form>
     <p v-if="error || !valid" role="status">{{ error || '请补全城市等级、有效入住日期和金额。' }}</p>

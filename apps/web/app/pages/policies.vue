@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { stayLabel } from '@travelflow/shared/assistant';
 import { ArrowLeft, BookOpen, Calculator, Grid3x3, Library, Search, ShieldAlert, ShieldCheck } from 'lucide-vue-next';
+import { TabsList, TabsRoot, TabsTrigger } from 'reka-ui';
 import type { PolicyDocument, PolicyMatrixCell, PolicyMatrixRow, PolicyMatrixView, PolicySimulationResult, PolicyVersion } from '@travelflow/shared/policy';
 import type { Identity } from '@travelflow/shared/protocol';
 import { money, moneyChange } from '~/lib/ui';
@@ -192,39 +193,27 @@ if (import.meta.client) {
       </div>
 
       <div class="flex flex-wrap items-center gap-2">
-        <div class="inline-flex rounded-lg border border-border bg-muted/40 p-0.5 text-xs font-medium" role="tablist" aria-label="制度工作台视图">
-          <button
-            type="button"
-            role="tab"
-            :aria-selected="studioTab === 'matrix'"
-            class="flex items-center gap-1.5 rounded-md px-3 py-1.5 transition-colors"
-            :class="studioTab === 'matrix' ? 'bg-background text-foreground shadow-xs' : 'text-muted-foreground hover:text-foreground'"
-            @click="openStudioTab('matrix')"
-          >
-            <Grid3x3 class="size-3.5" aria-hidden="true" />标准矩阵与试算
-          </button>
-          <button
-            type="button"
-            role="tab"
-            :aria-selected="studioTab === 'documents'"
-            class="flex items-center gap-1.5 rounded-md px-3 py-1.5 transition-colors"
-            :class="studioTab === 'documents' ? 'bg-background text-foreground shadow-xs' : 'text-muted-foreground hover:text-foreground'"
-            @click="openStudioTab('documents')"
-          >
-            <BookOpen class="size-3.5" aria-hidden="true" />制度正文与版本变更
-          </button>
-          <button type="button" role="tab" :aria-selected="studioTab === 'knowledge'"
-            class="flex items-center gap-1.5 rounded-md px-3 py-1.5 transition-colors"
-            :class="studioTab === 'knowledge' ? 'bg-background text-foreground shadow-xs' : 'text-muted-foreground hover:text-foreground'"
-            @click="openStudioTab('knowledge')">
-            <Library class="size-3.5" aria-hidden="true" />知识文档
-          </button>
-        </div>
+        <TabsRoot :model-value="studioTab" @update:model-value="openStudioTab($event as StudioTab)">
+          <TabsList class="inline-flex max-w-full flex-wrap rounded-lg border border-border bg-muted/40 p-0.5 text-xs font-medium" aria-label="制度工作台视图">
+            <TabsTrigger value="matrix"
+              class="flex items-center gap-1.5 rounded-md border border-transparent px-3 py-1.5 text-muted-foreground transition-colors hover:text-foreground focus-visible:border-ring focus-visible:outline-none data-[state=active]:border-border data-[state=active]:bg-background data-[state=active]:text-foreground">
+              <Grid3x3 class="size-3.5" aria-hidden="true" />标准矩阵与试算
+            </TabsTrigger>
+            <TabsTrigger value="documents"
+              class="flex items-center gap-1.5 rounded-md border border-transparent px-3 py-1.5 text-muted-foreground transition-colors hover:text-foreground focus-visible:border-ring focus-visible:outline-none data-[state=active]:border-border data-[state=active]:bg-background data-[state=active]:text-foreground">
+              <BookOpen class="size-3.5" aria-hidden="true" />制度正文与版本变更
+            </TabsTrigger>
+            <TabsTrigger value="knowledge"
+              class="flex items-center gap-1.5 rounded-md border border-transparent px-3 py-1.5 text-muted-foreground transition-colors hover:text-foreground focus-visible:border-ring focus-visible:outline-none data-[state=active]:border-border data-[state=active]:bg-background data-[state=active]:text-foreground">
+              <Library class="size-3.5" aria-hidden="true" />知识文档
+            </TabsTrigger>
+          </TabsList>
+        </TabsRoot>
 
-        <div v-if="studioTab === 'documents'" class="relative">
+        <div v-if="studioTab === 'documents'" class="relative w-full sm:w-auto">
           <Search class="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
-          <input v-model="query" type="search" placeholder="筛选制度名称…" aria-label="筛选制度名称"
-            class="h-9 w-44 rounded-lg border border-border bg-background pr-3 pl-8 text-xs outline-none focus-visible:ring-1 focus-visible:ring-ring" />
+          <UiInput v-model="query" type="search" placeholder="筛选制度名称…" aria-label="筛选制度名称"
+            class="h-9 w-full rounded-lg border border-border bg-background pr-3 pl-8 text-xs outline-none focus:border-ring sm:w-44" />
         </div>
         <button v-if="studioTab === 'documents'" type="button" class="h-9 rounded-lg border px-3 text-xs font-medium transition-colors"
           :class="onlyMine ? 'border-primary bg-[var(--coral-soft)] text-primary' : 'border-border text-muted-foreground hover:bg-muted'"
@@ -280,50 +269,19 @@ if (import.meta.client) {
             </div>
           </div>
 
-          <div class="grid min-w-0 grid-cols-2 gap-3 text-xs sm:grid-cols-3">
+          <div class="grid min-w-0 grid-cols-1 gap-3 text-xs sm:grid-cols-2 md:grid-cols-3">
+            <UiChoice v-model="simForm.category" label="费用类目" :options="[{ value: 'hotel', label: '酒店住宿' }, { value: 'meal', label: '餐补 / 招待' },
+              { value: 'taxi', label: '市内打车' }, { value: 'flight', label: '民航客机' }, { value: 'rail', label: '高铁动车' }]" />
+            <UiChoice v-if="simForm.category === 'hotel'" v-model="simForm.cityTier" label="城市等级"
+              :options="[{ value: 1, label: '一线城市' }, { value: 2, label: '二线城市' }]" />
+            <UiChoice v-else-if="simForm.category === 'meal'" v-model="simForm.subcategory" label="子类目"
+              :options="[{ value: 'meal', label: '日常餐补' }, { value: 'entertainment', label: '商务招待' }]" />
+            <UiChoice v-model="simForm.level" label="员工职级" :options="[{ value: 'P3', label: 'P3–P4' }, { value: 'P5', label: 'P5–P6' }, { value: 'P7', label: 'P7–P8' }]" />
+            <UiTravelDate v-model="simForm.serviceDate" :label="simForm.category === 'hotel' ? '入住日期' : '发生日期'" />
+            <UiTravelDate v-if="simForm.category === 'hotel'" v-model="simForm.checkOut" :min="simForm.serviceDate" label="离店日期" />
             <label class="grid min-w-0 gap-1">
-              <span class="text-muted-foreground">费用类目</span>
-              <select v-model="simForm.category" class="h-9 w-full min-w-0 rounded-lg border border-border bg-background px-2.5 font-medium">
-                <option value="hotel">酒店住宿</option>
-                <option value="meal">餐补 / 招待</option>
-                <option value="taxi">市内打车</option>
-                <option value="flight">民航客机</option>
-                <option value="rail">高铁动车</option>
-              </select>
-            </label>
-            <label v-if="simForm.category === 'hotel'" class="grid min-w-0 gap-1">
-              <span class="text-muted-foreground">城市等级</span>
-              <select v-model.number="simForm.cityTier" class="h-9 w-full min-w-0 rounded-lg border border-border bg-background px-2.5 font-medium">
-                <option :value="1">一线城市</option>
-                <option :value="2">二线城市</option>
-              </select>
-            </label>
-            <label v-else-if="simForm.category === 'meal'" class="grid min-w-0 gap-1">
-              <span class="text-muted-foreground">子类目</span>
-              <select v-model="simForm.subcategory" class="h-9 w-full min-w-0 rounded-lg border border-border bg-background px-2.5 font-medium">
-                <option value="meal">日常餐补</option>
-                <option value="entertainment">商务招待</option>
-              </select>
-            </label>
-            <label class="grid min-w-0 gap-1">
-              <span class="text-muted-foreground">员工职级</span>
-              <select v-model="simForm.level" class="h-9 w-full min-w-0 rounded-lg border border-border bg-background px-2.5 font-medium">
-                <option value="P3">P3–P4</option>
-                <option value="P5">P5–P6</option>
-                <option value="P7">P7–P8</option>
-              </select>
-            </label>
-            <label class="grid min-w-0 gap-1">
-              <span class="text-muted-foreground">{{ simForm.category === 'hotel' ? '入住日期' : '发生日期' }}</span>
-              <input v-model="simForm.serviceDate" type="date" class="h-9 w-full min-w-0 rounded-lg border border-border bg-background px-2.5 tabular-nums" />
-            </label>
-            <label v-if="simForm.category === 'hotel'" class="grid min-w-0 gap-1">
-              <span class="text-muted-foreground">离店日期</span>
-              <input v-model="simForm.checkOut" type="date" class="h-9 w-full min-w-0 rounded-lg border border-border bg-background px-2.5 tabular-nums" />
-            </label>
-            <label class="grid min-w-0 gap-1">
-              <span class="text-muted-foreground">申报总额 (元)</span>
-              <input v-model.number="simForm.amountYuan" type="number" min="0" step="10" class="h-9 w-full min-w-0 rounded-lg border border-border bg-background px-2.5 tabular-nums" />
+              <span class="font-medium text-muted-foreground">申报总额 (元)</span>
+              <input v-model.number="simForm.amountYuan" type="number" min="0" step="10" class="min-h-11 w-full min-w-0 rounded-lg border border-border bg-background px-2.5 text-sm tabular-nums outline-none focus:border-ring sm:min-h-9" />
             </label>
           </div>
 
@@ -401,8 +359,8 @@ if (import.meta.client) {
               { id: 'transport', label: '交通' },
               { id: 'allowance', label: '补贴' },
               { id: 'process', label: '流程' },
-            ] as const" :key="tab.id" type="button" class="rounded-md px-2 py-1 text-xs font-medium transition-colors"
-              :class="group === tab.id ? 'bg-background text-foreground shadow-xs' : 'text-muted-foreground hover:text-foreground'"
+            ] as const" :key="tab.id" type="button" class="rounded-md border px-2 py-1 text-xs font-medium transition-colors focus-visible:border-ring focus-visible:outline-none"
+              :class="group === tab.id ? 'border-border bg-background text-foreground' : 'border-transparent text-muted-foreground hover:text-foreground'"
               @click="group = tab.id">{{ tab.label }}</button>
           </div>
           <nav aria-label="制度目录" class="flex gap-1 overflow-x-auto p-2 lg:grid lg:max-h-[42rem] lg:overflow-y-auto">
@@ -416,7 +374,10 @@ if (import.meta.client) {
               </span>
               <span v-if="item.departmentScoped" class="shrink-0 rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium text-foreground">特则</span>
             </NuxtLink>
-            <p v-if="!families.length" class="px-2.5 py-3 text-xs text-muted-foreground">没有匹配的制度条款</p>
+            <div v-if="!families.length" class="flex flex-wrap items-center gap-2 px-2.5 py-3 text-xs text-muted-foreground">
+              <span>没有匹配的制度条款</span>
+              <UiButton size="sm" variant="outline" @click="query = ''; group = 'all'; onlyMine = false">重置筛选</UiButton>
+            </div>
           </nav>
         </UiCard>
 
