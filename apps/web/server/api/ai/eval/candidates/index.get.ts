@@ -14,16 +14,20 @@ export default aiApi('trace.read', (_event, db, scope) => {
       createdAt: String(r.created_at),
     }));
 
-  const failedTraces = db.prepare(`SELECT span_id, run_id, stage, error_code, start_at
+  const failedTraces = db.prepare(`SELECT span_id, resource_kind, safe_json, start_at
     FROM demo_trace_calls WHERE tenant_id = ? AND status IN ('failed', 'interrupted')
     ORDER BY start_at DESC LIMIT 30`).all(scope.tenantId)
-    .map((r) => ({
-      id: String(r.span_id),
-      sourceKind: 'trace_failure' as const,
-      stage: String(r.stage),
-      errorCode: r.error_code ? String(r.error_code) : 'UNKNOWN',
-      createdAt: String(r.start_at),
-    }));
+    .map((r) => {
+      let parsed: { stage?: string; errorCode?: string } = {};
+      try { parsed = JSON.parse(String(r.safe_json || '{}')) as { stage?: string; errorCode?: string }; } catch { parsed = {}; }
+      return {
+        id: String(r.span_id),
+        sourceKind: 'trace_failure' as const,
+        stage: String(parsed.stage ?? r.resource_kind),
+        errorCode: parsed.errorCode ? String(parsed.errorCode) : 'UNKNOWN',
+        createdAt: String(r.start_at),
+      };
+    });
 
   const promoted = db.prepare(`SELECT id, source_kind, source_id, split, summary_redacted, expected_assertion, created_at
     FROM demo_eval_dev_candidates WHERE tenant_id = ? ORDER BY created_at DESC LIMIT 60`).all(scope.tenantId)

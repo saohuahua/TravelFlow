@@ -18,6 +18,7 @@ const { data: modelsReadiness } = await useAsyncData(
   { watch: [access] },
 );
 
+const showChannels = ref(false);
 const probing = ref(false);
 const probeReport = shallowRef<AiModelsProbeReport | null>(null);
 const probeError = ref('');
@@ -27,6 +28,7 @@ const probeByChannel = computed(() => new Map<string, AiModelProbeChannel>(
 
 async function probeModels() {
   if (probing.value) return;
+  showChannels.value = true;
   probing.value = true;
   probeError.value = '';
   try {
@@ -153,7 +155,7 @@ async function logout() {
       <p v-if="probeError" role="alert" class="text-xs text-[var(--risk)]">{{ probeError }}</p>
 
       <!-- 3-Channel AI Model Readiness Strip (collapsible so Trace queue sits above the fold per U13) -->
-      <details v-if="modelsReadiness && access" class="overflow-hidden rounded-xl border border-border bg-card">
+      <details v-if="modelsReadiness && access" :open="showChannels" class="overflow-hidden rounded-xl border border-border bg-card" @toggle="showChannels = ($event.target as HTMLDetailsElement).open">
         <summary class="flex cursor-pointer list-none flex-wrap items-center justify-between gap-2 px-4 py-2.5 text-xs font-medium text-foreground hover:bg-muted/40">
           <span class="flex items-center gap-2">
             <Cpu class="size-3.5 text-primary" aria-hidden="true" />

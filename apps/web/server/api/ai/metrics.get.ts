@@ -19,13 +19,27 @@ function percentile(sorted: number[], p: number): number | null {
 
 export default aiApi('trace.read', (_event, db, scope) => {
   const since = new Date(Date.now() - 7 * 86_400_000).toISOString();
-  const rows = db.prepare(`SELECT stage, status, error_code, start_at, end_at
+  // demo_trace_calls stores resource_kind and safe_json (stage/errorCode live inside safe_json).
+  const rawRows = db.prepare(`SELECT resource_kind, status, safe_json, start_at, end_at
     FROM demo_trace_calls WHERE tenant_id = ? AND start_at >= ? ORDER BY start_at DESC LIMIT 2000`)
-    .all(scope.tenantId, since) as { stage: string; status: string; error_code: string | null; start_at: string; end_at: string | null }[];
+    .all(scope.tenantId, since) as { resource_kind: string; status: string; safe_json: string; start_at: string; end_at: string | null }[];
 
-  const mapChannel = (stage: string) => {
-    if (stage === 'vision') return 'receipt_vision';
-    if (stage === 'embedding' || stage === 'rerank' || stage === 'retrieval') return 'policy_rag';
+  const rows = rawRows.map((r) => {
+    let parsed: { stage?: string; errorCode?: string } = {};
+    try { parsed = JSON.parse(r.safe_json || '{}') as { stage?: string; errorCode?: string }; } catch { parsed = {}; }
+    return {
+      resourceKind: r.resource_kind,
+      stage: parsed.stage ?? r.resource_kind,
+      status: r.status,
+      errorCode: parsed.errorCode ?? null,
+      start_at: r.start_at,
+      end_at: r.end_at,
+    };
+  });
+
+  const mapChannel = (resourceKind: string, stage: string) => {
+    if (resourceKind === 'receipt' || stage === 'vision') return 'receipt_vision';
+    if (resourceKind === 'policy' || stage === 'embedding' || stage === 'reranking' || stage === 'rerank' || stage === 'retrieval') return 'policy_rag';
     return 'trip_agent';
   };
 
@@ -33,7 +47,7 @@ export default aiApi('trace.read', (_event, db, scope) => {
   const buildBucket = (sourceRows: typeof rows): ChannelStat[] => {
     const channels = ['trip_agent', 'policy_rag', 'receipt_vision'];
     return channels.map((channel) => {
-      const matched = sourceRows.filter((r) => mapChannel(r.stage) === channel);
+      const matched = sourceRows.filter((r) => mapChannel(r.resourceKind, r.stage) === channel);
       const succeeded = matched.filter((r) => r.status === 'succeeded').length;
       const failed = matched.filter((r) => r.status === 'failed' || r.status === 'interrupted').length;
       const latencies = matched
@@ -42,7 +56,7 @@ export default aiApi('trace.read', (_event, db, scope) => {
         .sort((a, b) => a - b);
       const errorCodes: Record<string, number> = {};
       for (const r of matched) {
-        if (r.error_code) errorCodes[r.error_code] = (errorCodes[r.error_code] ?? 0) + 1;
+        if (r.errorCode) errorCodes[r.errorCode] = (errorCodes[r.errorCode] ?? 0) + 1;
       }
       return {
         channel,
