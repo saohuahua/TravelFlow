@@ -4,6 +4,7 @@
   "type": "module",
   "exports": {
     "./probe": "./src/probe.ts",
+    "./concierge/decide": "./src/concierge/decide.ts",
     "./policy/rules": "./src/policy/rules.ts",
     "./policy/sandbox": "./src/policy/sandbox.ts",
     "./policy/retrieval": "./src/policy/retrieval.ts",
