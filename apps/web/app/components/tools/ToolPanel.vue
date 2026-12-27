@@ -50,8 +50,10 @@ const precheckGaps = computed(() =>
   (precheck.value?.events ?? []).filter((ev) => ev.missing.length > 0 || ev.conflicts.length > 0),
 );
 
-async function load() {
-  loading.value = true; error.value = ''; message.value = '';
+async function load(silent = false) {
+  if (!silent) loading.value = true;
+  error.value = '';
+  if (!silent) message.value = '';
   try {
     if (props.tool.key === 'policy') {
       allowances.value = await $fetch<EmployeeAllowances>('/api/me/allowances');
@@ -102,7 +104,7 @@ async function retryAttachment(file: ReceiptAttachment) {
   }
 }
 
-watch(() => [props.tool.key, props.trip?.id], load, { immediate: true });
+watch(() => [props.tool.key, props.trip?.id], () => { void load(); }, { immediate: true });
 
 async function copyText(value: string, label: string) {
   message.value = '';
@@ -215,7 +217,7 @@ const missingEntries = computed(() => progress.value?.mine.filter((entry) => /è¡
 
       <template v-else-if="tool.key === 'wallet' && trip">
         <div class="grid gap-4">
-          <ToolsSmartWallet :trips="props.trips?.length ? props.trips : [trip]" :default-trip-id="trip.id" @assigned="load" />
+          <ToolsSmartWallet :trips="props.trips?.length ? props.trips : [trip]" :default-trip-id="trip.id" @assigned="load(true)" />
           <div class="grid gap-3 border-t border-border pt-3.5">
             <div class="flex flex-wrap items-center justify-between gap-2">
               <h3 class="text-xs font-semibold text-foreground">

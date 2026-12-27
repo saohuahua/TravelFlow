@@ -8,7 +8,8 @@ useHead({ title: '企业差标与制度配置' });
 
 const request = useRequestFetch();
 const { data, error, refresh } = await useAsyncData('tenant-config-admin', () =>
-  request<{ config: TenantConfigView; audit: { id: string; version: number; actorId: string; diffSummary: string; createdAt: string }[]; canEdit: boolean }>('/api/tenant/config'));
+  request<{ config: TenantConfigView; audit: { id: string; version: number; actorId: string; diffSummary: string; createdAt: string }[]; canEdit: boolean }>('/api/tenant/config'),
+{ getCachedData: () => undefined });
 if (errorStatus(error.value) === 401) await navigateTo('/auth?next=/settings');
 
 const form = reactive({
@@ -160,7 +161,7 @@ async function save() {
 
       <form v-if="data?.canEdit" class="grid gap-5" @submit.prevent="save">
         <UiCard class="grid gap-3 p-5 text-sm">
-          <h2 class="font-semibold">1. 公司开票抬头（实时联动闪亮抬头卡与二维码）</h2>
+          <h2 class="font-semibold">1. 公司开票抬头（实时联动开票信息卡与二维码）</h2>
           <div class="grid gap-3 sm:grid-cols-2">
             <label class="grid gap-1 text-xs text-muted-foreground">企业名称<UiInput v-model="form.companyName" required /></label>
             <label class="grid gap-1 text-xs text-muted-foreground">纳税人识别号<UiInput v-model="form.taxId" required class="font-mono" /></label>

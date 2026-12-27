@@ -28,8 +28,8 @@ function returnPath(accountId: string) {
   if (typeof target !== 'string' || !target.startsWith('/') || target.startsWith('//')) return defaultPath;
   const url = new URL(target, 'https://workstation.invalid');
   if (url.origin !== 'https://workstation.invalid') return defaultPath;
-  const allowed = engineer ? url.pathname === '/ai' : finance ? /^\/finance(?:\/cases\/[\w-]+)?$/.test(url.pathname)
-    : ['/home', '/agent', '/ask', '/trips', '/profile', '/policies', '/tools'].includes(url.pathname) || /^\/trips\/[\w-]+$/.test(url.pathname);
+  const allowed = engineer ? url.pathname === '/ai' : finance ? (/^\/finance(?:\/cases\/[\w-]+)?$/.test(url.pathname) || ['/settings', '/approvals'].includes(url.pathname))
+    : ['/home', '/agent', '/ask', '/trips', '/profile', '/policies', '/tools', '/approvals'].includes(url.pathname) || /^\/trips\/[\w-]+$/.test(url.pathname);
   if (!allowed) return defaultPath;
   return `${url.pathname}${url.search}`;
 }
