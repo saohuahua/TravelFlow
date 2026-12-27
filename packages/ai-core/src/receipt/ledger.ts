@@ -54,7 +54,9 @@ export function computeSettlementSplit(events: readonly ReceiptEvent[]): Settlem
 }
 
 export function buildReceiptLedger(attachments: readonly ReceiptAttachment[], corrections: readonly ReceiptCorrection[],
-  confirmations: Readonly<Record<string, string>>, paymentOverrides: Readonly<Record<string, PaymentMethod>> = {}): ReceiptLedger {
+  confirmations: Readonly<Record<string, string>>, paymentOverrides: Readonly<Record<string, PaymentMethod>> = {},
+  options: { requirePairedTaxiSheet?: boolean } = {}): ReceiptLedger {
+  const requirePairedTaxiSheet = options.requirePairedTaxiSheet ?? true;
   const correctionsById = new Map(corrections.map((item) => [item.attachmentId, item]));
   const replacedIds = findRedOffsetReplacedIds(attachments);
   const evidence: Evidence[] = attachments.map((item) => {
@@ -127,16 +129,18 @@ export function buildReceiptLedger(attachments: readonly ReceiptAttachment[], co
     if (category === 'flight' && !unique.some(({ fact }) => fact?.kind === 'flight_itinerary')) missing.push('flight_itinerary');
     if (category === 'hotel' && !unique.some(({ fact }) => fact?.kind === 'hotel_invoice')) missing.push('hotel_invoice');
 
-    // PairedDocumentRule: aggregated ride-hailing e-invoice requires matching itinerary_sheet
+    // PairedDocumentRule: aggregated ride-hailing e-invoice requires matching itinerary_sheet (governed by tenant config)
     let pairStatus: ReceiptEvent['pairStatus'] = 'not_required';
     if (category === 'taxi' && isAggregatedTaxiReceipt({ name: anchorMeta?.name, sourceKind: anchorMeta?.sourceKind, subtype: anchorMeta?.subtype, fact })) {
       const hasSheet = unique.some(({ fact: m }) => m?.kind === 'itinerary_sheet'
         && (!m.serviceDate || !fact.serviceDate || m.serviceDate === fact.serviceDate)
         && (m.amountFen === undefined || fact.amountFen === undefined || m.amountFen === fact.amountFen));
       if (hasSheet) pairStatus = 'complete';
-      else {
+      else if (requirePairedTaxiSheet) {
         pairStatus = 'incomplete_pair';
         missing.push('INCOMPLETE_PAIR');
+      } else {
+        pairStatus = 'not_required';
       }
     }
 

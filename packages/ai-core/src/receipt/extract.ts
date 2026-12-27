@@ -26,7 +26,7 @@ const labels = new Map<string, Field>([
   ['票据号码', 'documentRef'], ['发票号码', 'documentRef'], ['document ref', 'documentRef'],
   ['支付流水号', 'paymentRef'], ['payment ref', 'paymentRef'],
   ['线路', 'route'], ['route', 'route'],
-  ['子类型', 'subtype'], ['subtype', 'subtype'],
+  ['子类型', 'subtype'], ['票据子类型', 'subtype'],
   ['结算方式', 'paymentMethod'], ['支付方式', 'paymentMethod'],
 ]);
 
