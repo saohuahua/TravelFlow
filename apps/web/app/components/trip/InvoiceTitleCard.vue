@@ -31,7 +31,7 @@ async function copyTaxId() {
     <div class="flex flex-wrap items-start justify-between gap-3">
       <div class="min-w-0 flex-1 grid gap-1.5">
         <div class="flex items-center gap-2">
-          <span class="rounded bg-primary px-1.5 py-0.5 text-[10px] font-semibold text-white">闪亮抬头卡</span>
+          <span class="rounded bg-primary px-1.5 py-0.5 text-[10px] font-semibold text-white">开票信息</span>
           <span class="inline-flex items-center gap-1 text-[11px] text-muted-foreground sm:hidden">
             <Sun class="size-3" aria-hidden="true" />开票时建议调高屏幕亮度
           </span>

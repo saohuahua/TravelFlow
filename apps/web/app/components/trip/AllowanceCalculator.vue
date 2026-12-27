@@ -2,7 +2,7 @@
 import type { AllowanceBreakdown } from '@travelflow/shared/receipt';
 import { errorPayload, money } from '~/lib/ui';
 
-const props = defineProps<{ tripId: string; startDate: string; endDate: string; initial?: AllowanceBreakdown | null; locked?: boolean }>();
+const props = defineProps<{ tripId: string; startDate: string; endDate: string; initial?: AllowanceBreakdown | null; defaultDailyRateFen?: number; locked?: boolean }>();
 const emit = defineEmits<{ saved: [breakdown: AllowanceBreakdown] }>();
 
 const startDatePart = ref((props.initial?.startAt ?? `${props.startDate}T09:00`).slice(0, 10));
@@ -11,7 +11,7 @@ const endDatePart = ref((props.initial?.endAt ?? `${props.endDate}T18:00`).slice
 const endTimePart = ref((props.initial?.endAt ?? `${props.endDate}T18:00`).slice(11, 16) || '18:00');
 const startAt = computed(() => `${startDatePart.value}T${startTimePart.value || '09:00'}`);
 const endAt = computed(() => `${endDatePart.value}T${endTimePart.value || '18:00'}`);
-const dailyRateYuan = ref(String(((props.initial?.dailyRateFen ?? 10_000) / 100).toFixed(0)));
+const dailyRateYuan = ref(String(((props.initial?.dailyRateFen ?? props.defaultDailyRateFen ?? 10_000) / 100).toFixed(0)));
 const hostedDates = ref<Record<string, { breakfast: boolean; lunch: boolean; dinner: boolean }>>({});
 const busy = ref(false);
 const failure = ref('');

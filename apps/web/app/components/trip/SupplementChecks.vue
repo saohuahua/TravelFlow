@@ -20,7 +20,6 @@ const names = computed(() => new Map(props.ledger.attachments.map(a => [a.id,a.n
       <p v-if="check.state === 'ambiguous' && check.eventId">请核对原件、关联及冲突，并确认对应费用。</p>
     </div>
     <p class="text-xs text-muted-foreground">仅作核对提示，最终以财务审核为准。</p>
-    <UiButton v-if="!finance && embedded && checks.some(c => c.state !== 'matched')" type="button" variant="ghost" size="sm" class="justify-self-start px-0 text-primary" @click="emit('upload')">补充凭证 →</UiButton>
-    <a v-else-if="!finance && checks.some(c => c.state !== 'matched')" href="#receipt-upload" class="inline-flex min-h-10 items-center text-primary">补充凭证 →</a>
+    <UiButton v-if="!finance && checks.some(c => c.state !== 'matched')" type="button" variant="ghost" size="sm" class="min-h-10 justify-self-start px-0 text-primary" @click="emit('upload')">补充凭证 →</UiButton>
   </section>
 </template>

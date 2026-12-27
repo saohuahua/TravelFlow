@@ -39,9 +39,9 @@ function printCover() {
 
 <template>
   <div class="grid gap-2">
-    <div class="no-print flex flex-wrap items-center gap-2">
-      <UiInput v-model="optionalMemo" maxlength="120" placeholder="可选：1 句话出差备忘（非必填，打印于封面底部）" class="min-w-0 flex-1 text-xs" />
-      <UiButton size="sm" variant="outline" @click="printCover">
+    <div class="no-print flex flex-col gap-2 sm:flex-row sm:items-center">
+      <UiInput v-model="optionalMemo" maxlength="120" placeholder="可选：1 句话出差备忘（打印于封面底部）" class="min-w-0 flex-1 text-xs" />
+      <UiButton size="sm" variant="outline" class="shrink-0 justify-center" @click="printCover">
         <Printer class="size-3.5" aria-hidden="true" />打印贴票封面
       </UiButton>
     </div>

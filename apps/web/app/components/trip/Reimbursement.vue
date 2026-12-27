@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { receiptKindLabels, reimbursementStatusLabels, returnReasonLabels, type ReceiptPrecheck, type ReimbursementDetail } from '@travelflow/shared/receipt';
-import { money, moneyChange } from '~/lib/ui';
+import { money, moneyChange, scrollToWithHeaderOffset } from '~/lib/ui';
 import { AlertDialogRoot, AlertDialogPortal, AlertDialogOverlay, AlertDialogContent, AlertDialogTitle,
   AlertDialogDescription, AlertDialogCancel } from 'reka-ui';
 
@@ -11,19 +11,28 @@ const request = useRequestFetch();
 const { data, error, refresh } = await useAsyncData(() => `reimbursement-${props.tripId}`,
   () => request<ReimbursementDetail | null>(path.value));
 watch(data, (value) => emit('status', value?.status ?? null), { immediate: true });
-const { busy, failure, write, propose, resolve } = useReimbursementActions(refresh);
+const { busy, verifying, failure, notice, hasUnconfirmed, checkPending, verify, clearNotice, write, propose, resolve } = useReimbursementActions(refresh, {
+  resourceId: () => data.value?.id ?? props.tripId,
+});
+watch(data, (value) => {
+  if (!value) return;
+  const settled = !value.pendingAction;
+  checkPending('action.create', value.id, Boolean(value.pendingAction) || ['submitted', 'in_review', 'resubmitted', 'approved'].includes(value.status), reimbursementStatusLabels[value.status]);
+  if (settled) checkPending('reimbursement.write', value.id, true, reimbursementStatusLabels[value.status]);
+}, { immediate: true });
 const requiresRefresh = computed(() => Boolean(props.precheck && data.value?.status === 'draft' && props.precheck.version !== data.value.snapshot.precheck.version));
 const route = useRoute();
 const previewOpen = ref(false);
 const proposed = ref<{ resubmit: boolean; version: number; evidence: string }>();
 watch([() => props.precheck?.attachments.length, () => route.hash], ([count, hash]) => {
-  if (!props.embedded && count && hash === '#reimbursement') document.getElementById('reimbursement')?.scrollIntoView({ block:'center' });
-}, { flush:'post' });
+  if (!props.embedded && count && hash === '#reimbursement') {
+    nextTick(() => scrollToWithHeaderOffset(document.getElementById('reimbursement')));
+  }
+}, { flush: 'post' });
 const supplements = useTemplateRef('supplements');
 watch([supplements, () => route.hash], ([element, hash]) => {
   if (!props.embedded && element && hash === '#supplements') {
-    element.focus();
-    element.scrollIntoView({ block: 'center' });
+    nextTick(() => scrollToWithHeaderOffset(element, element));
   }
 }, { flush: 'post' });
 const editedSinceReturn = computed(() => Boolean(props.precheck && data.value?.status === 'returned' && props.precheck.version !== data.value.snapshot.precheck.version));
@@ -60,7 +69,7 @@ async function preparePreview() {
     <div class="flex flex-wrap items-center justify-between gap-2">
       <h2 class="font-semibold">行程报销</h2>
       <span v-if="data" class="rounded bg-muted px-2 py-0.5 text-xs font-medium text-foreground">
-        {{ reimbursementStatusLabels[data.status] }} · 快照 {{ data.snapshot.number }}
+        {{ reimbursementStatusLabels[data.status] }} · 第 {{ data.snapshot.number }} 版
       </span>
     </div>
 
@@ -69,19 +78,19 @@ async function preparePreview() {
     <div v-if="error" class="flex gap-2">暂时无法读取报销单<UiButton variant="outline" @click="refresh()">重试</UiButton></div>
     <template v-else-if="data">
       <div class="flex items-baseline justify-between gap-2 border-t border-border pt-3 tabular-nums">
-        <span class="text-muted-foreground">快照确认金额</span>
+        <span class="text-muted-foreground">{{ data.status === 'draft' ? '本次核对金额' : data.status === 'approved' ? '审批通过金额' : '上次送审金额' }}</span>
         <strong class="text-base">{{ money(data.snapshot.precheck.totalFen) }}</strong>
       </div>
       <details v-if="data.status === 'approved' && data.snapshot.precheck.reconciliation">
-        <summary class="min-h-10 cursor-pointer py-2 text-primary">查看已批准报销快照对账</summary>
+        <summary class="min-h-10 cursor-pointer py-2 text-primary">查看审批通过时的对账明细</summary>
         <TripReconciliation :ledger="data.snapshot.precheck" frozen />
       </details>
       <p v-if="data.previousSnapshot" class="text-xs text-muted-foreground tabular-nums">
-        较上版快照 {{ data.previousSnapshot.number }} 变化 {{ moneyChange(data.snapshot.precheck.totalFen - data.previousSnapshot.precheck.totalFen) }}
+        较上次提交（第 {{ data.previousSnapshot.number }} 版）变化 {{ moneyChange(data.snapshot.precheck.totalFen - data.previousSnapshot.precheck.totalFen) }}
       </p>
-      <TripSettlementSplitBar v-if="data.snapshot.precheck.settlement" :settlement="data.snapshot.precheck.settlement" />
+      <TripSettlementSplitBar v-if="data.snapshot.precheck.settlement" :settlement="data.snapshot.precheck.settlement" :approved="data.status === 'approved'" />
       <div v-if="precheck.incompletePairCount" role="alert" class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--risk)]/40 bg-[var(--risk-soft)] px-3 py-2 text-xs text-[var(--risk)]">
-        <span>检测到 {{ precheck.incompletePairCount }} 笔聚合打车电子发票缺少匹配行程单，已阻断进入正式提交快照。</span>
+        <span>有 {{ precheck.incompletePairCount }} 笔打车电子发票还缺行程单，补齐后才能提交。</span>
         <UiButton size="sm" variant="outline" @click="emit('goUpload')">补充行程单</UiButton>
       </div>
       <div v-if="data.status === 'returned'" class="grid gap-1.5 rounded-lg border border-[var(--risk)]/30 bg-[#fef2f2]/60 p-3" :id="embedded ? undefined : 'supplements'" ref="supplements" tabindex="-1" aria-label="待补件">
@@ -107,11 +116,16 @@ async function preparePreview() {
           <UiButton type="button" variant="outline" class="min-h-11" :disabled="busy" @click="resolve(data.pendingAction!, 'reject')">取消确认</UiButton>
         </div>
       </div>
-      <div v-else class="flex flex-wrap gap-2">
-        <UiButton v-if="requiresRefresh" class="min-h-11" :disabled="busy || !precheck.totalFen || Boolean(precheck.incompletePairCount)" @click="newDraft">更新草稿快照</UiButton>
-        <UiButton v-else-if="data.status === 'draft'" class="min-h-11" :disabled="busy || Boolean(precheck.incompletePairCount)" @click="preview(false)">{{ embedded ? '预览提交' : '提交报销' }}</UiButton>
-        <UiButton v-else-if="data.status === 'returned'" class="min-h-11" :disabled="busy || !editedSinceReturn || !precheck.totalFen || Boolean(precheck.incompletePairCount)" @click="preview(true)">{{ embedded ? '预览补件提交' : '提交补件' }}</UiButton>
-        <UiButton v-else-if="!embedded && data.status === 'approved' && precheck.totalFen" class="min-h-11" :disabled="busy" @click="newDraft">为新费用建草稿</UiButton>
+      <div v-else class="grid gap-1.5">
+        <p v-if="data.status === 'returned' && (!editedSinceReturn || !precheck.totalFen || precheck.incompletePairCount)" class="text-xs text-muted-foreground">
+          {{ precheck.incompletePairCount ? '请先补齐缺少的打车行程单后再提交。' : !editedSinceReturn ? '请先补充并核对凭证后再提交补件。' : '至少需确认一笔费用后才能提交。' }}
+        </p>
+        <div class="flex flex-wrap gap-2">
+          <UiButton v-if="requiresRefresh" class="min-h-11" :disabled="busy || !precheck.totalFen || Boolean(precheck.incompletePairCount)" @click="newDraft">更新报销草稿</UiButton>
+          <UiButton v-else-if="data.status === 'draft'" class="min-h-11" :disabled="busy || Boolean(precheck.incompletePairCount)" @click="preview(false)">{{ embedded ? '预览提交' : '提交报销' }}</UiButton>
+          <UiButton v-else-if="data.status === 'returned'" class="min-h-11" :disabled="busy || !editedSinceReturn || !precheck.totalFen || Boolean(precheck.incompletePairCount)" @click="preview(true)">{{ embedded ? '预览补件提交' : '提交补件' }}</UiButton>
+          <UiButton v-else-if="!embedded && data.status === 'approved' && precheck.totalFen" class="min-h-11" :disabled="busy" @click="newDraft">为新费用建草稿</UiButton>
+        </div>
       </div>
     </template>
     <UiButton v-else class="min-h-11 justify-self-start" :disabled="busy || !precheck.totalFen || Boolean(precheck.incompletePairCount)" @click="newDraft">{{ embedded ? '保存报销草稿' : '创建报销草稿' }}</UiButton>
@@ -119,6 +133,13 @@ async function preparePreview() {
       <span>已固化 · 单据 <code class="font-mono text-xs">{{ data.id.slice(-8) }}</code> · {{ reimbursementStatusLabels[data.status] }}。{{ data.status === 'approved' ? '可查看审批回执。' : '下一步由审批链处理。' }}</span>
       <span class="rounded border border-[var(--success)]/40 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[var(--success)]">已存证</span>
     </p>
+    <div v-if="notice" role="status" class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-muted/40 px-3 py-2 text-xs">
+      <span>{{ notice }}</span>
+      <div class="flex flex-wrap gap-1.5">
+        <UiButton v-if="hasUnconfirmed" size="sm" variant="outline" :disabled="verifying" @click="verify">重新核实</UiButton>
+        <UiButton size="sm" variant="ghost" @click="clearNotice">知道了</UiButton>
+      </div>
+    </div>
     <p v-if="failure" role="alert" class="text-[var(--risk)]">{{ failure }}</p>
     <AlertDialogRoot v-model:open="previewOpen">
       <AlertDialogPortal>

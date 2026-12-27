@@ -190,26 +190,39 @@ function saveFields() {
     route: routeName.value || undefined,
   } });
 }
+const hasPendingExpenses = computed(() => {
+  const d = data.value;
+  if (!d) return false;
+  return d.events.some(e => e.status !== 'confirmed') || d.unlinked.length > 0 || d.warnings.length > 0 || Boolean(d.incompletePairCount);
+});
+const totalSummaryLabel = computed(() => {
+  const d = data.value;
+  if (!d) return '';
+  if (d.totalFen === 0 && hasPendingExpenses.value) return '待核对（已确认 ¥0）';
+  return `已确认可报 ${money(d.totalFen)}`;
+});
 </script>
 
 <template>
   <UiCard as="section" aria-label="费用时间线与预检" class="grid gap-4 p-4 sm:p-5">
     <div class="flex flex-wrap items-center justify-between gap-2">
       <div>
-        <h2 class="text-sm font-semibold">费用时间线与预检</h2>
-        <p v-if="data" class="mt-0.5 text-xs text-muted-foreground">按日期聚合多凭证事件，阻断缺件与孤立票据</p>
+        <h2 class="text-sm font-semibold">费用与凭证核对</h2>
+        <p v-if="data" class="mt-0.5 text-xs text-muted-foreground">按日期合并同一笔消费的多份材料，缺件与未关联凭证暂不计入</p>
       </div>
-      <p v-if="data" class="text-sm tabular-nums">已确认可报 <strong>{{ money(data.totalFen) }}</strong></p>
+      <p v-if="data" class="text-sm tabular-nums" :class="data.totalFen === 0 && hasPendingExpenses ? 'font-medium text-[var(--pending)]' : ''">
+        <strong>{{ totalSummaryLabel }}</strong>
+      </p>
     </div>
 
     <UiComplianceMeter v-if="data && (data.events.length || data.totalFen > 0)"
-      label="可报总额对照" :actual-fen="data.totalFen" :budget-fen="data.budget.tripBudgetFen" compact />
+      label="可报总额对照" :actual-fen="data.totalFen" :budget-fen="data.budget.tripBudgetFen" :pending-review="hasPendingExpenses" compact />
 
     <div v-if="error" class="flex gap-2 text-sm">无法读取预检<UiButton variant="outline" @click="refresh()">重试</UiButton></div>
     <template v-else-if="data">
       <TripSettlementSplitBar v-if="data.settlement && (data.events.length || data.settlement.totalCompanyCostFen > 0)" :settlement="data.settlement" />
       <div v-if="data.incompletePairCount" role="alert" class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--risk)]/40 bg-[var(--risk-soft)] px-3 py-2 text-xs text-[var(--risk)]">
-        <span>{{ data.incompletePairCount }} 笔聚合打车电子发票缺少匹配行程单（INCOMPLETE_PAIR），已阻断提交。</span>
+        <span>有 {{ data.incompletePairCount }} 笔打车电子发票还缺行程单，补齐后才能提交。</span>
         <UiButton size="sm" variant="outline" @click="emit('goUpload')">补充行程单</UiButton>
       </div>
       <div class="flex flex-wrap gap-2">
@@ -217,7 +230,7 @@ function saveFields() {
         <UiButton type="button" size="sm" variant="outline" @click="allowanceOpen = !allowanceOpen">{{ allowanceOpen ? '收起津贴计算' : '出差津贴按天计算' }}</UiButton>
       </div>
       <div v-if="billOpen" class="grid gap-2 rounded-xl border border-border bg-muted/25 p-3 text-xs">
-        <p class="font-medium text-foreground">微信 / 支付宝账单模糊配对（金额 + 日期 ±1 天）</p>
+        <p class="font-medium text-foreground">微信 / 支付宝账单匹配（按金额与日期 ±1 天）</p>
         <UiTextarea v-model="billText" rows="2" placeholder="每行一笔，例：2026-12-02 滴滴出行 -60.00 微信支付" class="min-h-14" />
         <UiButton size="sm" class="justify-self-start" :disabled="busy || !billText.trim()" @click="importBills">解析并匹配</UiButton>
         <ul v-if="data.billSuggestions?.length" class="grid gap-1 border-t border-border pt-2">
@@ -227,7 +240,7 @@ function saveFields() {
           </li>
         </ul>
       </div>
-      <TripAllowanceCalculator v-if="allowanceOpen" :trip-id="tripId" :start-date="data.events[0]?.date ?? '2026-12-01'" :end-date="data.events.at(-1)?.date ?? '2026-12-03'" :initial="data.allowance" :locked="locked" @saved="refresh()" />
+      <TripAllowanceCalculator v-if="allowanceOpen" :trip-id="tripId" :start-date="data.events[0]?.date ?? '2026-12-01'" :end-date="data.events.at(-1)?.date ?? '2026-12-03'" :initial="data.allowance" :default-daily-rate-fen="data.defaultDailyAllowanceFen" :locked="locked" @saved="refresh()" />
       <p v-if="statusMsg" role="status" class="rounded-lg bg-[var(--success-soft)] px-3 py-2 text-xs text-[var(--success)]">{{ statusMsg }}</p>
       <TripReconciliation v-if="data.attachments.length || data.reconciliation?.baselineFen != null" :ledger="data" />
       <ol v-if="data.events.length" class="relative grid gap-3 border-l-2 border-border pl-4">

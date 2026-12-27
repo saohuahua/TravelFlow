@@ -3,8 +3,8 @@ import { Camera, FileUp, Paperclip, X } from 'lucide-vue-next';
 import { invoiceSourceKindLabels, receiptKindLabels, type ReceiptAttachment } from '@travelflow/shared/receipt';
 import { money } from '~/lib/ui';
 
-const props = defineProps<{ tripId: string; locked?: boolean; embedded?: boolean; initialFiles?: File[] }>();
-const emit = defineEmits<{ changed: []; uploaded: [items: ReceiptAttachment[]]; pending: [value: boolean]; busy: [value: boolean] }>();
+const props = defineProps<{ tripId: string; locked?: boolean; embedded?: boolean; initialFiles?: File[]; targetHint?: string; showReturnToSupplements?: boolean }>();
+const emit = defineEmits<{ changed: []; uploaded: [items: ReceiptAttachment[]]; pending: [value: boolean]; busy: [value: boolean]; returnToSupplements: [] }>();
 const port = useTripAttachments(() => props.tripId, { localOnly: props.embedded, onChanged: () => emit('changed') });
 const { path, message, failure, action, failedQueue, retry, retryFailedUpload } = port;
 const { data, error, refresh } = await port.listing;
@@ -75,9 +75,17 @@ async function upload() {
 </script>
 
 <template>
-  <UiCard as="section" aria-label="行程凭证" class="grid gap-4 p-4 sm:p-5">
-    <div class="flex items-center gap-2"><FileUp class="size-4 text-primary" aria-hidden="true" /><h2 class="text-sm font-semibold">行程凭证</h2></div>
-    <p v-if="locked" class="text-xs text-muted-foreground">报销审核中，当前材料只读。退回补件后可继续编辑。</p>
+  <UiCard :id="embedded ? undefined : 'receipt-upload-section'" as="section" aria-label="行程凭证" class="grid gap-4 p-4 sm:p-5">
+    <div class="flex flex-wrap items-center justify-between gap-2">
+      <div class="flex items-center gap-2"><FileUp class="size-4 text-primary" aria-hidden="true" /><h2 class="text-sm font-semibold">上传凭证</h2></div>
+      <UiButton v-if="showReturnToSupplements && !embedded" type="button" variant="ghost" size="sm" class="h-8 min-h-8 px-2 text-xs text-primary" @click="emit('returnToSupplements')">
+        返回补件要求
+      </UiButton>
+    </div>
+    <p v-if="targetHint" role="status" class="rounded-lg border border-[var(--coral-border)] bg-[var(--coral-surface)] px-3 py-2 text-xs font-medium text-primary">
+      {{ targetHint }}
+    </p>
+    <p v-if="locked" class="text-xs text-muted-foreground">审核中，暂不能更改材料。退回补件后可继续上传。</p>
     <form v-else-if="hydrated" class="grid gap-2 text-sm" @submit.prevent="upload" @paste="paste" @dragover.prevent @drop.prevent="add(Array.from($event.dataTransfer?.files ?? []))">
       <label :for="pickerId" class="font-medium" :class="embedded && 'sr-only'">选择凭证文件</label>
       <input :id="pickerId" ref="files" type="file" name="files" accept=".png,.jpg,.jpeg,.pdf,.txt,.xml,.ofd" multiple
@@ -132,6 +140,12 @@ async function upload() {
         </div>
       </li>
     </ul>
-    <p v-else class="text-sm text-muted-foreground">尚未上传凭证。</p>
+    <div v-else class="grid justify-items-center gap-2 rounded-xl border-2 border-dashed border-border bg-muted/20 p-6 text-center text-xs text-muted-foreground"
+      tabindex="0" @paste="paste" @dragover.prevent @drop.prevent="add(Array.from($event.dataTransfer?.files ?? []))">
+      <FileUp class="size-6 text-muted-foreground" aria-hidden="true" />
+      <p class="font-medium text-foreground">拖入发票文件或按 Ctrl/⌘ + V 粘贴截图</p>
+      <p>支持数电 .xml / .ofd / .pdf / PNG / JPEG / TXT · 自动识别来源，仅图片走 VLM</p>
+      <UiButton v-if="!locked" type="button" size="sm" variant="outline" @click="files?.click()">选择文件</UiButton>
+    </div>
   </UiCard>
 </template>
