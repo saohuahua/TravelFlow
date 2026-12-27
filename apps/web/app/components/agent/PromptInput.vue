@@ -3,7 +3,7 @@ import { ArrowUp, Plus, Square } from 'lucide-vue-next';
 import { DropdownMenuContent, DropdownMenuItem, DropdownMenuPortal, DropdownMenuRoot, DropdownMenuSeparator, DropdownMenuTrigger } from 'reka-ui';
 
 const props = withDefaults(defineProps<{ blocked: boolean; pending: boolean; running?: boolean; attachments?: boolean; label?: string; placeholder?: string }>(),
-  { label: '差旅消息', placeholder: '告诉我行程有什么变化…' });
+  { label: '差旅消息', placeholder: '例如：返程改到周五' });
 const model = defineModel<string>({ default: '' });
 const emit = defineEmits<{ send: []; stop: []; attachments: []; plan: []; pasteFiles: [files: File[]] }>();
 const composing = ref(false);

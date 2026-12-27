@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { quickTexts, routeInput, type TravelQuick } from '@travelflow/shared/assistant';
-import { ArrowDown, ArrowRight, ArrowUpRight, BookOpen, BriefcaseBusiness, History, PanelLeft, PanelLeftClose, PanelRight, PanelRightClose, Sparkles } from 'lucide-vue-next';
+import { ArrowDown, ArrowRight, ArrowUpRight, BookOpen, History, PanelLeft, PanelLeftClose, PanelRight, PanelRightClose } from 'lucide-vue-next';
 import { TabsList, TabsRoot, TabsTrigger } from 'reka-ui';
 import type { EmployeeAllowances, PolicySource } from '@travelflow/shared/policy';
 import type { AgentUIBlock, ConsultationStartSchema, DemoTrip, Identity, RunReference, RunSnapshot, RunTrajectoryView, SessionDetail, SessionSummary, RunStartSchema, TravelTurn } from '@travelflow/shared/protocol';
 import type { TripOverview, TripSteering } from '@travelflow/shared/trip';
 import { ensureParts, isRunActive } from '@travelflow/shared/run-state';
+import { clearAllPendingCommands, clearPendingCommand, pendingScope, readPendingCommand, savePendingCommand } from '~/lib/pending-commands';
 import { errorPayload, errorStatus, money, moneyChange, runErrorMessage } from '~/lib/ui';
 
 const props = defineProps<{ kind: 'travel' | 'policy' }>();
@@ -22,7 +23,7 @@ const allowanceQuery = useAsyncData(`${props.kind}-allowances`, () => request<Em
 const { data: sessions, error: listError, refresh: reloadSessions } = sessionsQuery;
 const { data: trips } = tripsQuery;
 const { data: allowances } = allowanceQuery;
-const { snapshot, connection, unsupported, snapshotEpoch, start, stop, retry } = useRunStream();
+const { snapshot, connection, errorKind, unsupported, snapshotEpoch, start, stop, retry } = useRunStream();
 const { played, update: playText, clear: clearPlayback } = useStreamingText();
 type RunStart = typeof RunStartSchema['_output'];
 
@@ -147,7 +148,7 @@ const contextPills = computed(() => {
     pills.push({ key: 'pending', label: '待确认方案 1', to: currentTrip.value ? `/trips/${currentTrip.value.id}` : undefined });
   }
   if (returnedCount.value > 0) {
-    pills.push({ key: 'returned', label: `退回补件 ${returnedCount.value}`, to: '/profile?tab=trips&filter=returned' });
+    pills.push({ key: 'returned', label: `待补件行程 ${returnedCount.value}`, to: '/profile?tab=trips&filter=returned' });
   }
   return pills;
 });
@@ -204,11 +205,21 @@ watch(receipt, (key) => {
 });
 function resumePending() {
   if (document.hidden) return;
-  if (snapshot.value?.status === 'waiting_approval') retry();
+  // Network/stream recovery for active Runs is owned by useRunStream (single-flight).
   if (session.value?.protectedSource) void refreshSessionView();
 }
 onMounted(() => document.addEventListener('visibilitychange', resumePending));
 onScopeDispose(() => document.removeEventListener('visibilitychange', resumePending));
+
+function scrollToPendingApproval() {
+  const pending = snapshot.value?.approvals.find((a) => a.status === 'pending');
+  const selector = pending
+    ? `[data-approval-action="${CSS.escape(pending.actionId)}"]`
+    : 'section[aria-label="员工提交确认"], section[aria-label="财务审批"]';
+  const el = scroll.value?.viewport()?.querySelector<HTMLElement>(selector);
+  el?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  el?.focus?.({ preventScroll: true });
+}
 
 const activeTrajectory = shallowRef<RunTrajectoryView | null>(null);
 watch([() => snapshot.value?.runId, () => snapshot.value?.revision, () => snapshot.value?.status,
@@ -364,9 +375,9 @@ const citedSources = computed(() => {
 
 const quickPrompts = computed(() => policy
   ? [
-      '2025-12-31 P5 深圳住宿限额是多少？',
-      'P5 深圳酒店 2025-12-31 入住，2026-01-02 退房，每晚住宿限额多少？',
-      '打车和餐补报销需要保留什么凭证？',
+      '住宿能报多少？',
+      '打车要交哪些材料？',
+      '怎么查以前的差旅标准？',
     ]
   : [
       '会议延期两天，但保留原机票',
@@ -385,9 +396,100 @@ const blocked = computed(() => snapshot.value?.mode === 'replay' || connection.v
     ? (policy ? isRunActive(snapshot.value.status) : snapshot.value.status === 'running') : Boolean(runId.value)));
 const viewKey = computed(() => sessionId.value ? `${sessionId.value}:${branchId.value ?? ''}` : `new:${queryString(route.query.trip) ?? ''}`);
 const draftNamespace = computed(() => identity.value ? `travelflow:draft:${identity.value.tenantId}:${identity.value.actorId}:${policy ? 'policy:' : ''}` : '');
+const commandScope = computed(() => pendingScope(identity.value?.tenantId, identity.value?.actorId));
 const draftsKey = computed(() => draftNamespace.value ? draftNamespace.value + viewKey.value : '');
 const memoryDrafts = new Map<string, string>();
 const storageBlocked = ref(false);
+const pendingNotice = ref<{
+  kind: 'run.start' | 'session.create';
+  resourceId: string;
+  tone: 'warning' | 'info';
+  message: string;
+  canRetrySameKey?: boolean;
+} | null>(null);
+const verifyingSubmission = ref(false);
+
+function reconcilePendingSubmission(selected?: SessionDetail | null) {
+  const scope = commandScope.value;
+  if (!scope) { pendingNotice.value = null; return; }
+  if (selected) {
+    const runRef = readPendingCommand(scope, 'run.start', selected.id);
+    if (runRef && (!runRef.branchId || runRef.branchId === selected.branchId)) {
+      if (selected.latestRunId && selected.latestRunId !== runRef.previousLatestRunId) {
+        // Invariant: latest Run alone cannot prove attribution across devices or tabs.
+        pendingNotice.value = {
+          kind: 'run.start',
+          resourceId: selected.id,
+          tone: 'info',
+          message: '会话已更新（检测到新记录），当前无法仅凭最新记录确认是否属于本次发送，尚未确认，请核对上方会话内容。',
+        };
+      } else {
+        pendingNotice.value = {
+          kind: 'run.start',
+          resourceId: selected.id,
+          tone: 'warning',
+          message: '尚未确认本次发送是否已受理，请先核实最新会话状态。',
+          canRetrySameKey: Boolean(attempt?.body && attempt.body.sessionId === selected.id && attempt.runKey === runRef.key),
+        };
+      }
+      return;
+    }
+    pendingNotice.value = null;
+    return;
+  }
+  if (!sessionId.value) {
+    const sessionRef = readPendingCommand(scope, 'session.create', tripId.value ?? 'new');
+    if (sessionRef) {
+      pendingNotice.value = {
+        kind: 'session.create',
+        resourceId: sessionRef.resourceId,
+        tone: 'warning',
+        message: '尚未确认新会话是否已创建，请先核对左侧会话列表。',
+      };
+      return;
+    }
+  }
+  pendingNotice.value = null;
+}
+
+async function verifySubmission() {
+  if (verifyingSubmission.value) return;
+  verifyingSubmission.value = true;
+  try {
+    if (pendingNotice.value?.kind === 'session.create') {
+      await reloadSessions();
+      reconcilePendingSubmission(null);
+    } else if (sessionId.value) {
+      const latest = await $fetch<SessionDetail>(`/api/sessions/${encodeURIComponent(sessionId.value)}`, { query: { branch: branchId.value } });
+      session.value = latest;
+      reconcilePendingSubmission(latest);
+      if (latest.latestRunId && latest.latestRunId !== snapshot.value?.runId) {
+        start({ runId: latest.latestRunId, sessionId: latest.id, branchId: latest.branchId });
+      }
+    }
+  } catch (cause) {
+    if ([401, 403, 404].includes(errorStatus(cause) ?? 0)) {
+      clearAllPendingCommands(commandScope.value);
+      pendingNotice.value = null;
+      stop();
+      session.value = null;
+      selectionError.value = errorStatus(cause) === 401 ? '登录已失效，请重新登录。' : '无法访问此会话。';
+    }
+  } finally {
+    verifyingSubmission.value = false;
+  }
+}
+
+function dismissPendingNotice() {
+  const current = pendingNotice.value;
+  if (current) clearPendingCommand(commandScope.value, current.kind, current.resourceId);
+  pendingNotice.value = null;
+}
+
+function retryPendingAttempt() {
+  if (!attempt?.body) return;
+  void send(attempt.draft);
+}
 
 let selection = 0;
 let selectionLookup: AbortController | undefined;
@@ -429,6 +531,8 @@ watch(draftNamespace, (namespace, prior) => {
     const keys = Object.keys(window.sessionStorage).filter((key) => key.startsWith(prior));
     for (const key of keys) window.sessionStorage.removeItem(key);
   } catch { /* The in-memory copy is already cleared. */ }
+  clearAllPendingCommands();
+  pendingNotice.value = null;
 });
 
 async function loadSelection() {
@@ -453,9 +557,11 @@ async function loadSelection() {
   selectionError.value = '';
   submitError.value = '';
   nearBottom.value = true;
+  pendingNotice.value = null;
   selecting.value = Boolean(id);
   if (!id) {
     if (branch || run) selectionError.value = '链接缺少对应的差旅会话。';
+    else reconcilePendingSubmission(null);
     return;
   }
 
@@ -469,6 +575,7 @@ async function loadSelection() {
       return;
     }
     session.value = selected;
+    reconcilePendingSubmission(selected);
     if (!run && !branch && selected.followup) {
       await navigateTo({ path, query: { session: selected.id, branch: selected.followup.branchId, run: selected.followup.latestRunId } }, { replace: true });
       return;
@@ -477,7 +584,10 @@ async function loadSelection() {
     if (latest) start({ runId: latest, sessionId: selected.id, branchId: selected.branchId });
   } catch (cause) {
     if (!controller.signal.aborted && epoch === selection) {
-      selectionError.value = errorStatus(cause) === 404 ? '这个会话不存在或当前账号无法查看。' : '暂时无法读取会话。';
+      const status = errorStatus(cause);
+      if (status === 401 || status === 403 || status === 404) clearAllPendingCommands(commandScope.value);
+      selectionError.value = status === 401 ? '登录已失效，请重新登录。'
+        : status === 403 || status === 404 ? '无法访问此会话。' : '暂时无法读取会话。';
     }
   } finally {
     if (epoch === selection) selecting.value = false;
@@ -689,18 +799,37 @@ async function send(overrideText?: string, retryOfRunId?: string, replaceActionI
   pendingPrompt.value = value;
   submitError.value = '';
   try {
+    let previousLatestRunId: string | null = session.value?.latestRunId ?? null;
     if (!submission.body) {
-      const target = id
-        ? await $fetch<SessionSummary>(`/api/sessions/${encodeURIComponent(id)}`, { query: { branch: branchId.value } })
-        : await $fetch<SessionSummary>('/api/sessions', {
+      let target: SessionSummary;
+      if (id) {
+        target = await $fetch<SessionSummary>(`/api/sessions/${encodeURIComponent(id)}`, { query: { branch: branchId.value } });
+        previousLatestRunId = target.latestRunId ?? null;
+      } else {
+        const sessionResource = linkedTrip ?? 'new';
+        savePendingCommand(commandScope.value, { kind: 'session.create', key: submission.sessionKey, resourceId: sessionResource });
+        target = await $fetch<SessionSummary>('/api/sessions', {
           method: 'POST', body: { kind: props.kind, ...(linkedTrip ? { tripId: linkedTrip } : {}) },
           headers: { 'Idempotency-Key': submission.sessionKey },
         });
+        clearPendingCommand(commandScope.value, 'session.create', sessionResource);
+        previousLatestRunId = target.latestRunId ?? null;
+      }
       if (selection !== epoch) return;
       submission.body = { sessionId: target.id, branchId: target.branchId, expectedHeadId: target.headId, input: value, replaceActionId,
         ...(policy ? { kind: 'policy' } : { quote: quick || newTrip ? undefined : quoted.value, variantOf: newTrip ? undefined : variant, continueFrom }),
         ...(retryOfRunId ? { retryOfRunId } : {}), ...(quick ? { quick } : {}) };
     }
+    // Save minimal pending locator before POST /api/runs so a lost response after server commit can be verified on reload.
+    savePendingCommand(commandScope.value, {
+      kind: 'run.start',
+      key: submission.runKey,
+      resourceId: submission.body.sessionId,
+      sessionId: submission.body.sessionId,
+      branchId: submission.body.branchId,
+      previousLatestRunId,
+      previousHeadId: submission.body.expectedHeadId,
+    });
     // 网络抖动时用同一幂等键重试；服务端按键返回首次结果，不会重复创建 Run。
     let ref: RunReference | undefined;
     for (let retry = 0; retry < 3; retry++) {
@@ -715,6 +844,8 @@ async function send(overrideText?: string, retryOfRunId?: string, replaceActionI
       }
     }
     if (!ref) throw new Error('RUN_NOT_CREATED');
+    clearPendingCommand(commandScope.value, 'run.start', submission.body.sessionId);
+    pendingNotice.value = null;
     if (selection !== epoch) return;
     if (quick && draft.value && !id) {
       const prior = draftsKey.value;
@@ -727,16 +858,35 @@ async function send(overrideText?: string, retryOfRunId?: string, replaceActionI
     void reloadSessions();
   } catch (cause) {
     if (selection !== epoch) return;
-    if (errorStatus(cause) === 409) {
+    const status = errorStatus(cause);
+    if (status === 409) {
+      if (submission.body) clearPendingCommand(commandScope.value, 'run.start', submission.body.sessionId);
+      else clearPendingCommand(commandScope.value, 'session.create', linkedTrip ?? 'new');
       attempt = undefined;
+      pendingNotice.value = null;
       await loadSelection();
       submitError.value = '会话已经更新，请查看最新状态后再发送。';
+    } else if (status && status < 500) {
+      if (submission.body) clearPendingCommand(commandScope.value, 'run.start', submission.body.sessionId);
+      else clearPendingCommand(commandScope.value, 'session.create', linkedTrip ?? 'new');
+      pendingNotice.value = null;
+      const payload = errorPayload(cause);
+      submitError.value = payload?.message || '消息暂未发送，请核对后重试。';
     } else {
       const payload = errorPayload(cause);
       if (payload?.code === 'MODEL_UNCONFIGURED') {
+        if (submission.body) clearPendingCommand(commandScope.value, 'run.start', submission.body.sessionId);
+        pendingNotice.value = null;
         submitError.value = payload.message || runErrorMessage('MODEL_UNCONFIGURED');
       } else {
-        submitError.value = payload?.message || '消息暂未发送，请重试。';
+        // Response lost or 5xx: keep locator intact and offer read-only verification instead of claiming failure.
+        pendingNotice.value = {
+          kind: submission.body ? 'run.start' : 'session.create',
+          resourceId: submission.body ? submission.body.sessionId : (linkedTrip ?? 'new'),
+          tone: 'warning',
+          message: submission.body ? '尚未确认本次发送是否已受理，请先核实会话状态。' : '尚未确认新会话是否已创建，请先核对左侧会话列表。',
+          canRetrySameKey: Boolean(submission.body),
+        };
       }
     }
   } finally { sending.value = false; pendingPrompt.value = ''; }
@@ -745,6 +895,10 @@ async function send(overrideText?: string, retryOfRunId?: string, replaceActionI
 function resendLastPrompt() {
   const current = snapshot.value;
   if (!current || (current.status !== 'failed' && current.status !== 'interrupted')) return;
+  if (current.approvals.some((approval) => approval.status === 'pending')) {
+    scrollToPendingApproval();
+    return;
+  }
   const lastUser = [...current.messages].reverse().find((m) => m.role === 'user')?.text;
   if (lastUser) void send(lastUser, current.runId);
 }
@@ -789,7 +943,7 @@ function fillSuggestion(text: string) {
 }
 
 function useSuggestion() {
-  fillSuggestion(policy ? '深圳 P5 酒店住宿限额是多少？' : '会议延期两天，帮我看下行程受哪些影响。');
+  fillSuggestion(policy ? '住宿能报多少？' : '会议延期两天，帮我看下行程受哪些影响。');
 }
 </script>
 
@@ -929,38 +1083,33 @@ function useSuggestion() {
             <div class="max-w-[90%] rounded-2xl bg-muted px-3.5 py-2.5 text-sm leading-[1.75] sm:text-base">{{ pendingPrompt }}</div>
           </div>
           <div class="flex items-start gap-2.5">
-            <span class="grid size-8 shrink-0 place-items-center rounded-lg border border-border bg-muted"><Sparkles class="size-3.5 text-primary" aria-hidden="true" /></span>
+            <span class="grid size-8 shrink-0 place-items-center rounded-lg border border-border bg-muted text-xs font-semibold text-primary">行</span>
             <div class="grid flex-1 gap-2 py-2">
-              <p class="text-xs text-muted-foreground">正在建立授权会话并准备读取…</p>
+              <p class="text-xs text-muted-foreground">正在读取行程与规则…</p>
               <div class="h-4 w-2/3 skeleton-line" />
             </div>
           </div>
         </div>
         <div v-else-if="!snapshot && !consultation && connection === 'idle'" class="agent-message-width agent-empty">
-          <span class="grid size-11 place-items-center rounded-xl border border-border bg-muted text-foreground">
-            <component :is="policy ? BookOpen : Sparkles" class="size-5" aria-hidden="true" />
-          </span>
-          <h2 class="mt-4 text-xl font-semibold tracking-tight sm:text-2xl">{{ policy ? '想查哪条差旅制度？' : '今天要处理哪项差旅？' }}</h2>
+          <h2 class="text-lg font-semibold tracking-tight sm:text-xl">{{ policy ? '查差旅制度与标准' : currentTrip ? `${currentTrip.fromCity} → ${currentTrip.toCity} · ${currentTrip.title}` : '差旅助手' }}</h2>
+          <p v-if="!policy && !currentTrip" class="mt-1 text-xs text-muted-foreground">可先问行程、看预算，或在对话中说明需求。</p>
+          <p v-else-if="policy && identity" class="mt-1 text-xs text-muted-foreground">按 {{ identity.department }} · {{ identity.level }} 适用标准查询</p>
           <template v-if="policy">
-            <button class="mt-4 inline-flex max-w-full items-center gap-3 rounded-xl border border-border bg-background px-4 py-3 text-left text-sm font-medium hover:border-primary"
-              type="button" @click="useSuggestion">
-              <span>深圳 P5 酒店住宿限额是多少？</span>
-              <ArrowRight class="size-4 shrink-0 text-primary" aria-hidden="true" />
-            </button>
-            <div class="mt-3 flex max-w-xl flex-wrap justify-center gap-2">
+            <div class="mt-4 grid w-full max-w-md gap-2">
               <button v-for="promptText in quickPrompts" :key="promptText" type="button"
-                class="rounded-lg border border-border bg-muted/40 px-3 py-1.5 text-left text-xs text-muted-foreground hover:border-primary hover:text-foreground"
+                class="flex min-h-11 items-center justify-between gap-3 rounded-xl border border-border bg-background px-4 py-2.5 text-left text-sm font-medium hover:border-primary"
                 @click="fillSuggestion(promptText)">
-                {{ promptText }}
+                <span>{{ promptText }}</span>
+                <ArrowRight class="size-4 shrink-0 text-primary" aria-hidden="true" />
               </button>
             </div>
           </template>
-          <div v-else class="mt-4 grid w-full max-w-xl gap-2 sm:grid-cols-3">
+          <div v-else class="mt-4 grid w-full max-w-lg grid-cols-3 gap-2">
             <button v-for="entry in quickEntries" :key="entry.id" type="button" :disabled="sending"
-              class="flex flex-col items-start gap-1 rounded-xl border border-border bg-background px-4 py-3 text-left hover:border-primary disabled:opacity-60"
+              class="flex min-h-14 flex-col items-start justify-center gap-0.5 rounded-xl border border-border bg-background px-3 py-2.5 text-left hover:border-primary disabled:opacity-60 sm:px-4"
               @click="sendQuick(entry.id)">
               <span class="text-sm font-medium">{{ entry.label }}</span>
-              <span class="text-xs text-muted-foreground">{{ entry.hint }}</span>
+              <span class="hidden text-xs text-muted-foreground sm:block">{{ entry.hint }}</span>
             </button>
           </div>
         </div>
@@ -1006,10 +1155,21 @@ function useSuggestion() {
           <p v-if="snapshot.mode === 'replay' || snapshot.runId !== session?.latestRunId" class="text-sm text-muted-foreground">历史结果仅供查看</p>
           <p v-if="unsupported" class="text-sm text-muted-foreground" role="status">当前无法显示部分卡片。</p>
           <div v-if="snapshot.status === 'interrupted' || snapshot.status === 'failed'" class="flex flex-wrap items-center gap-2 text-sm text-[var(--risk)]" role="status">
-            <span>{{ snapshot.status === 'interrupted' ? '服务重启使本次运行中断。' : runErrorMessage(snapshot.errorCode) }} 已保留会话，可以重新发送。</span>
-            <UiButton variant="outline" :disabled="sending || blocked" @click="resendLastPrompt">重新发送</UiButton>
+            <span>{{ snapshot.status === 'interrupted'
+              ? '服务重启使本次运行中断，未完成片段仅供参考。重新处理会重新核对权限与最新业务事实，已确认操作不会自动重复。'
+              : `${runErrorMessage(snapshot.errorCode)} 已保留会话，可以重新处理。` }}</span>
+            <UiButton v-if="snapshot.approvals.some(a => a.status === 'pending')" variant="outline" @click="scrollToPendingApproval">查看当前审批</UiButton>
+            <UiButton v-else variant="outline" :disabled="sending || blocked" @click="resendLastPrompt">重新处理</UiButton>
           </div>
           <p v-if="snapshot.status === 'cancelled'" class="text-sm text-muted-foreground" role="status">本轮试算已取消。</p>
+        </div>
+        <div v-else-if="connection === 'error' && (errorKind === 'unauthorized' || errorKind === 'forbidden' || errorKind === 'not_found')"
+          class="agent-message-width grid justify-items-start gap-3 py-8" role="alert">
+          <p class="text-sm text-[var(--risk)]">{{ errorKind === 'unauthorized' ? '登录已失效，请重新登录。' : '无法访问此会话。' }}</p>
+          <UiButton v-if="errorKind === 'unauthorized'" as-child variant="outline">
+            <NuxtLink :to="{ path: '/auth', query: { next: route.fullPath } }">重新登录</NuxtLink>
+          </UiButton>
+          <UiButton v-else variant="outline" @click="newSession">开启新会话</UiButton>
         </div>
         <AgentConsultation v-if="consultation" :key="consultation.question" :request="consultation" :trips="trips ?? []"
           :run="snapshot" :level="identity?.level" :editable="editableTrial && !steering" @preview="previewDecision" @adjust="adjustTrial" @close="consultation = null" />
@@ -1017,14 +1177,28 @@ function useSuggestion() {
 
       <footer class="agent-message-width shrink-0 bg-background pt-2 pb-3 sm:pb-4">
         <div v-if="!nearBottom" class="mb-2 flex justify-center"><UiButton variant="outline" @click="scrollToBottom"><ArrowDown aria-hidden="true" />查看最新消息</UiButton></div>
-        <p v-if="connection === 'recovering'" class="mb-2 text-sm text-muted-foreground" role="status">正在恢复连接…</p>
-        <div v-else-if="connection === 'error'" class="mb-2 flex items-center gap-2 text-sm text-[var(--risk)]" role="status">
-          无法读取运行状态<UiButton variant="outline" @click="retry">重新连接</UiButton>
+        <p v-if="connection === 'recovering'" class="mb-2 text-sm text-muted-foreground" role="status">正在同步进度…</p>
+        <div v-else-if="connection === 'error' && errorKind === 'network'" class="mb-2 flex flex-wrap items-center gap-2 text-sm text-[var(--risk)]" role="status">
+          <span>暂时无法获取最新进度</span>
+          <UiButton variant="outline" @click="retry">重新连接</UiButton>
         </div>
         <div v-else-if="running" class="mb-2 flex items-center justify-between gap-2 text-sm text-muted-foreground">
           <p role="status">{{ policy ? '正在核对制度…' : (snapshot?.revision ?? 1) > 1 ? '正在重新试算…' : '正在整理回答…' }}</p>
         </div>
-        <p v-else-if="snapshot?.status === 'waiting_approval'" class="mb-2 text-sm text-muted-foreground">可继续查询，替换待审申请需确认。</p>
+        <div v-else-if="snapshot?.status === 'waiting_approval'" class="mb-2 flex flex-wrap items-center justify-between gap-2 text-sm text-muted-foreground">
+          <span>等待审核，可继续查询；替换待审申请需确认。</span>
+          <UiButton v-if="snapshot.approvals.some(a => a.status === 'pending')" size="sm" variant="outline" @click="scrollToPendingApproval">查看当前审批</UiButton>
+        </div>
+        <UiStatusNotice v-if="pendingNotice" class="mb-2" :tone="pendingNotice.tone === 'warning' ? 'warning' : 'info'">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <span>{{ pendingNotice.message }}</span>
+            <div class="flex flex-wrap gap-1.5">
+              <UiButton size="sm" variant="outline" :disabled="verifyingSubmission" @click="verifySubmission">重新核实</UiButton>
+              <UiButton v-if="pendingNotice.canRetrySameKey" size="sm" variant="outline" :disabled="sending" @click="retryPendingAttempt">按原请求重试</UiButton>
+              <UiButton size="sm" variant="ghost" @click="dismissPendingNotice">{{ pendingNotice.tone === 'info' ? '知道了' : '清除提示' }}</UiButton>
+            </div>
+          </div>
+        </UiStatusNotice>
         <UiStatusNotice v-if="staleContext" class="mb-2" tone="error">
           <div class="flex flex-wrap items-center justify-between gap-2">
             <span>行程数据未刷新，请重新读取。</span>
@@ -1074,8 +1248,8 @@ function useSuggestion() {
           </NuxtLink>
         </div>
         <div v-if="!policy && currentTrip && !running && !selecting" class="mb-1 flex flex-wrap gap-1">
-          <UiButton size="sm" variant="ghost" @click="openCalculator('decision')">打开行程决策</UiButton>
-          <UiButton size="sm" variant="ghost" @click="openCalculator('stay')">打开住宿试算</UiButton>
+          <UiButton size="sm" variant="ghost" class="h-8 min-h-8 px-2 text-xs text-muted-foreground hover:text-foreground" @click="openCalculator('decision')">行程决策</UiButton>
+          <UiButton size="sm" variant="ghost" class="h-8 min-h-8 px-2 text-xs text-muted-foreground hover:text-foreground" @click="openCalculator('stay')">住宿试算</UiButton>
         </div>
         <AgentPromptInput ref="composer" v-model="draft" :blocked="blocked" :pending="sending"
           :running="running && !policy" :label="policy ? '制度问题' : undefined" :placeholder="policy ? '输入要查询的差旅制度…' : undefined"

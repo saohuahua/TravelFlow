@@ -76,7 +76,7 @@ function uploaded(items: ReceiptAttachment[]) {
           <TabsContent value="review" force-mount :hidden="tab !== 'review'">
             <p v-if="referenceVersion && precheck && referenceVersion !== precheck.version" class="mb-2 text-sm text-muted-foreground">材料已更新，以下按当前版本核对。</p>
             <TripReceiptPrecheck :key="trip.id" :trip-id="trip.id" :revision="revision" :locked="locked"
-              :embedded="true" :initial-attachment="selected[0]" @loaded="precheck = $event" />
+              :embedded="true" :initial-attachment="selected[0]" @loaded="precheck = $event" @go-upload="tab = 'files'" />
           </TabsContent>
           <TabsContent value="claim">
             <TripReimbursement :key="trip.id" :trip-id="trip.id" :precheck="precheck" embedded

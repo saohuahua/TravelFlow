@@ -16,6 +16,8 @@ const renaming = shallowRef<SessionSummary>();
 const editOpen = ref(false);
 const title = ref('');
 const items = computed(() => results.value ?? props.sessions);
+const visibleLimit = ref(20);
+const displayItems = computed(() => results.value ? results.value : items.value.slice(0, visibleLimit.value));
 const todayKey = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai' }).format(new Date());
 const sessionDay = (value?: string | null) => value ? new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai' }).format(new Date(value)) : '';
 const grouped = computed(() => {
@@ -23,7 +25,7 @@ const grouped = computed(() => {
   const pinned: SessionSummary[] = [];
   const today: SessionSummary[] = [];
   const earlier: SessionSummary[] = [];
-  for (const s of items.value) {
+  for (const s of displayItems.value) {
     if (s.pinned) pinned.push(s);
     else if (sessionDay(s.updatedAt) === todayKey) today.push(s);
     else earlier.push(s);
@@ -124,6 +126,7 @@ async function update(item: SessionSummary, change: { title?: string; pinned?: b
         </ul>
       </section>
     </div>
+    <UiButton v-if="!results && items.length > visibleLimit" size="sm" variant="ghost" @click="visibleLimit += 20">加载更早会话（剩余 {{ items.length - visibleLimit }}）</UiButton>
     <UiButton v-if="cursor" size="sm" variant="outline" :disabled="loading" @click="search(true)">更多结果</UiButton>
     <UiAdaptivePanel v-model:open="editOpen" title="重命名会话" description="修改该会话在历史列表显示的标题">
       <form v-if="renaming" class="grid gap-3" @submit.prevent="update(renaming, { title: title.trim() })">

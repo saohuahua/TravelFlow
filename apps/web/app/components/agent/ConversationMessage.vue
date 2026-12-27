@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Copy, Ellipsis, Pencil, Quote, RefreshCw, Sparkles } from 'lucide-vue-next';
+import { Copy, Ellipsis, Pencil, Quote, RefreshCw } from 'lucide-vue-next';
 import { DropdownMenuRoot, DropdownMenuTrigger, DropdownMenuPortal, DropdownMenuContent, DropdownMenuItem } from 'reka-ui';
 import type { RunSnapshot } from '@travelflow/shared/protocol';
 import { toast } from 'vue-sonner';
@@ -56,8 +56,8 @@ function copy() {
 
 <template>
   <article :id="message.id" data-slot="message" class="group flex min-w-0 items-start gap-2.5" :class="message.role === 'user' ? 'justify-end' : ''">
-    <span v-if="message.role === 'assistant'" class="grid size-8 shrink-0 place-items-center rounded-lg border border-border bg-muted">
-      <Sparkles class="size-3.5" aria-hidden="true" />
+    <span v-if="message.role === 'assistant'" class="grid size-8 shrink-0 place-items-center rounded-lg border border-border bg-muted text-xs font-semibold text-primary">
+      行
     </span>
     <div class="min-w-0 max-w-[90%] text-sm leading-[1.75] sm:text-base">
       <span class="sr-only">{{ message.role === 'user' ? '你：' : heading + '：' }}</span>

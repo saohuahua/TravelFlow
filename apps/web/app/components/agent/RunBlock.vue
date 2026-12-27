@@ -103,6 +103,7 @@ const retrievalLabel = { rule: '制度规则核验', live: '实时检索', mock:
     <p class="text-xs text-muted-foreground">添加时已提取 {{ block.data.countReady }} 份，待核对 {{ block.data.countNeedsReview }} 份。</p>
     <UiButton variant="outline" class="justify-self-start" @click="emit('reviewReceipt', block.data)">打开当前材料</UiButton>
   </UiCard>
+  <ConciergeReviewCard v-else-if="block.kind === 'return_review'" :card="block.data" :follow-up-preview="block.data.followUpPreview" />
   <UiCard v-else-if="block.kind === 'receipt_timeline'" as="section" aria-label="凭证时间线" class="grid gap-2 px-4 py-3 text-sm">
     <h3 class="font-semibold">凭证时间线</h3>
     <ul class="divide-y divide-border">
