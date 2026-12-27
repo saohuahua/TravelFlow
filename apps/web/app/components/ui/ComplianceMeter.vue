@@ -9,20 +9,23 @@ const props = defineProps<{
   limitLabel?: string;
   budgetLabel?: string;
   compact?: boolean;
+  pendingReview?: boolean;
 }>();
 
 const scale = computed(() => Math.max(props.actualFen, props.limitFen ?? 0, props.budgetFen ?? 0, 1) * 1.08);
-const pct = (value: number) => `${Math.min(100, Math.max(4, Math.round((value / scale.value) * 100)))}%`;
+const pct = (value: number) => `${Math.min(100, Math.max(props.actualFen === 0 ? 0 : 4, Math.round((value / scale.value) * 100)))}%`;
 
 const tone = computed(() => {
   if (props.limitFen != null && props.actualFen > props.limitFen) return 'risk';
   if (props.budgetFen != null && props.actualFen > props.budgetFen) return 'pending';
+  if (props.pendingReview) return 'pending';
   return 'success';
 });
 
 const statusText = computed(() => {
-  if (tone.value === 'risk') return '超出制度标准';
-  if (tone.value === 'pending') return '符合标准 · 需超预算审批';
+  if (props.limitFen != null && props.actualFen > props.limitFen) return '超出制度标准';
+  if (props.budgetFen != null && props.actualFen > props.budgetFen) return '超预算需审批';
+  if (props.pendingReview) return '待核对（尚未计入全部费用）';
   return '符合标准与预算';
 });
 

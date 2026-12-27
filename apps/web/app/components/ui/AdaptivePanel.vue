@@ -20,7 +20,7 @@ onBeforeUnmount(() => media?.removeEventListener('change', sync));
 
 <template>
   <component :is="mobile ? DrawerRoot : DialogRoot" v-model:open="open">
-    <component :is="mobile ? DrawerTrigger : DialogTrigger" as-child>
+    <component :is="mobile ? DrawerTrigger : DialogTrigger" v-if="$slots.trigger" as-child>
       <slot name="trigger" />
     </component>
     <component :is="mobile ? DrawerPortal : DialogPortal">

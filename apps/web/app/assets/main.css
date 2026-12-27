@@ -52,12 +52,20 @@
 
 @layer base {
   *, ::before, ::after { border-color: var(--border); }
-  html { font-family: var(--font-sans); color: var(--foreground); background: var(--background); }
+  html { font-family: var(--font-sans); color: var(--foreground); background: var(--background); scroll-padding-top: calc(var(--top-height) + 16px); }
   body { margin: 0; min-width: 320px; }
   :focus-visible { outline: 1px solid var(--ring); outline-offset: -1px; }
   button:not([disabled]) { cursor: pointer; }
   button:disabled { cursor: not-allowed; }
   a { color: inherit; }
+}
+
+#receipt-upload,
+#receipt-upload-section,
+#supplements,
+#receipt-precheck,
+#reimbursement {
+  scroll-margin-top: calc(var(--top-height) + 16px);
 }
 
 .shell { display: grid; grid-template-columns: minmax(0, 1fr); min-height: 100dvh; }
@@ -76,7 +84,9 @@
 .shell-content { padding-bottom: var(--mobile-nav-height); }
 .page-width { width: min(100%, 76rem); margin-inline: auto; padding: 1.5rem 1.25rem; }
 .compact-display .page-width { padding-block: 1rem; }
-.hairline-bento { display: grid; gap: 1px; overflow: hidden; border-radius: 0.75rem; border: 1px solid var(--border); background: var(--border); }
+@layer components {
+  .hairline-bento { display: grid; gap: 1px; overflow: hidden; border-radius: 0.75rem; border: 1px solid var(--border); background: var(--border); }
+}
 .micro-label { font-size: 0.6875rem; font-weight: 500; letter-spacing: 0.04em; color: var(--muted-foreground); text-transform: uppercase; }
 .kbd-cap { display: inline-flex; align-items: center; border-radius: 0.25rem; border: 1px solid var(--border); background: var(--muted); padding: 0.125rem 0.375rem; font-family: ui-monospace, SFMono-Regular, monospace; font-size: 0.625rem; font-weight: 500; color: var(--muted-foreground); }
 .dense-row { min-height: 2.75rem; padding-block: 0.625rem; }

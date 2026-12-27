@@ -2,6 +2,7 @@ import { clsx, type ClassValue } from 'clsx';
 import { twMerge } from 'tailwind-merge';
 import type { InjectionKey } from 'vue';
 import type { RunSnapshot } from '@travelflow/shared/protocol';
+import { reimbursementStatusLabels } from '@travelflow/shared/receipt';
 
 export const ADAPTIVE_PANEL_KEY = Symbol('adaptive-panel') as InjectionKey<boolean>;
 
@@ -37,6 +38,56 @@ export function tripDaysCount(start: string, end: string) {
   const ms = Date.parse(`${end}T00:00:00Z`) - Date.parse(`${start}T00:00:00Z`);
   if (!Number.isFinite(ms) || ms < 0) return 1;
   return Math.round(ms / 86_400_000) + 1;
+}
+
+export function todayShanghai(): string {
+  return new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai' }).format(new Date());
+}
+
+export interface TripDatePhase {
+  key: 'upcoming' | 'active' | 'ended';
+  label: string;
+  shortLabel: string;
+  sectionTitle: string;
+}
+
+export function tripDatePhase(startDate: string, endDate: string, today = todayShanghai()): TripDatePhase {
+  if (startDate > today) {
+    return {
+      key: 'upcoming',
+      label: `${shortDate(startDate)}出发`,
+      shortLabel: '未出发',
+      sectionTitle: '即将出发',
+    };
+  }
+  if (endDate < today) {
+    return {
+      key: 'ended',
+      label: '计划已结束',
+      shortLabel: '计划已结束',
+      sectionTitle: '最近行程',
+    };
+  }
+  return {
+    key: 'active',
+    label: '计划行程中',
+    shortLabel: '计划行程中',
+    sectionTitle: '当前行程',
+  };
+}
+
+export function scrollToWithHeaderOffset(target: HTMLElement | null | undefined, focusEl?: HTMLElement | null) {
+  if (!target || typeof window === 'undefined') return;
+  const header = document.querySelector<HTMLElement>('.shell-top');
+  const offset = (header?.getBoundingClientRect().height ?? 68) + 16;
+  const top = target.getBoundingClientRect().top + window.scrollY - offset;
+  window.scrollTo({ top: Math.max(0, Math.round(top)), behavior: 'auto' });
+  if (focusEl) focusEl.focus({ preventScroll: true });
+}
+
+export function claimStatusLabel(status?: string | null): string {
+  if (!status) return '';
+  return reimbursementStatusLabels[status as keyof typeof reimbursementStatusLabels] ?? status;
 }
 
 export function runStatusLabel(status?: RunSnapshot['status'] | null) {
@@ -82,6 +133,7 @@ export function runErrorMessage(code?: string) {
     case 'TOOL_FORBIDDEN': return '当前账号无权调用所需工具。';
     case 'TOOL_VALIDATION_FAILED': return '工具参数校验未通过，请补充或核对输入。';
     case 'TRIP_BASE_CHANGED': return '原行程已更新，请重新试算。';
+    case 'SERVER_RESTART': return '服务重启使本次运行中断。';
     default: return '本次运行失败。';
   }
 }

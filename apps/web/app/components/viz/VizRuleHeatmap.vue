@@ -65,7 +65,7 @@ function cellTone(cell: PolicyMatrixCell) {
                   {{ moneyChange(cell.diffFen) }}
                 </span>
               </div>
-              <span class="font-mono text-[10px] text-muted-foreground">{{ cell.anchorId }}</span>
+              <span class="hidden font-mono text-[10px] text-muted-foreground sm:inline">{{ cell.anchorId }}</span>
             </button>
           </td>
         </tr>
