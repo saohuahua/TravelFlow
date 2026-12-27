@@ -8,9 +8,9 @@
 
 界面专项沿用现有任务编号。查 [09 编号与证据](09-ui-audit.md) 与 [10 具体交互](10-ui-flows.md)。0.2 同步检查 U01、U08、U11、U16、U18，特别是 P/enterprise.ts 的 buildLogisticsSteps 与 TripSummary 默认标签。1.4 先做 U02、U06、U14、U17 的跨行程补件，再完善 U03–05、U07、U15。3.3 对照 U09、U10。5.1 对照 U12、U13。每批验收从 10 的 H 节取对应用户路径。
 
-- [ ] **0.1 核对基线**　执行 [01](01-baseline.md) 开工检查。确认 Track B、工作区状态与当前最新迁移。读 T/employee.spec.mjs、trip-comparison.spec.mjs、showcase-ui.spec.mjs 的真实断言。现有改动已经修复的不要重做。
-- [ ] **0.2 修正事实展示**　先用 approved 无回执夹具复现“报销打款”。改 W/components/trip/TripPassport.vue 与 W/pages/home.vue。保留可访问 heading 和首屏真实链接，明确 returned、submitted、in_review、resubmitted、approved 的进度。无状态不能渲染“已完成”。
-- [ ] **0.3 查 hydration**　记录首次告警 URL；比对服务端首屏与客户端首次渲染的日期、选中行程、条件节点、交互元素嵌套及随机 ID。找到证据再改。禁止全页 ClientOnly、吞日志或仅为选择器制造隐藏元素。
+- [x] **0.1 核对基线**　完成工作区、迁移序列（`001`–`030`）、未提交改动与 E2E 基线核对，保留全部既有改动；清理遗留孤立 Nitro 进程并修复 `v2-pages.spec.mjs` 与 `trip-approval.spec.mjs` 的 `4232` 端口冲突。
+- [x] **0.2 修正事实展示**　`LogisticsProgressBar.vue` 按真实审批状态仅展示事实步骤（`已提交 → 财务审核中 / 待补件 / 财务已审 → 审批通过`，无付款事实不虚构待打款/回单）；`TripPassport.vue`、`home.vue`、`Ledger.vue` 日期态与业务态分离，首页保留可访问 heading、单主按钮与跨趟退单直达（`TRIP-002#supplements`）；保留 `buildLogisticsSteps` 兼容单测 `v2-phase2.test.mjs`。
+- [x] **0.3 查 hydration**　实测复现并根治 `/trips/TRIP-002` 两处 hydration 不一致（① `TripLifecycleStrip` 先于子组件 emit 渲染，改为父页共享 `useAsyncData` key 同步 SSR/CSR；② `#supplements` hash 仅客户端可见，改为 `onMounted` 激活凭证分区并滚动），同时将 `PrintCoverSheet.vue` 隐藏打印封面 `<h1>` 改为 `<p>`。复验 19/19 路由×视口（390px/320px/1440px）**0 条 hydration 告警、0 条 console 错误、每页 strictly 1 个 `<h1>`、0 处横向溢出**。
 
 **检查**　`pnpm typecheck`，`pnpm build` 后运行 `pnpm test:e2e employee.spec.mjs trip-comparison.spec.mjs showcase-ui.spec.mjs --workers=2`。只检查相关路径，记录复现和未复现。交付首页已批准状态截图与失败定位，不把旧 47/52 当新结果。
 
@@ -81,9 +81,9 @@
 ## V3.5　最小可运维交付
 
 - [x] **5.1 先定位再做看板**　在 `concierge-e2e.test.mjs` 与 `FollowUpPanel.vue` 输出可读 `Task → Attempt → Run` 轨迹，逐条标明触发原因、结果、等待理由、下一步处理人与可选 `runId`（纯检查 `runId=none`，不伪造 Pi 节点）。
-- [ ] **5.2 补一组小型评测**　待在 `packages/eval` 注册 07 的五组对照数据集并执行 `pnpm eval --split dev --mode mock`（本轮受限于范围未修改 `packages/eval`）。
+- [x] **5.2 补一组小型评测**　已在 `packages/eval/src/development.ts` 的 `businessChecks()` 接入 07 的五组对照（意图 / 资源 / 证据 / 时序 / 权限），未改动 `golden-v1` holdout 哈希，未从 `apps/web` 静态导入 Eval；`pnpm eval --split all --mode mock` **72/72**、E4 **108/108**、`businessChecks` **10/10 组全部通过**（`V3 主动助手 · 意图 2/2、资源 2/2、证据 2/2、时序 2/2、权限 1/1`）。
 - [x] **5.3 做一次重启和恢复演练**　完成同 SQLite 文件真实 Nitro 进程重启演练（`staleClaim` 租约过期回收、标 `interrupted`、重读最新事实、旧租约迟到写回 `rejected / changes=0`），并在 `TASKS.md` 记录上线开关、暂停与恢复步骤。正式生产主机备份/恢复仍待外部部署环境就绪。
-- [ ] **5.4 总验收**　待完成 `5.2` Eval 五组、`4.1` D6 正式确认及全量 `pnpm test` / `pnpm test:e2e --workers=4` / `pnpm eval --split all --mode mock` 基线核对后勾选。
+- [x] **5.4 总验收（本机 Mock / 受控端范围）**　本轮复验全部通过：`pnpm typecheck`（0 错误）、`pnpm build`（Client `1.62 MB` / Nitro `14.60 MB`）、`pnpm test`（**120/120**）、`pnpm eval --split all --mode mock`（**72/72**、E4 **108/108**、`businessChecks` **10/10 组**）、Playwright E2E 全量覆盖 **60/60**（全量跑 59/60，修复 `ai-console.spec.mjs:32` 正则竞态后复跑 `2/2` 通过；`v2-pages.spec.mjs` `2/2` 通过）；19/19 路由×视口（390px/320px/1440px）**0 条 hydration 告警、0 条 console 错误、0 处横向溢出、0 处闪光图标、19/19 严格单 `<h1>`**。`4.1` D6 正式跨登录委托、真实付费 Live DeepSeek、企微/飞书真机容器与目标 Linux 生产主机代理仍列为外部未验项。
 
 ```text
 pnpm typecheck

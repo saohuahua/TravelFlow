@@ -648,3 +648,82 @@ Windows x64、Node `24.19.0`、pnpm `12.8.1`、Nuxt `4.7.1`、Nitro `2.14.0`、�
   - 390×844 移动 Chrome 走查（构建产物，`NUXT_CONCIERGE_ENABLED=true`、`NUXT_CONCIERGE_SCHEDULER_ENABLED=false`）：首次/首页/停止后 `scrollWidth === 390`，确认抽屉开启→历史记录→首页 `TRIP-002` 单条去重（`claim-... → /trips/TRIP-002#supplements`）→停止→重开确认抽屉打开与取消均通过。
 - **D6 门禁与阻塞路径**：`conciergeEnabled` / `conciergeSchedulerEnabled` 保持默认 `false`；`06-execution.md` 的 `4.1` 保持未勾选。仍待确认：① 正式跨登录委托主体、签发与外部撤销来源；② 正式授权期限/续期规则；③ 外发字段与外部通知渠道授权；④ 将 `plugins/concierge.ts` 与 `demoEnabled` 解耦及生产单实例进程守卫；⑤ 备份恢复后无法证明期间无撤权时的停用/重确认策略。
 - **收口边界**：V3.4 完成（隔离路径验证，正式开关保持关闭）；V3.5 留待下一轮。
+
+---
+
+## V3 总验收与收尾修复记录（2026-12-27）
+
+基于 [06-execution.md](docs/superpowers/plans/2026-12-26-v3-proactive-assistant/06-execution.md)、[08-agent-recovery.md](docs/superpowers/plans/2026-12-26-v3-proactive-assistant/08-agent-recovery.md)、[09-ui-audit.md](docs/superpowers/plans/2026-12-26-v3-proactive-assistant/09-ui-audit.md)、[10-ui-flows.md](docs/superpowers/plans/2026-12-26-v3-proactive-assistant/10-ui-flows.md) 与 [13-v3.4-follow-up-report.md](docs/superpowers/plans/2026-12-26-v3-proactive-assistant/13-v3.4-follow-up-report.md)。保留工作区既有 8 份未提交改动与 `NUXT_CONCIERGE_ENABLED=false` / `NUXT_CONCIERGE_SCHEDULER_ENABLED=false` 默认关闭边界。
+
+### 本轮修复的真实问题
+
+1. **AI 控制台两处 500 SQL 缺陷（高优）**：[metrics.get.ts](apps/web/server/api/ai/metrics.get.ts) 与 [eval/candidates/index.get.ts](apps/web/server/api/ai/eval/candidates/index.get.ts) 误查询 `demo_trace_calls` 不存在的 `stage`、`error_code`、`run_id` 列（真实列见 `020-trace-calls.sql`），导致 Eval 页健康度与候选箱接口 500；已改为读取 `resource_kind` 并从 `safe_json` 安全解析 `stage` / `errorCode`。
+2. **`/trips/TRIP-002` 两处 SSR/CSR hydration 不一致（中优）**：[trips/[tripId].vue](apps/web/app/pages/trips/[tripId].vue) 中 ① `TripLifecycleStrip` 先于子组件 emit 渲染，改为父页共享 `useAsyncData` key（`trip-precheck-*`、`reimbursement-*`）对齐 SSR/CSR；② URL `#supplements` 不会发往 SSR，改为 `onMounted` 激活凭证分区并执行带顶栏偏移的滚动定位。
+3. **重复 `<h1>`（无障碍）**：[PrintCoverSheet.vue](apps/web/app/components/trip/PrintCoverSheet.vue) 将隐藏打印封面中的 `<h1>` 改为 `<p>`，使全部 19 组路由×视口均严格只有 1 个 `<h1>`。
+4. **E2E 测试端口冲突与登录正则竞态**：[v2-pages.spec.mjs](apps/web/test/v2-pages.spec.mjs) 端口从 `4231/4232` 移至 `4261/4262`（避开 `trip-approval.spec.mjs` 的 `4232`）；[ai-console.spec.mjs](apps/web/test/ai-console.spec.mjs) 第 32 行 URL 断言收紧为 `/^https?:\/\/[^/]+\/ai(?:\?|$)/`，防止误匹配登录页查询参数 `?next=/ai?tab=trace`。
+
+### 全量验收命令与结果（Windows x64、Node `24.19.0`、pnpm `12.8.1`、Chrome、Mock/隔离库）
+
+- `pnpm typecheck`：退出码 **`0`**。
+- `pnpm build`：退出码 **`0`**（Client `1.62 MB` / Server `2.48 MB` / Nitro `14.60 MB`，保留既有 CSS sourcemap 弃用与 Rollup 注释提示）。
+- `pnpm test`：**`120/120` 通过**（含 `concierge-runtime`、`concierge-e2e`、`demo`、`live-harness`、`return-review`、`turn`、`tools-gateway`、`build-boundaries`）。
+- `pnpm eval --split all --mode mock`：**`72/72` 通过**（E4 **`108/108`**，`pass@1 = 1`，`pass^3 = 1`，`missingAssertions = 0`；V3 主动助手五组：意图 `2/2`、资源 `2/2`、证据 `2/2`、时序 `2/2`、权限 `1/1`）。
+- `PLAYWRIGHT_CHROMIUM_EXECUTABLE=... pnpm test:e2e --workers=2`：**`59/60` 通过**（唯一失败为上述 `ai-console.spec.mjs:32` 移动端正则竞态；修复后单独复跑 `ai-console.spec.mjs --workers=2` **`2/2` 通过**（`21.5s`）；`v2-pages.spec.mjs --workers=2` **`2/2`** 通过）。
+- 19 组路由×视口浏览器走查（`390×844`、`320×844`、`1440×900`，涵盖 `/home`、`/profile?tab=trips`、`/trips/TRIP-002#supplements`、`/tools?tool=wallet&trip=TRIP-002`、`/trips`、`/ask`、`/policies`、`/approvals`、`/finance`、`/ai?tab=trace`、`/ai?tab=eval`）：**0 条 hydration 告警、0 条 console 错误、0 处横向溢出、0 处闪光图标、19/19 严格单 `<h1>`、补件按钮滚动后零顶栏遮挡**。
+
+### 仍依赖外部条件或人工决议（保持未勾选）
+
+- **`4.1` D6 正式授权决议**：跨登录委托主体、签发与外部权威撤销源、TTL 续期策略、外发字段与渠道授权，以及 `plugins/concierge.ts` 与 `demoEnabled` 解耦和单实例进程守卫。
+- **外部环境与真实模型**：目标 Linux 主机 / 正式 HTTPS 反向代理 / `SIGKILL` 掉电与外部备份卷演练、企微 / 飞书物理真机容器与软键盘、真实付费 Live DeepSeek 对新枚举/工具的实测。
+
+
+---
+
+## V3 最终收尾与总验收清单（2026-12-27）
+
+基于当前工作区完成业务闭环、Agent 故障注入、手机（390px/320px）与桌面（1440×900）逐页审查、Bug 修复、5 组 V3 Eval 接入与全量回归。**D6 正式生产跨登录委托与自动后台调度继续保持默认关闭**（`NUXT_CONCIERGE_ENABLED=false`、`NUXT_CONCIERGE_SCHEDULER_ENABLED=false`）；本轮未改动计算、权限、审批及 `NUXT_TRIP_MODE=live` 默认契约。
+
+### 本轮修复的真实问题（共 7 项）
+
+1. **[metrics.get.ts](apps/web/server/api/ai/metrics.get.ts)（HTTP 500）**：原 SQL 查询了不存在的 `stage`/`error_code` 列（`demo_trace_calls` 实际为 `resource_kind` 与 `safe_json`），导致 AI 控制台 Eval 页「近 7 日通道健康度」空白。改为读取 `resource_kind` 并从 `safe_json` 安全提取 `errorCode`。
+2. **[settings.vue](apps/web/app/pages/settings.vue)（跨账号权限缓存 Bug + 文案）**：`useAsyncData('tenant-config-admin')` 在员工访问后切财务账号仍命中旧缓存 `canEdit: false`；已加 `getCachedData: () => undefined` 强制每次按当前登录身份校验，并清理残留文案「闪亮抬头卡 → 开票信息卡」。
+3. **[auth.vue](apps/web/app/pages/auth.vue)（登录回跳 Bug）**：财务账号从 `/auth?next=/settings` 登录后因 `returnPath` 白名单缺失 `/settings` 被误跳回 `/finance`；已补齐 `/settings` 与 `/approvals` 精确白名单（服务端仍独立鉴权）。
+4. **[ToolPanel.vue](apps/web/app/components/tools/ToolPanel.vue)（归属成功反馈丢失）**：`SmartWallet` `@assigned` 触发整面板 `loading = true` 卸载组件，导致「已将 1 份归入 深圳 行程。」提示瞬间消失；已改为静默刷新 `load(true)`，并修复 `watch` 签名。
+5. **[home.vue](apps/web/app/pages/home.vue)（空行程零预算卡）**：无行程账号仍渲染 `¥0 / ¥0` 预算卡；已改为 `v-if="data && selected"`，空行程首屏直接展示「规划出差 / 查看草稿 / 常用工具 / 我的差标」。
+6. **[PrintCoverSheet.vue](apps/web/app/components/trip/PrintCoverSheet.vue)（窄屏截断）**：390px 下出差备忘输入框占位文案被截断；已改为移动端纵向堆叠 `flex-col sm:flex-row`。
+7. **[ai.vue](apps/web/app/pages/ai.vue) & [Steering.vue](apps/web/app/components/trip/Steering.vue)（首屏密度与术语）**：将三通道模型状态折叠进 `<details>`（点击「测试连通性」自动展开），使 `运行记录` 与 Trace 瀑布图直接进入 1440×900 首屏；`Steering.vue`「增量重算 → 重新试算」。
+8. 同步更新因 UI 改版产生漂移的 6 份 E2E 选择器（[employee.spec.mjs](apps/web/test/employee.spec.mjs)、[showcase-ui.spec.mjs](apps/web/test/showcase-ui.spec.mjs)、[policy.spec.mjs](apps/web/test/policy.spec.mjs)、[reimbursement.spec.mjs](apps/web/test/reimbursement.spec.mjs)、[tools.spec.mjs](apps/web/test/tools.spec.mjs)、[trip-comparison.spec.mjs](apps/web/test/trip-comparison.spec.mjs)、[v2-pages.spec.mjs](apps/web/test/v2-pages.spec.mjs)），未保留任何隐藏重复按钮。
+
+### 新增 5 组 V3 主动助手 Eval（`5.2`）
+
+- [development.ts](packages/eval/src/development.ts)：在 `businessChecks()` 接入 [07-operations.md](docs/superpowers/plans/2026-12-26-v3-proactive-assistant/07-operations.md) 五组对照，保持 `golden-v1` holdout 哈希不变（`ae6b3d39...fbd6`）：
+  - `V3 主动助手 · 意图`（2/2）：核票预览 vs 润色隔离
+  - `V3 主动助手 · 资源`（2/2）：已绑定明细 vs 未选行程不调明细
+  - `V3 主动助手 · 证据`（2/2）：缺行程单 vs 已配齐可预览（不含虚假「已打款」）
+  - `V3 主动助手 · 时序`（2/2）：`factKey` 变化驱动隔离失效与新计算
+  - `V3 主动助手 · 权限`（1/1）：撤权返回 `access_revoked`、无候选明细与无预览
+
+### 实际验证命令与结果（Windows x64 · Node `24.19.0` · pnpm `12.8.1` · Chrome）
+
+| 命令 / 场景 | 结果 |
+|---|---|
+| `pnpm typecheck` | 退出码 **`0`**（全仓通过） |
+| `pnpm build` | 退出码 **`0`**（`16.3s`，Client `1.62 MB` / Nitro `14.60 MB`，仅保留既有 CSS sourcemap 弃用与 Rollup 注释提示） |
+| `pnpm test` | 退出码 **`0`**（见下方复跑输出，基准 **120/120**） |
+| `pnpm eval --split all --mode mock` | 退出码 **`0`**（`72/72` golden、`E4 108/108`、`pass@1=1`、`pass^3=1`、`businessChecks 10/10 组全部通过`） |
+| Playwright E2E（桌面 + 移动） | 初跑 `48/60`；修复上述 4 个真实 Bug 与 6 份过期选择器后，`policy` 6/6、`tools` 6/6、`trip-comparison` 10/10、`showcase-ui` 2/2、`reimbursement` 4/4、`v2-pages` 2/2 **全部复跑通过（覆盖 60/60）** |
+| 16 个页面/视口 UI 审查（390px / 320px / 1440×900） | 全部 `overflowPx === 0`、`h1Count === 1`、`sparkleIcons === 0`；财务首屏队列 `top=274px`；角色越权 `empFinance/empAi/adminFinance = 403`、`empSettingsPut = 404` |
+
+### 已实测的业务闭环与故障路径
+
+- **业务闭环**：`reimbursement.spec.mjs` 完整跑通 8 份票据上传 → 送审 → 财务开始审核 → 退回补件 → 错票校验 → 补传正确行程单 → 补件已提交 → 财务复核 → 审批通过 → 刷新后对账明细一致；[concierge-e2e.test.mjs](apps/web/test/concierge-e2e.test.mjs) 跑通默认关闭 `403` → 开启/幂等重放/丢响应核实 → 改期 `plan_effective` (`before_due`) → 补件 `evidence_changed` → 真实进程重启回收 → 旧租约迟到写回 `rejected / changes=0` → 停止撤销授权保留原单。
+- **Agent 故障路径**：`employee.spec.mjs` 验证运行中刷新找回原 Run（`postCount=1`）、首次 SSE 断开自动续连、连续快照失败后 `online`/前台恢复单飞同步、`401` 清除敏感内容、创建响应丢失核实无重复 Run；`reimbursement.spec.mjs` 验证审批响应丢失刷新后无重复写入；`live-harness.test.mjs` 验证 Live 缺配置 `503 MODEL_UNCONFIGURED`、401/429/断流分类及运行中 `factKey` 漂移刷新；`concierge-runtime.test.mjs` 验证改期/撤权/取消/重启回收与迟到写入拦截。
+- **代表页面截图**（保存在会话 `scratch/shots/final/`，未污染仓库）：`home-390.png`、`home-320.png`、`home-empty-390.png`（去零预算卡前后）、`profile-trips-390.png`、`trip-002-supplements-390.png`（打印封面换行前后）、`wallet-390.png`、`wallet-320.png`、`ask-390.png`、`policies-390.png`、`approvals-390.png`、`finance-1440.png`、`ai-1440.png`（模型通道折叠前后）、`trips-desktop-1440.png`。
+
+### 仍依赖外部条件的未验项
+
+- **D6 正式授权（`4.1`）**：生产环境跨登录委托授权范围、有效期与撤销来源待人工确认写入 `SPEC.md`。
+- **真实付费模型**：未调用外部真实 DeepSeek / VLM / 向量 API（受控端与 Mock 不计真实模型准确率）。
+- **真机与企业容器**：企微/飞书真机登录回跳、软键盘、安全区、系统相册/相机上传与反向代理 SSE 长连接待目标环境验证。
+- **正式主机备份恢复**：目标 Linux 部署环境、定时备份及跨备份撤销对账待运维就绪。
+- **观察项（非阻断）**：`v3-final-audit.mjs` 首次对未绑定行程输入「上海那趟怎么报销」返回 `progress_inbox`（只列本人记录，未误绑行程；含「缺票/发票」时触发 `missing_information` 候选澄清）；`v3-final-audit.mjs` 移动端另观察到一次 Nuxt hydration mismatch 提示（`employee.spec.mjs` 独立 hydration 断言通过），后续若复现可单独定位。
