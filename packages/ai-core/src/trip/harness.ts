@@ -7,12 +7,8 @@ import type { PolicySource } from '@travelflow/shared/policy';
 import { TripProposalInput } from '@travelflow/shared/trip';
 import { createToolGateway, type ToolAuditEvent, type ToolErrorCode } from '../tools/gateway.ts';
 import { defaultAllowedCapabilities, type ToolContext } from '../tools/registry.ts';
-import {
-  createTripToolRegistry,
-  type PolicySearchToolOutput,
-  type TripProposeOutcome,
-  type TripToolPort,
-} from '../tools/trip-tools.ts';
+import { createTripToolRegistry, type PolicySearchToolOutput, type TripProposeOutcome, type TripToolPort } from '../tools/trip-tools.ts';
+import type { IssueDetailResult } from '@travelflow/shared/concierge';
 import { recalculateTripChange, resolveTripChange, type CachedTripCalculation, type TripBaseline,
   type TripConstraints, type TripPolicyInput } from './calculate.ts';
 import { buildModelHistoryMessages, estimateContextTokens, type CompactTripContext } from './context.ts';
@@ -40,8 +36,8 @@ function traceFields(value: unknown) {
 const skills = {
   change: { id: 'trip-change', version: '1', summary: '梳理延期、返程限制与方案差额',
     body: '涉及行程延期、改期或修改酒店报价试算时，只要用户已给出延期天数、新会议日期或新酒店报价（或上下文已有延期约束），请立即调用 propose_trip_change 生成方案 A/B 试算结果（未说明保留原机票时 keepOriginalTicket 传 false）；需要查询差标限额或规则依据时调用 search_policy；仅需要查看行程基线时调用 read_trip。禁止跳过工具直接口算或仅复述行程。' },
-  consult: { id: 'trip-consult', version: '1', summary: '只读核对行程、费用、待办与制度依据',
-    body: '用只读工具核对员工实际问到的业务事实：行程与预订用 read_trip，差标、制度与限额用 search_policy。只回答能核实的内容；没有核实的金额、审批状态和条款不要编造。需要修改、试算或提交时只说明下一步，不直接调用修改类工具。' },
+  consult: { id: 'trip-consult', version: '2', summary: '只读核对行程、费用、缺票、待办与制度依据',
+    body: '用只读工具核对员工实际问到的业务事实：行程与预订用 read_trip，差标、制度与限额用 search_policy，核对具体第几笔费用为什么缺票时用 read_issue_detail。只回答能核实的内容；没有核实的金额、审批状态和条款不要编造。持续跟进请求只展示预览，不声称已开启后台任务。' },
   plain: { id: 'trip-plain', version: '1', summary: '直接回应问候、办公写作与范围外话题', tools: [],
     body: '当前没有业务查询任务。按员工正在做的事直接回应：问候就简短问候，办公写作就继续完成写作。不要索取行程信息，不要声称查过数据，也不要把对话拉回差旅模板。' },
 } as const;
@@ -113,7 +109,7 @@ export type TripTools = TripToolPort;
 type Recalculated = ReturnType<typeof recalculateTripChange>;
 export type TripTrial = { kind: 'trial'; baseline: TripBaseline; constraints: TripConstraints; policy: TripPolicyInput;
   scenarios: [Recalculated, Recalculated]; assistantText?: string };
-type Outcome = ({ kind: 'overview' | 'no_trip' | 'missing' | 'conflict'; constraints?: TripConstraints; assistantText?: string; policyResult?: PolicySearchToolOutput; policyRefs?: PolicySource[] }
+type Outcome = ({ kind: 'overview' | 'no_trip' | 'missing' | 'conflict'; constraints?: TripConstraints; assistantText?: string; policyResult?: PolicySearchToolOutput; policyRefs?: PolicySource[]; issueDetail?: IssueDetailResult }
   | { kind: 'unavailable'; errorCode?: TripErrorCode; assistantText?: string } | TripTrial);
 type ToolObserver = (event: {
   toolCallId: string;
@@ -227,7 +223,7 @@ export async function understandTripTurn(input: string, context: CompactTripCont
     let failure: TripErrorCode | undefined;
     try {
       const modelContext = normalizeContext({
-        systemPrompt: turnUnderstandingPrompt + (attempt > 1 ? '\n上次格式错误。这次仅用四个指定字段返回合法 JSON。' : ''),
+        systemPrompt: turnUnderstandingPrompt + (attempt > 1 ? '\n上次格式错误。这次仅用指定字段（goal, reads, subject, missing 及可选 followUp）返回合法 JSON。' : ''),
         messages: [...messages, { role: 'user' as const, content: input, timestamp: Date.now() }],
         tools: [],
       });
@@ -319,6 +315,7 @@ export async function runTripHarness(input: string, port: TripTools, signal: Abo
   const selected = plan.goal === 'trial' ? skills.change : plannedTools.length ? skills.consult : skills.plain;
   let outcome: Outcome = { kind: plan.goal === 'trial' ? 'unavailable' : 'overview' };
   let policyResult: PolicySearchToolOutput | undefined;
+  let issueDetailResult: IssueDetailResult | undefined;
   const collectedPolicyRefs = new Map<string, PolicySource>();
   let turns = options.callsUsed ?? 0;
 
@@ -350,12 +347,18 @@ export async function runTripHarness(input: string, port: TripTools, signal: Abo
     branchId: options.toolContext?.branchId ?? 'standalone-branch',
     revision: options.toolContext?.revision ?? 1,
     ...(options.toolContext?.tripId ? { tripId: options.toolContext.tripId } : {}),
+    ...(options.toolContext?.factKey ? { factKey: options.toolContext.factKey } : {}),
     ...(options.toolContext?.getCurrentRevision ? { getCurrentRevision: options.toolContext.getCurrentRevision } : {}),
+    ...(options.toolContext?.getCurrentFactKey ? { getCurrentFactKey: options.toolContext.getCurrentFactKey } : {}),
     signal,
   };
 
+  let consecutiveDedup = 0;
   const gateway = createToolGateway(registry, toolContext, (audit: ToolAuditEvent) => {
     auditedToolCalls.add(audit.toolCallId);
+    if (audit.status === 'succeeded' && audit.toolName === 'receipt.issue_detail') {
+      consecutiveDedup = audit.deduplicated ? consecutiveDedup + 1 : 0;
+    }
     observe({
       toolCallId: audit.toolCallId,
       name: audit.modelToolName,
@@ -367,7 +370,7 @@ export async function runTripHarness(input: string, port: TripTools, signal: Abo
       ...(audit.durationMs !== undefined ? { durationMs: audit.durationMs } : {}),
       ...(audit.resultSummary ? { resultSummary: audit.resultSummary } : {}),
     });
-    if (liveConfig && ['trip.read', 'policy.search', 'trip.propose_change'].includes(audit.toolName)) {
+    if (liveConfig && ['trip.read', 'policy.search', 'trip.propose_change', 'receipt.issue_detail'].includes(audit.toolName)) {
       if (audit.status === 'running') {
         const span: Observation = {
           spanId: `${callRunId}:tool:${callRevision}:${++toolSequence}`,
@@ -388,6 +391,8 @@ export async function runTripHarness(input: string, port: TripTools, signal: Abo
 
   const skillTools = plannedTools.filter((name) => (
     name !== 'policy.search' || Boolean(port.searchPolicy)
+  ) && (
+    name !== 'receipt.issue_detail' || Boolean(port.readIssueDetail)
   ) && (plan.goal === 'trial' || name !== 'trip.propose_change'));
   const agentTools = skillTools.length
     ? gateway.toAgentTools(skillTools, (def, result) => {
@@ -403,6 +408,9 @@ export async function runTripHarness(input: string, port: TripTools, signal: Abo
         for (const ref of policyResult.refs) {
           if (!collectedPolicyRefs.has(ref.anchorId)) collectedPolicyRefs.set(ref.anchorId, ref);
         }
+      }
+      if (def.name === 'receipt.issue_detail') {
+        issueDetailResult = result.data as IssueDetailResult;
       }
       return {
         text: JSON.stringify(result.data),
@@ -516,16 +524,25 @@ export async function runTripHarness(input: string, port: TripTools, signal: Abo
     // 混合问题（费用 + 制度）在 Mock 下也走一次只读制度检索，保证与 Live 相同的工具路径。
     const policyCall = !cancelled && turn === 1 && !call && plan.reads.includes('policy')
       && agentTools.some((item) => item.name === 'search_policy');
+    const issueIndexMatch = input.match(/第\s*([一二三四五六七八九十\d]+)\s*笔/);
+    const digits = ['零', '一', '二', '三', '四', '五', '六', '七', '八', '九', '十'];
+    const issueIndexRaw = issueIndexMatch?.[1];
+    const issueIndex = issueIndexRaw
+      ? (/^\d+$/.test(issueIndexRaw) ? Number(issueIndexRaw) : Math.max(1, digits.indexOf(issueIndexRaw)))
+      : 0;
+    const issueCall = !cancelled && turn === 1 && !call && !policyCall && issueIndex > 0
+      && agentTools.some((item) => item.name === 'read_issue_detail');
     const { hotelQuotes: _quotes, ...extracted } = options.constraints ?? (call ? mockTripConstraints(input) : null)
       ?? { keepOriginalTicket: false };
     const parsedParams = TripProposalInput.safeParse(extracted);
     const args = parsedParams.success ? parsedParams.data : { keepOriginalTicket: extracted.keepOriginalTicket };
-    const reason = cancelled ? 'aborted' : call ? 'toolUse' : 'stop';
+    const reason = cancelled ? 'aborted' : (call || policyCall || issueCall) ? 'toolUse' : 'stop';
     const message: AssistantMessage = {
       role: 'assistant', api: current.api, provider: current.provider, model: current.id, timestamp: Date.now(),
       content: cancelled ? [] : call ? [{ type: 'toolCall', id: 'trip-change', name: compareTool, arguments: args }]
         : policyCall ? [{ type: 'toolCall', id: 'trip-policy', name: 'search_policy', arguments: { query: input.slice(0, 200) } }]
-          : [{ type: 'text', text: fallbackReply[plan.goal] }],
+          : issueCall ? [{ type: 'toolCall', id: 'receipt-issue-detail', name: 'read_issue_detail', arguments: { index: Math.min(100, issueIndex) } }]
+            : [{ type: 'text', text: fallbackReply[plan.goal] }],
       stopReason: reason, usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { ...cost, total: 0 } },
     };
     const stream = createAssistantMessageEventStream();
@@ -552,7 +569,9 @@ export async function runTripHarness(input: string, port: TripTools, signal: Abo
     },
     toolExecution: 'sequential',
     finishTurn({ toolResults }) {
-      if (turns >= 8 || (toolResults.some((result) => result.isError) && outcome.kind === 'unavailable')) return { action: 'end' };
+      if (turns >= 8 || consecutiveDedup >= 2 || (toolResults.some((result) => result.isError) && outcome.kind === 'unavailable')) {
+        return { action: 'end' };
+      }
     },
     streamFn: liveStreamFn ?? mockStreamFn,
   });
@@ -648,11 +667,13 @@ export async function runTripHarness(input: string, port: TripTools, signal: Abo
         outcome = { kind: 'missing', assistantText };
       } else if (assistantText && outcome.kind !== 'unavailable') {
         outcome = { ...outcome, assistantText, ...(policyResult ? { policyResult } : {}),
+          ...(issueDetailResult ? { issueDetail: issueDetailResult } : {}),
           ...(collectedPolicyRefs.size ? { policyRefs: [...collectedPolicyRefs.values()] } : {}) };
       }
     }
-    if (!liveConfig && (policyResult || collectedPolicyRefs.size)) {
+    if (!liveConfig && (policyResult || issueDetailResult || collectedPolicyRefs.size)) {
       outcome = { ...outcome, ...(policyResult ? { policyResult } : {}),
+        ...(issueDetailResult ? { issueDetail: issueDetailResult } : {}),
         ...(collectedPolicyRefs.size ? { policyRefs: [...collectedPolicyRefs.values()] } : {}) };
     }
     const retryCount = Math.max(0, statusCodes.length - durationsMs.length);
