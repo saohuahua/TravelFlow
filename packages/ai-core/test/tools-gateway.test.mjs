@@ -281,3 +281,58 @@ test('TripToolRegistry rejects cross-trip read and harness traces read_trip, sea
   ]);
   assert.ok(observed.every((e) => e.registryVersion === 'trip-tools-v1'));
 });
+
+test('ToolGateway isolates dedup cache across factKey changes and tenant/actor scopes', async () => {
+  let reads = 0;
+  let currentFact = 'fact-v1';
+  const registry = createToolRegistry({
+    version: 'reg-cache-v1',
+    allowedCapabilities: ['receipt.issue_detail'],
+    tools: [{
+      name: 'receipt.issue_detail',
+      modelName: 'read_issue_detail',
+      version: '1.0.0',
+      label: '查看明细',
+      description: 'Read detail',
+      parameters: baseSchema,
+      input: inputSchema,
+      output: { parse: (v) => v },
+      capability: 'receipt.issue_detail',
+      effect: 'read',
+      timeoutMs: 1000,
+      execute: async () => {
+        reads++;
+        return { ok: true, fact: currentFact, callNo: reads };
+      },
+    }],
+  });
+
+  const gw = createToolGateway(registry, {
+    tenantId: 'lanxu',
+    actorId: 'employee-chen',
+    capabilities: ['receipt.issue_detail'],
+    runId: 'run-c1',
+    sessionId: 'sess-c1',
+    branchId: 'branch-c1',
+    revision: 1,
+    tripId: 'T1',
+    factKey: 'fact-v1',
+    getCurrentFactKey: () => currentFact,
+    signal: AbortSignal.timeout(3_000),
+  }, () => {});
+
+  const first = await gw.execute('c1', 'read_issue_detail', { q: '2' });
+  const second = await gw.execute('c2', 'read_issue_detail', { q: '2' });
+  assert.equal(first.ok && second.ok, true);
+  assert.equal(first.deduplicated, false);
+  assert.equal(second.deduplicated, true);
+  assert.equal(reads, 1);
+
+  // When underlying factKey drifts within the same revision, cached entry MUST NOT be reused.
+  currentFact = 'fact-v2';
+  const afterDrift = await gw.execute('c3', 'read_issue_detail', { q: '2' });
+  assert.equal(afterDrift.ok, true);
+  assert.equal(afterDrift.deduplicated, false);
+  assert.equal(afterDrift.data.fact, 'fact-v2');
+  assert.equal(reads, 2);
+});

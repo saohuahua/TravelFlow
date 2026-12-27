@@ -15,7 +15,9 @@ export interface ToolContext {
   revision: number;
   signal: AbortSignal;
   tripId?: string;
+  factKey?: string;
   getCurrentRevision?: () => number | Promise<number>;
+  getCurrentFactKey?: () => string | Promise<string>;
 }
 
 export interface ToolDefinition<I = unknown, O = unknown> {

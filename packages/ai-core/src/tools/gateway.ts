@@ -78,8 +78,17 @@ export class ToolCallError extends Error {
   }
 }
 
-function canonicalKey(toolName: string, input: unknown) {
-  return `${toolName}:${createHash('sha256').update(JSON.stringify(input ?? null)).digest('hex')}`;
+function canonicalKey(context: ToolContext, toolName: string, input: unknown) {
+  // Invariant: tool dedup cache must stay scoped to authorization, resource, revision, and factKey
+  // so a cached read can never leak across tenants/users or survive a version drift.
+  return `${toolName}:${createHash('sha256').update(JSON.stringify([
+    context.tenantId,
+    context.actorId,
+    context.tripId ?? '',
+    context.revision,
+    context.factKey ?? '',
+    input ?? null,
+  ])).digest('hex')}`;
 }
 
 function classifyExecutionError(cause: unknown, timedOut: boolean, cancelled: boolean): { code: ToolErrorCode; retryable: boolean; message: string } {
@@ -114,6 +123,11 @@ export function createToolGateway(
   async function isRevisionStale() {
     if (!context.getCurrentRevision) return false;
     return (await context.getCurrentRevision()) !== context.revision;
+  }
+
+  async function isFactKeyStale() {
+    if (!context.factKey || !context.getCurrentFactKey) return false;
+    return (await context.getCurrentFactKey()) !== context.factKey;
   }
 
   async function execute(
@@ -209,8 +223,11 @@ export function createToolGateway(
     }
     validatedInput = parsedInput.data;
 
-    const dedupId = canonicalKey(def.name, parsedInput.data);
-    if (dedupCache.has(dedupId)) {
+    const dedupId = canonicalKey(context, def.name, parsedInput.data);
+    // Do not serve a cached result if the underlying factKey drifted within the same revision.
+    const factStaleBeforeCache = await isFactKeyStale();
+    if (factStaleBeforeCache) dedupCache.delete(dedupId);
+    if (!factStaleBeforeCache && dedupCache.has(dedupId)) {
       const cached = dedupCache.get(dedupId);
       const durationMs = Date.now() - startedAt;
       observer({ ...baseAudit, status: 'succeeded', durationMs, resultSummary: summarizeOutput(cached),
@@ -264,7 +281,9 @@ export function createToolGateway(
         return failWith('TOOL_OUTPUT_INVALID', false, '工具输出不符合契约结构。');
       }
 
-      dedupCache.set(dedupId, parsedOutput.data);
+      if (!(await isFactKeyStale())) {
+        dedupCache.set(dedupId, parsedOutput.data);
+      }
       const durationMs = Date.now() - startedAt;
       observer({ ...baseAudit, status: 'succeeded', durationMs, resultSummary: summarizeOutput(parsedOutput.data),
         validatedInput, validatedOutput: parsedOutput.data, deduplicated: false });

@@ -1,5 +1,11 @@
 import type { PolicySource } from '@travelflow/shared/policy';
 import {
+  IssueDetailInputSchema,
+  IssueDetailResultSchema,
+  type IssueDetailInput,
+  type IssueDetailResult,
+} from '@travelflow/shared/concierge';
+import {
   PolicySearchInputSchema,
   PolicySearchOutputSchema,
   TripProposalInput,
@@ -21,7 +27,7 @@ import {
   type TripConstraints,
   type TripPolicyInput,
 } from '../trip/calculate.ts';
-import { createToolRegistry, type ToolContext, type ToolDefinition } from './registry.ts';
+import { createToolRegistry, defaultAllowedCapabilities, type ToolContext, type ToolDefinition } from './registry.ts';
 import { ToolCallError } from './gateway.ts';
 
 export type { PolicySearchToolInput, PolicySearchToolOutput };
@@ -30,6 +36,7 @@ export interface TripToolPort {
   readTrip(signal: AbortSignal, tripId?: string): (TripBaseline & { cityTier?: number }) | null | Promise<(TripBaseline & { cityTier?: number }) | null>;
   hotelPolicy(dates: readonly string[], signal: AbortSignal): TripPolicyInput | Promise<TripPolicyInput>;
   searchPolicy?(input: PolicySearchToolInput, signal: AbortSignal): PolicySearchToolOutput | Promise<PolicySearchToolOutput>;
+  readIssueDetail?(input: IssueDetailInput, signal: AbortSignal): IssueDetailResult | Promise<IssueDetailResult>;
 }
 
 export type TripProposeOutcome =
@@ -235,8 +242,44 @@ export function createTripToolRegistry(
     },
   };
 
+  const tools: ToolDefinition<any, any>[] = [readTool, policyTool, proposeTool];
+  const allowedCapabilities: string[] = [...defaultAllowedCapabilities];
+
+  if (port.readIssueDetail) {
+    allowedCapabilities.push('receipt.issue_detail');
+    const issueDetailTool: ToolDefinition<IssueDetailInput, IssueDetailResult> = {
+      name: 'receipt.issue_detail',
+      modelName: 'read_issue_detail',
+      version: '1.0.0',
+      label: '查看费用缺项明细',
+      description: 'Read a single authorized expense/issue explanation by 1-based candidate index bound to the current factKey.',
+      parameters: {
+        type: 'object',
+        required: ['index'],
+        additionalProperties: false,
+        properties: {
+          index: { type: 'integer', minimum: 1, maximum: 100 },
+        },
+      },
+      input: IssueDetailInputSchema,
+      output: IssueDetailResultSchema,
+      capability: 'receipt.issue_detail',
+      effect: 'read',
+      timeoutMs: 2_000,
+      retryable: true,
+      async execute(input, context) {
+        if (!context.tripId) {
+          throw new ToolCallError('TOOL_FORBIDDEN', '请先选择要核对的行程后再查看费用明细。');
+        }
+        return port.readIssueDetail!(input, context.signal);
+      },
+    };
+    tools.push(issueDetailTool);
+  }
+
   return createToolRegistry({
-    version: 'trip-tools-v1',
-    tools: [readTool, policyTool, proposeTool],
+    version: port.readIssueDetail ? 'trip-tools-v2' : 'trip-tools-v1',
+    allowedCapabilities,
+    tools,
   });
 }
