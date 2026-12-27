@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { planItemSchema } from './plan.ts';
 import type { EmployeeAllowanceItem } from './policy.ts';
 import type { ColdStartChecklist, InvoiceTitleConfig, MonthCloseBannerInfo } from './enterprise.ts';
+import { ReviewCardSchema } from './concierge.ts';
 
 const id = z.string().min(1).max(160);
 const version = z.int().positive();
@@ -102,6 +103,7 @@ export const AgentUIBlockSchema = z.discriminatedUnion('kind', [
     tripId: id, attachmentIds: z.array(id).min(1).max(8), evidenceVersion: id, caseId: id.optional(),
     countReady: z.int().min(0).max(8), countNeedsReview: z.int().min(0).max(8),
   }) }),
+  z.strictObject({ ...blockHeader, kind: z.literal('return_review'), data: ReviewCardSchema }),
   z.strictObject({ ...blockHeader, kind: z.literal('policy_evidence'), data: z.strictObject({
     level: z.enum(['supported', 'partial', 'conflicted', 'unsupported']), refs: z.array(policyRef), snapshotId: id.optional(),
     retrievalSource: z.enum(['rule', 'live', 'mock', 'local']).optional(),

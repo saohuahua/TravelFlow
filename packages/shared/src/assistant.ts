@@ -62,6 +62,7 @@ export const TurnPlanSchema = z.strictObject({
   reads: z.array(z.enum(['trip', 'budget', 'progress', 'policy', 'receipts'])).max(5),
   subject: z.enum(['none', 'current', 'choose', 'mine']),
   missing: z.array(z.enum(['trip', 'city', 'meeting_date', 'stay_dates', 'return_ticket', 'quote'])).max(6),
+  followUp: z.enum(['preview', 'status', 'stop_preview']).optional(),
 });
 
 export type TurnPlan = z.infer<typeof TurnPlanSchema>;

@@ -201,10 +201,10 @@ export function buildLogisticsSteps(
   if (status === 'approved') {
     return [
       { key: 'submitted', label: '已提交', roleLabel: '员工本人', state: 'done' },
-      { key: 'manager', label: '直属已批', roleLabel: '直属主管', state: 'done' },
-      { key: 'finance', label: '财务已批', roleLabel: '财务稽核', state: 'done' },
-      { key: 'payout', label: '待打款', roleLabel: '出纳排期', state: 'current' },
-      { key: 'settled', label: '已到账', roleLabel: '银行回单', state: 'waiting' },
+      { key: 'manager', label: '审核', roleLabel: '已核对', state: 'done' },
+      { key: 'finance', label: '审批通过', roleLabel: '财务稽核', state: 'done' },
+      { key: 'payout', label: '付款状态', roleLabel: '暂无记录', state: 'waiting' },
+      { key: 'settled', label: '回单归档', roleLabel: '暂无记录', state: 'waiting' },
     ];
   }
   return [

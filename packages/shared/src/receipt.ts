@@ -304,7 +304,7 @@ export const BatchPreReviewSchema = z.strictObject({
     snapshotNo: z.int().positive(),
     payloadHash: z.string().regex(/^[a-f0-9]{64}$/),
   })).min(1).max(50),
-  samplingRateBps: z.int().min(0).max(10_000).default(1000),
+  samplingRateBps: z.int().min(0).max(10_000).optional(),
   samplingSeed: z.string().trim().min(1).max(80).optional(),
 });
 export interface BatchPreReviewResult {
@@ -330,6 +330,8 @@ export interface ReceiptPrecheck extends ReceiptLedger {
   billSuggestions?: BillMatchSuggestion[];
   riskSignals?: AuditRiskSignal[];
   incompletePairCount?: number;
+  defaultDailyAllowanceFen?: number;
+  requirePairedTaxiSheet?: boolean;
   version: string;
   attachments: ReceiptAttachment[];
   /** Active attempt only. Original fields and source locations remain on attachments. */
@@ -361,8 +363,8 @@ export const FinanceQueueFilter = z.strictObject({
 export const FinancePolicyAnchorSchema = z.strictObject({ version: z.string().min(1).max(160), anchor: z.string().min(1).max(160) });
 export interface FinancePolicyAnchor { source: PolicySource; section: PolicySection }
 export type ReimbursementStatus = z.infer<typeof ReimbursementStatusSchema>;
-export const reimbursementStatusLabels = { draft: '草稿', submitted: '已提交', in_review: '审核中',
-  approved: '已通过', returned: '待补件', resubmitted: '已补件' } as const;
+export const reimbursementStatusLabels = { draft: '草稿', submitted: '已提交', in_review: '财务审核中',
+  approved: '审批通过', returned: '待补件', resubmitted: '补件已提交' } as const;
 export type ReimbursementAction = z.infer<typeof ReimbursementActionSchema>;
 export type DraftReimbursement = z.infer<typeof DraftReimbursementSchema>;
 export interface ReimbursementSummary {
