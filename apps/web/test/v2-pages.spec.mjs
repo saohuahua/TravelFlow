@@ -7,7 +7,7 @@ import { launchBuiltServer } from './built-server.mjs';
 test('V2 core pages smoke flow and 320/390/1440 zero horizontal overflow', async ({ page }, info) => {
   test.setTimeout(90_000);
   const mobile = info.project.name === 'mobile';
-  const origin = `http://127.0.0.1:${mobile ? 4232 : 4231}`;
+  const origin = `http://127.0.0.1:${mobile ? 4262 : 4261}`;
   const directory = await mkdtemp(join(tmpdir(), 'travelflow-v2-e2e-'));
   let stop;
   const assertNoOverflow = async (label) => {
@@ -28,7 +28,7 @@ test('V2 core pages smoke flow and 320/390/1440 zero horizontal overflow', async
     await page.getByRole('button', { name: '以 陈宇 登录演示' }).click();
     await expect(page).toHaveURL(/\/home$/);
     await expect(page.getByRole('article', { name: '行程通票主卡' })).toBeVisible();
-    await expect(page.getByRole('region', { name: '企业开票抬头卡' })).toBeVisible();
+    await expect(page.getByRole('button', { name: '开票信息' })).toBeVisible();
     await assertNoOverflow('/home');
     if (mobile) {
       await page.setViewportSize({ width: 320, height: 844 });
@@ -43,10 +43,10 @@ test('V2 core pages smoke flow and 320/390/1440 zero horizontal overflow', async
     await walletPanel.getByRole('button', { name: '粘贴账单' }).click();
     await walletPanel.locator('textarea').fill('2026-12-02 滴滴出行 -45.00 微信支付 单号 TXN998877');
     await walletPanel.getByRole('button', { name: '识别账单' }).click();
-    await expect(walletPanel.getByText('已识别 1 笔支付账单')).toBeVisible();
-    await expect(walletPanel.getByText('待归属').first()).toBeVisible();
-    await walletPanel.getByRole('button', { name: '归入推荐行程' }).first().click();
-    await expect(walletPanel.getByText('已将 1 项归入行程')).toBeVisible();
+    await expect(walletPanel.getByText(/已识别 1 笔账单/)).toBeVisible();
+    await expect(walletPanel.getByText('待分配').first()).toBeVisible();
+    await walletPanel.getByRole('button', { name: /^归入[^\s]+$/ }).first().click();
+    await expect(walletPanel.getByText(/已将 1 份归入/)).toBeVisible();
     await assertNoOverflow('/tools?tool=wallet');
     if (mobile) {
       await page.setViewportSize({ width: 320, height: 844 });

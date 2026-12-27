@@ -29,7 +29,7 @@ test('console routes enforce permissions and the authorized account can rerun V3
     const runs = await demoTraceRuns(origin, employeeCookie.name + '=' + employeeCookie.value);
     await page.getByRole('link', { name: '切换账号' }).click();
     await login('Trace 只读账号');
-    await expect(page).toHaveURL(/\/ai(?:\?|$)/);
+    await expect(page).toHaveURL(/^https?:\/\/[^/]+\/ai(?:\?|$)/);
     await page.goto(origin + '/ai?tab=sandbox');
     await expect(page.getByRole('heading', { name: '当前账号没有此功能的读取权限' })).toBeVisible();
     await page.goto(origin + '/ai?tab=eval');

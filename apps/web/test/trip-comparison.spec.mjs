@@ -104,7 +104,7 @@ test('frozen budget and isolated late-return options stay read-only', async ({ p
   await prompt.press('Enter');
   await expect(page.getByRole('region', { name: '方案对比' })).toBeVisible();
   await prompt.fill('预算不超过3000元，同时保留原酒店，并且晚上十点前到家');
-  await page.getByRole('button', { name: '打开行程决策' }).click();
+  await page.getByRole('button', { name: '行程决策', exact: true }).click();
   const card = page.getByRole('region', { name: '行程决策' });
   await expect(card).toContainText('住宿最多 ¥50/晚');
   await expect(card).toContainText('缺少出发');
@@ -122,7 +122,7 @@ test('frozen budget and isolated late-return options stay read-only', async ({ p
   await expect(card).toContainText('¥2,925');
   await expect(card.getByText(/提交|生成确认单/)).toHaveCount(0);
   await prompt.fill('预算4000元');
-  await page.getByRole('button', { name: '打开行程决策' }).click();
+  await page.getByRole('button', { name: '行程决策', exact: true }).click();
   await card.getByRole('button', { name: '预览选中方案申请' }).click();
   await expect(page.getByText(/申请预览 ·/)).toContainText('3,460');
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy();

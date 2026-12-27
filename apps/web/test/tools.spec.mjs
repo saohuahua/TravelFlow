@@ -78,7 +78,7 @@ freshEmployee('wallet links to precheck and missing supplements in tool center',
   await page.getByRole('button', { name: '打开工具：票夹与重复检查', exact: true }).click();
   const wallet = page.getByRole('dialog', { name: '票夹与重复检查' });
   await expect(wallet).toBeVisible();
-  await expect(wallet).toContainText('还没有上传凭证');
+  await expect(wallet).toContainText('还没上传凭证');
   await wallet.getByRole('button', { name: '关闭工具面板' }).click();
 
   await page.getByRole('button', { name: '打开工具：缺票与补件', exact: true }).click();

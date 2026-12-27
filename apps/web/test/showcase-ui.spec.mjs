@@ -50,14 +50,23 @@ test('showcase pack renders formal Chinese copy, observable Trace/Eval details, 
     await page.keyboard.press('Escape');
     await expect(palette).toBeHidden();
 
-    // Trips compact ledger + card toggle
+    // Trips compact list on mobile, table on desktop
     await page.goto(`${origin}/profile?tab=trips`);
-    await expect(page.getByRole('table')).toContainText('华北政企招投标');
-    await expect(page.getByRole('table')).toContainText('待补件');
+    if (mobile) {
+      await expect(page.getByText('华北政企招投标').first()).toBeVisible();
+      await expect(page.getByText('待补件').first()).toBeVisible();
+    } else {
+      await expect(page.getByRole('table')).toContainText('华北政企招投标');
+      await expect(page.getByRole('table')).toContainText('待补件');
+    }
 
     // Policy studio matrix & real-time cross-year simulator
     await page.goto(`${origin}/policies`);
-    await expect(page.getByRole('table', { name: '住宿与费用标准矩阵' })).toBeVisible();
+    if (mobile) {
+      await expect(page.getByText('我的适用差标')).toBeVisible();
+    } else {
+      await expect(page.getByRole('table', { name: '住宿与费用标准矩阵' })).toBeVisible();
+    }
     await page.getByRole('button', { name: /跨年切分/ }).click();
     await expect(page.getByRole('region', { name: '差标合规试算' })).toContainText('¥980');
     await expect(page.getByRole('region', { name: '差标合规试算' })).toContainText('2025-12-31');
@@ -69,10 +78,8 @@ test('showcase pack renders formal Chinese copy, observable Trace/Eval details, 
     await page.goto(`${origin}/tools?trip=TRIP-002&tool=wallet`);
     const wallet = page.getByRole('dialog', { name: '票夹与重复检查' });
     await expect(wallet).toContainText('待补件');
-    await wallet.getByRole('link', { name: '查看缺票与补件' }).click();
-    const missing = page.getByRole('dialog', { name: '缺票与补件' });
-    await expect(missing).toContainText('退回待补件');
-    await expect(missing.getByRole('link', { name: /定位补件区/ })).toBeVisible();
+    await wallet.getByRole('link', { name: /去杭州补件/ }).click();
+    await expect(page).toHaveURL(/\/trips\/TRIP-002#supplements/);
     if (mobile) {
       await page.setViewportSize({ width: 320, height: 844 });
       await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
@@ -82,8 +89,9 @@ test('showcase pack renders formal Chinese copy, observable Trace/Eval details, 
     // Finance workbench Master-Detail + pools
     await page.goto(`${origin}/auth?next=/finance`);
     await page.getByRole('button', { name: '以 财务测试账号 登录演示' }).click();
-    await expect(page.getByRole('region', { name: '项目预算池实时监控' })).toContainText('华东医疗峰会预算池');
     await expect(page.getByRole('region', { name: '待审行程变更' })).toContainText('西南区域巡检');
+    await page.getByRole('tab', { name: '预算池' }).click();
+    await expect(page.getByRole('region', { name: '项目预算池实时监控' })).toContainText('华东医疗峰会预算池');
 
     // AI console: model readiness + live probe + Eval inspection
     await page.goto(`${origin}/auth?next=/ai?tab=eval`);

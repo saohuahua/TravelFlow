@@ -76,7 +76,7 @@ test('employees submit eight receipts and finance returns, reviews the supplemen
     await finance.reload();
     const queue = finance.getByRole('region', { name: '报销审核队列' });
     await queue.getByLabel('报销状态').click();
-    await finance.getByRole('option', { name: '已提交' }).click();
+    await finance.getByRole('option', { name: '已提交', exact: true }).click();
     await queue.getByRole('link', { name: /查看报销单/ }).click();
     await expect(finance).toHaveURL(/\/finance\/cases\//);
     const caseUrl = finance.url();
@@ -94,7 +94,7 @@ test('employees submit eight receipts and finance returns, reviews the supplemen
     await review.getByRole('checkbox', { name: '机票行程单' }).check();
     await review.getByRole('button', { name: '生成退回确认' }).click();
     await review.getByRole('button', { name: '确认退回补件' }).click();
-    await expect(finance.getByText('待补件', { exact: true })).toBeVisible();
+    await expect(finance.getByText('待补件', { exact: true }).first()).toBeVisible();
     await page.reload();
     await expect(claim).toContainText('请补机票行程单');
     const check = claim.getByLabel('指定补件核对');
@@ -116,7 +116,7 @@ test('employees submit eight receipts and finance returns, reviews the supplemen
     await expect(precheck.getByLabel('费用对账')).toContainText('预检可报 ¥2,510');
     await claim.getByRole('button', { name: '提交补件', exact: true }).click();
     await claim.getByRole('button', { name: '确认提交补件' }).click();
-    await expect(claim).toContainText('已补件');
+    await expect(claim).toContainText('补件已提交');
 
     await finance.goto(caseUrl);
     await expect(review.getByLabel('费用对账')).toContainText('¥3,460');
@@ -131,11 +131,11 @@ test('employees submit eight receipts and finance returns, reviews the supplemen
     await review.getByLabel('审核说明').fill('已核对改签回执和新增行程单');
     await review.getByRole('button', { name: '生成批准确认' }).click();
     await review.getByRole('button', { name: '确认批准报销' }).click();
-    await expect(finance.getByText('已通过', { exact: true })).toBeVisible();
+    await expect(finance.getByText('审批通过', { exact: true }).first()).toBeVisible();
     await page.reload();
-    await expect(claim).toContainText('已通过');
+    await expect(claim).toContainText('审批通过');
     await expect(claim).toContainText('¥2,510');
-    await claim.getByText('查看已批准报销快照对账').click();
+    await claim.getByText('查看审批通过时的对账明细').click();
     await expect(claim.getByLabel('费用对账')).toContainText('预检可报 ¥2,510');
   } finally {
     await context?.close();
