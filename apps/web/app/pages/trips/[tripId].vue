@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { ArrowLeft, ArrowUpRight, CalendarDays, MapPin, Sparkles } from 'lucide-vue-next';
+import { ArrowLeft, ArrowUpRight, CalendarDays, MapPin } from 'lucide-vue-next';
 import { reimbursementStatusLabels, type ReceiptPrecheck, type ReimbursementStatus } from '@travelflow/shared/receipt';
+import type { ReviewCard } from '@travelflow/shared/concierge';
 import type { TripOverview } from '@travelflow/shared/trip';
-import { money, moneyChange, policyStatusLabel, tripDates, tripDaysCount } from '~/lib/ui';
+import { money, moneyChange, policyStatusLabel, scrollToWithHeaderOffset, tripDatePhase, tripDates, tripDaysCount } from '~/lib/ui';
 
 definePageMeta({ middleware: 'employee' });
 useHead({ title: '行程详情' });
@@ -22,10 +23,61 @@ const { data, error, refresh } = await useAsyncData(
 const trip = computed(() => data.value?.trip);
 const terms = computed(() => data.value?.terms);
 const receiptRevision = ref(0);
-const sectionFilter = ref<'all' | 'overview' | 'receipts'>(typeof route.query.attachment === 'string' ? 'receipts' : 'all');
+const receiptHashes = new Set(['#supplements', '#receipt-upload', '#receipt-upload-section', '#receipt-precheck', '#reimbursement']);
+const initialSection = (typeof route.query.attachment === 'string' || receiptHashes.has(route.hash)) ? 'receipts' : 'all';
+const sectionFilter = ref<'all' | 'overview' | 'receipts'>(initialSection);
 const initialAttachment = computed(() => typeof route.query.attachment === 'string' ? route.query.attachment : undefined);
 const precheckSnapshot = shallowRef<ReceiptPrecheck | null>(null);
 const claimStatus = ref<ReimbursementStatus | null>(null);
+const uploadTargetHint = ref('');
+const { data: reviewCard, refresh: refreshReview } = await useAsyncData(
+  () => `trip-return-review-${route.params.tripId}`,
+  () => request<ReviewCard>(`/api/trips/${tripId.value}/return-review`),
+);
+watch([receiptRevision, claimStatus], () => { void refreshReview(); });
+
+const datePhase = computed(() => trip.value ? tripDatePhase(trip.value.startDate, trip.value.endDate) : null);
+
+watch(() => route.hash, (hash) => {
+  if (!hash) return;
+  if (receiptHashes.has(hash) && sectionFilter.value === 'overview') {
+    sectionFilter.value = 'receipts';
+  }
+  if (hash === '#receipt-upload' || hash === '#receipt-upload-section') {
+    nextTick(() => {
+      scrollToWithHeaderOffset(
+        document.getElementById('receipt-upload-section') ?? document.getElementById('receipt-upload'),
+        document.getElementById('receipt-upload'),
+      );
+    });
+  } else if (hash === '#supplements') {
+    nextTick(() => {
+      const el = document.getElementById('supplements');
+      scrollToWithHeaderOffset(el, el);
+    });
+  }
+}, { immediate: true, flush: 'post' });
+
+async function goToUpload(hint?: string) {
+  uploadTargetHint.value = hint || (trip.value && claimStatus.value === 'returned'
+    ? `${trip.value.toCity} · 请补传退回要求的材料`
+    : trip.value ? `${trip.value.toCity} · 添加补充凭证` : '');
+  if (sectionFilter.value === 'overview') {
+    sectionFilter.value = 'receipts';
+  }
+  await nextTick();
+  scrollToWithHeaderOffset(
+    document.getElementById('receipt-upload-section') ?? document.getElementById('receipt-upload'),
+    document.getElementById('receipt-upload'),
+  );
+}
+
+async function returnToSupplements() {
+  if (sectionFilter.value === 'overview') sectionFilter.value = 'receipts';
+  await nextTick();
+  const el = document.getElementById('supplements');
+  scrollToWithHeaderOffset(el, el);
+}
 
 const days = computed(() => trip.value ? tripDaysCount(trip.value.startDate, trip.value.endDate) : 0);
 const breakdown = computed(() => terms.value ? {
@@ -47,25 +99,36 @@ const changeLabel = computed(() => {
   if (data.value?.calculations.length) return `已生成 ${data.value.calculations.length} 份试算`;
   return '暂无变更试算';
 });
-const receiptsLabel = computed(() => precheckSnapshot.value?.attachments.length
-  ? `${precheckSnapshot.value.attachments.length} 份材料 · 已核 ${money(precheckSnapshot.value.totalFen)}`
-  : '待行程结束后上传');
 const receiptsLocked = computed(() => ['submitted','resubmitted','in_review'].includes(claimStatus.value ?? ''));
+const receiptsLabel = computed(() => {
+  if (receiptsLocked.value) return '审核中，暂不能更改';
+  return precheckSnapshot.value?.attachments.length
+    ? `${precheckSnapshot.value.attachments.length} 份材料 · 已核 ${money(precheckSnapshot.value.totalFen)}`
+    : '还没上传凭证';
+});
 const claimLabel = computed(() => claimStatus.value ? reimbursementStatusLabels[claimStatus.value] : '未创建报销单');
 </script>
 
 <template>
   <div class="page-width">
     <UiButton as-child variant="ghost" class="mb-2 -ml-4"><NuxtLink :to="backLink"><ArrowLeft aria-hidden="true" />我的差旅</NuxtLink></UiButton>
-    <div class="mb-5 flex flex-wrap items-center justify-between gap-3">
-      <div>
-        <h1 class="text-[1.75rem] font-bold tracking-tight">行程详情</h1>
+    <div class="mb-4 flex flex-wrap items-start justify-between gap-3">
+      <div class="min-w-0">
+        <h1 class="text-2xl font-bold tracking-tight sm:text-[1.75rem]">
+          {{ trip ? `${trip.fromCity} → ${trip.toCity}` : '行程详情' }}
+        </h1>
         <p v-if="trip" class="mt-1 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-          <span class="font-mono">{{ trip.id }}</span>
+          <span class="font-medium text-foreground">{{ trip.title }}</span>
           <span>·</span>
-          <span>数据版本 v{{ trip.version }}</span>
-          <span>·</span>
-          <span>{{ trip.fromCity }} → {{ trip.toCity }}（{{ tierLabel }}）</span>
+          <span class="tabular-nums">{{ tripDates(trip.startDate, trip.endDate) }}</span>
+          <span v-if="datePhase" class="rounded bg-muted px-1.5 py-0.5 text-[11px] font-medium">{{ datePhase.shortLabel }}</span>
+          <span v-if="claimStatus" class="rounded px-1.5 py-0.5 text-[11px] font-semibold"
+            :class="claimStatus === 'returned' ? 'bg-[var(--risk-soft)] text-[var(--risk)]' : claimStatus === 'approved' ? 'bg-[var(--success-soft)] text-[var(--success)]' : 'bg-[var(--pending-soft)] text-[var(--pending)]'">
+            {{ claimLabel }}
+          </span>
+        </p>
+        <p v-if="trip" class="mt-0.5 text-[11px] text-muted-foreground">
+          {{ trip.id }} · {{ tierLabel }} · 第 {{ trip.version }} 版
         </p>
       </div>
       <div class="flex flex-wrap items-center gap-2">
@@ -78,8 +141,8 @@ const claimLabel = computed(() => claimStatus.value ? reimbursementStatusLabels[
             :class="sectionFilter === tab.id ? 'border-border bg-background text-foreground' : 'border-transparent text-muted-foreground hover:text-foreground'"
             @click="sectionFilter = tab.id">{{ tab.label }}</button>
         </div>
-        <UiButton v-if="trip" as-child>
-          <NuxtLink :to="{ path: '/trips', query: { trip: trip.id } }"><Sparkles aria-hidden="true" />用差旅助手处理</NuxtLink>
+        <UiButton v-if="trip" as-child variant="outline">
+          <NuxtLink :to="{ path: '/trips', query: { trip: trip.id } }">问这趟行程</NuxtLink>
         </UiButton>
       </div>
     </div>
@@ -90,6 +153,7 @@ const claimLabel = computed(() => claimStatus.value ? reimbursementStatusLabels[
     </div>
 
     <div v-else-if="data && trip" class="grid gap-5">
+      <ConciergeReviewCard v-if="reviewCard && reviewCard.reason !== 'before_due'" :card="reviewCard" />
       <TripLifecycleStrip :budget-label="`批准 ${money(trip.budgetFen)}`" :change-label="changeLabel"
         :receipts-label="receiptsLabel" :claim-label="claimLabel" :active-stage="lifecycleStage" />
 
@@ -199,13 +263,17 @@ const claimLabel = computed(() => claimStatus.value ? reimbursementStatusLabels[
           </template>
 
           <template v-if="sectionFilter !== 'overview'">
-            <TripAttachments :locked="receiptsLocked" :trip-id="trip.id" @changed="receiptRevision++" />
-            <TripReceiptPrecheck id="receipt-precheck" :locked="receiptsLocked" :trip-id="trip.id" :revision="receiptRevision" :initial-attachment="initialAttachment" @loaded="precheckSnapshot = $event" />
+            <TripAttachments :locked="receiptsLocked" :trip-id="trip.id" :target-hint="uploadTargetHint"
+              :show-return-to-supplements="claimStatus === 'returned'" @changed="receiptRevision++" @return-to-supplements="returnToSupplements" />
+            <TripReceiptPrecheck id="receipt-precheck" :locked="receiptsLocked" :trip-id="trip.id" :revision="receiptRevision" :initial-attachment="initialAttachment"
+              @loaded="precheckSnapshot = $event" @go-upload="goToUpload()" />
           </template>
         </div>
 
         <aside class="grid gap-4 lg:sticky lg:top-[5.25rem]">
-          <TripReimbursement v-if="sectionFilter !== 'overview'" :trip-id="trip.id" :precheck="precheckSnapshot" @status="claimStatus = $event" />
+          <ConciergeFollowUpPanel v-if="reviewCard" :trip-id="trip.id" :trip-version="trip.version" :end-date="trip.endDate" :review="reviewCard" @changed="refreshReview()" />
+          <TripReimbursement v-if="sectionFilter !== 'overview'" :trip-id="trip.id" :precheck="precheckSnapshot"
+            @status="claimStatus = $event" @go-upload="goToUpload()" />
           <TripPrintCoverSheet v-if="precheckSnapshot" :case-id="trip.id" :trip-id="trip.id" :trip-title="trip.title" :precheck="precheckSnapshot" />
 
           <UiCard as="section" aria-label="外部动态与提醒" class="grid gap-3 p-4">

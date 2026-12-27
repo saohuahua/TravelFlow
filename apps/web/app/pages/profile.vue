@@ -4,6 +4,7 @@ import { SwitchRoot, SwitchThumb, TabsList, TabsRoot, TabsTrigger } from 'reka-u
 import type { EmployeeAllowances } from '@travelflow/shared/policy';
 import type { Identity, SessionSummary } from '@travelflow/shared/protocol';
 import { runStatusLabel, shortDate } from '~/lib/ui';
+import { clearAllPendingCommands, pendingScope } from '~/lib/pending-commands';
 
 definePageMeta({ middleware: 'employee' });
 useHead({ title: '个人中心' });
@@ -61,6 +62,7 @@ async function signOut() {
   busy.value = true;
   try {
     await $fetch('/api/auth/logout', { method: 'POST' });
+    clearAllPendingCommands(pendingScope(identity.value?.tenantId, identity.value?.actorId));
     identity.value = null;
     clearNuxtData();
     await navigateTo('/auth', { replace: true });
