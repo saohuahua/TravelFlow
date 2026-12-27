@@ -29,5 +29,6 @@ export default defineNuxtConfig({
     updatesWeatherProvider: '', updatesWeatherBaseUrl: 'https://api.open-meteo.com', updatesWeatherGeocodeUrl: 'https://geocoding-api.open-meteo.com',
     updatesFlightProvider: '', updatesFlightBaseUrl: '', updatesFlightApiKey: '',
     updatesRailProvider: '', updatesRailBaseUrl: '', updatesRailApiKey: '',
+    conciergeEnabled: false, conciergeSchedulerEnabled: false,
   },
 });
