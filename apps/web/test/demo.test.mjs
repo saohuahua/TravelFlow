@@ -137,16 +137,92 @@ test('stream replay and snapshots agree, duplicate writes are idempotent and oth
   assert.deepEqual(await json(await request(ref.snapshotUrl.slice(4), { cookie }), 200), snapshot);
 });
 
-test('restarting preserves identity and marks an unfinished Run interrupted', async () => {
+test('restarting preserves identity, marks unfinished Run interrupted and gates retryOfRunId safely', async () => {
   const cookie = await login('chen-yu');
   const created = await session(cookie, 'restart-session');
   const ref = await json(await run(cookie, created, 'restart-run'), 201);
+  // Seed an incomplete assistant fragment on the running Run before restart.
+  {
+    const preDb = new DatabaseSync(database);
+    try {
+      const runningRow = preDb.prepare('SELECT snapshot_json FROM demo_runs WHERE id = ?').get(ref.runId);
+      const runningSnap = JSON.parse(String(runningRow.snapshot_json));
+      runningSnap.messages.push({ id: `${ref.runId}:partial`, role: 'assistant', text: '正在试算返程', complete: false });
+      preDb.prepare('UPDATE demo_runs SET snapshot_json = ? WHERE id = ?').run(JSON.stringify(runningSnap), ref.runId);
+    } finally { preDb.close(); }
+  }
   await stop();
   stop = await start();
   assert.equal((await request('/me', { cookie })).status, 200);
   const snapshot = await json(await request(ref.snapshotUrl.slice(4), { cookie }), 200);
   assert.equal(snapshot.status, 'interrupted');
   assert.equal(snapshot.errorCode, 'SERVER_RESTART');
+  assert.equal(snapshot.messages.at(-1).complete, false);
+
+  // Explicit retry creates a linked Run and re-reads current facts.
+  const latestBranch = await json(await request(`/sessions/${created.id}`, { cookie }), 200);
+  const retryRef = await json(await request('/runs', {
+    method: 'POST', cookie, key: 'restart-retry-run',
+    body: {
+      sessionId: created.id, branchId: latestBranch.branchId, expectedHeadId: latestBranch.headId,
+      input: '会议延期两天', retryOfRunId: ref.runId,
+    },
+  }), 201);
+  assert.notEqual(retryRef.runId, ref.runId);
+  await (await request(retryRef.eventsUrl.slice(4), { cookie })).text();
+  const retried = await json(await request(retryRef.snapshotUrl.slice(4), { cookie }), 200);
+  assert.equal(retried.status, 'succeeded');
+  {
+    const postDb = new DatabaseSync(database, { readOnly: true });
+    try {
+      const link = postDb.prepare('SELECT original_run_id, intent FROM demo_conversation_variants WHERE run_id = ?').get(retryRef.runId);
+      assert.equal(link?.original_run_id, ref.runId);
+      assert.equal(link?.intent, 'retry');
+    } finally { postDb.close(); }
+  }
+
+  // Retrying an already succeeded Run (non-protected plain turn) must be rejected with RETRY_NOT_ALLOWED.
+  const plainSession = await session(cookie, 'retry-plain-session');
+  const plainRef = await json(await run(cookie, plainSession, 'retry-plain-run', '你好'), 201);
+  await (await request(plainRef.eventsUrl.slice(4), { cookie })).text();
+  const plainBranch = await json(await request(`/sessions/${plainSession.id}`, { cookie }), 200);
+  const rejectedSucceeded = await request('/runs', {
+    method: 'POST', cookie, key: 'retry-succeeded-denied',
+    body: {
+      sessionId: plainSession.id, branchId: plainBranch.branchId, expectedHeadId: plainBranch.headId,
+      input: '你好', retryOfRunId: plainRef.runId,
+    },
+  });
+  const rejectedSucceededBody = await json(rejectedSucceeded, 409);
+  assert.equal(rejectedSucceededBody.code, 'RETRY_NOT_ALLOWED');
+
+  // Restarting after a Run already succeeded keeps the committed result readable.
+  await stop();
+  stop = await start();
+  const settledAfterRestart = await json(await request(retryRef.snapshotUrl.slice(4), { cookie }), 200);
+  assert.equal(settledAfterRestart.status, 'succeeded');
+
+  // Restarting while waiting_approval keeps the original action and rejects retryOfRunId.
+  const chosen = settledAfterRestart.blocks.find(({ kind }) => kind === 'scenario_compare').data.scenarios[1];
+  const waitingAction = await json(await request('/actions', {
+    method: 'POST', cookie, key: 'restart-waiting-action',
+    body: { kind: 'trip.change', runId: retryRef.runId, expectedRevision: settledAfterRestart.revision,
+      calculationId: chosen.calculationId, reason: '延期变更', forceMajeure: false },
+  }), 201);
+  await stop();
+  stop = await start();
+  const waitingAfterRestart = await json(await request(retryRef.snapshotUrl.slice(4), { cookie }), 200);
+  assert.equal(waitingAfterRestart.status, 'waiting_approval');
+  assert.equal(waitingAfterRestart.approvals[0].actionId, waitingAction.actionId);
+  const waitingBranch = await json(await request(`/sessions/${created.id}`, { cookie }), 200);
+  const rejectedWaiting = await request('/runs', {
+    method: 'POST', cookie, key: 'retry-waiting-denied',
+    body: {
+      sessionId: created.id, branchId: waitingBranch.branchId, expectedHeadId: waitingBranch.headId,
+      input: '会议延期两天', retryOfRunId: retryRef.runId,
+    },
+  });
+  assert.equal(rejectedWaiting.status, 409);
 });
 
 test('trip comparison persists two calculations with one frozen policy and leaves the trip unchanged', async () => {

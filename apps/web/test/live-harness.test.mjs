@@ -128,51 +128,7 @@ test('live default rejects missing credentials before creating a Run and classif
       return;
     }
     if (key === 'drop') {
-      if (key === 'policy_only') {
       res.writeHead(200, { 'content-type': 'text/event-stream' });
-      if (!hasToolResult) {
-        res.write(`data: ${JSON.stringify({ id: 'po-1', model: 'deepseek-flash', choices: [{ index: 0, delta: { role: 'assistant', tool_calls: [{ index: 0, id: 'tc_po_1', type: 'function', function: { name: 'search_policy', arguments: '{"query":"深圳 P5 住宿限额","serviceDate":"2026-12-03","cityTier":1}' } }] }, finish_reason: null }] })}\n\n`);
-        res.write(`data: ${JSON.stringify({ id: 'po-1', model: 'deepseek-flash', choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }], usage: { prompt_tokens: 55, completion_tokens: 12, total_tokens: 67 } })}\n\n`);
-        res.end('data: [DONE]\n\n');
-        return;
-      }
-      res.write(`data: ${JSON.stringify({ id: 'po-2', model: 'deepseek-flash', choices: [{ index: 0, delta: { role: 'assistant', content: '2026-12-03 深圳 P5 住宿限额为 ¥500/晚（V3）。' }, finish_reason: null }] })}\n\n`);
-      res.write(`data: ${JSON.stringify({ id: 'po-2', model: 'deepseek-flash', choices: [{ index: 0, delta: {}, finish_reason: 'stop' }], usage: { prompt_tokens: 85, completion_tokens: 18, total_tokens: 103 } })}\n\n`);
-      res.end('data: [DONE]\n\n');
-      return;
-    }
-    if (key === 'hotel_edit') {
-      res.writeHead(200, { 'content-type': 'text/event-stream' });
-      if (!hasToolResult) {
-        res.write(`data: ${JSON.stringify({ id: 'he-1', model: 'deepseek-flash', choices: [{ index: 0, delta: { role: 'assistant', tool_calls: [{ index: 0, id: 'tc_he_1', type: 'function', function: { name: 'propose_trip_change', arguments: '{"keepOriginalTicket":false,"hotelQuoteBFen":30000}' } }] }, finish_reason: null }] })}\n\n`);
-        res.write(`data: ${JSON.stringify({ id: 'he-1', model: 'deepseek-flash', choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }], usage: { prompt_tokens: 65, completion_tokens: 14, total_tokens: 79 } })}\n\n`);
-        res.end('data: [DONE]\n\n');
-        return;
-      }
-      res.write(`data: ${JSON.stringify({ id: 'he-2', model: 'deepseek-flash', choices: [{ index: 0, delta: { role: 'assistant', content: '已将 B 方案酒店调整为 ¥300/晚，总额 ¥3,500，超预算 ¥500。' }, finish_reason: null }] })}\n\n`);
-      res.write(`data: ${JSON.stringify({ id: 'he-2', model: 'deepseek-flash', choices: [{ index: 0, delta: {}, finish_reason: 'stop' }], usage: { prompt_tokens: 95, completion_tokens: 20, total_tokens: 115 } })}\n\n`);
-      res.end('data: [DONE]\n\n');
-      return;
-    }
-    if (key === 'slow_steer') {
-      const steerApplied = userText.includes('已确认结构化约束');
-      if (!steerApplied) {
-        await delay(500);
-      }
-      res.writeHead(200, { 'content-type': 'text/event-stream' });
-      if (!hasToolResult) {
-        const args = steerApplied ? '{"extendDays":2,"keepOriginalTicket":false,"hotelQuoteBFen":31000}' : '{"extendDays":2,"keepOriginalTicket":false}';
-        res.write(`data: ${JSON.stringify({ id: 'ss-1', model: 'deepseek-flash', choices: [{ index: 0, delta: { role: 'assistant', tool_calls: [{ index: 0, id: 'tc_ss_' + count, type: 'function', function: { name: 'propose_trip_change', arguments: args } }] }, finish_reason: null }] })}\n\n`);
-        res.write(`data: ${JSON.stringify({ id: 'ss-1', model: 'deepseek-flash', choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }], usage: { prompt_tokens: 50, completion_tokens: 12, total_tokens: 62 } })}\n\n`);
-        res.end('data: [DONE]\n\n');
-        return;
-      }
-      res.write(`data: ${JSON.stringify({ id: 'ss-2', model: 'deepseek-flash', choices: [{ index: 0, delta: { role: 'assistant', content: '纠偏完成，已按最新报价试算。' }, finish_reason: null }] })}\n\n`);
-      res.write(`data: ${JSON.stringify({ id: 'ss-2', model: 'deepseek-flash', choices: [{ index: 0, delta: {}, finish_reason: 'stop' }], usage: { prompt_tokens: 75, completion_tokens: 15, total_tokens: 90 } })}\n\n`);
-      res.end('data: [DONE]\n\n');
-      return;
-    }
-    res.writeHead(200, { 'content-type': 'text/event-stream' });
       res.write(`data: ${JSON.stringify({ id: 'drop-1', model: 'deepseek-flash', choices: [{ index: 0, delta: { role: 'assistant', content: '正在' }, finish_reason: null }] })}\n\n`);
       res.end();
       return;
@@ -557,5 +513,228 @@ test('live default rejects missing credentials before creating a Run and classif
     provider.closeAllConnections();
     await new Promise((resolve) => provider.close(resolve));
     await rm(liveDir, { recursive: true, force: true });
+  }
+});
+
+test('V3.3 Pi read-only receipt explanation, ambiguity, office isolation, mid-run drift and follow-up preview', async () => {
+  const origin = 'http://127.0.0.1:4243';
+  const dir = await mkdtemp(join(tmpdir(), 'travelflow-v33-live-'));
+  const dbPath = join(dir, 'demo.sqlite');
+  let onDetailRequest;
+  const capturedSystemPrompts = [];
+  const capturedToolNames = [];
+
+  const provider = createServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const payload = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    const sysText = payload.messages.filter((m) => m.role === 'system').map((m) => JSON.stringify(m.content)).join('\n');
+    const lastUser = [...payload.messages].reverse().find((m) => m.role === 'user');
+    const userText = typeof lastUser?.content === 'string' ? lastUser.content : (lastUser?.content?.[0]?.text ?? '');
+    const planning = sysText.includes('意图解析器');
+    const hasToolResult = payload.messages.at(-1)?.role === 'tool';
+
+    const sendStop = (id, content) => {
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      res.write(`data: ${JSON.stringify({ id, model: 'deepseek-flash', choices: [{ index: 0, delta: { role: 'assistant', content }, finish_reason: null }] })}\n\n`);
+      res.write(`data: ${JSON.stringify({ id, model: 'deepseek-flash', choices: [{ index: 0, delta: {}, finish_reason: 'stop' }], usage: { prompt_tokens: 40, completion_tokens: 10, total_tokens: 50 } })}\n\n`);
+      res.end('data: [DONE]\n\n');
+    };
+
+    if (planning) {
+      assert.equal(payload.tools?.length ?? 0, 0);
+      const plan = userText.includes('润色')
+        ? { goal: 'office', reads: [], subject: 'none', missing: [] }
+        : userText.includes('先别提醒')
+          ? { goal: 'consult', reads: [], subject: 'none', missing: [], followUp: 'stop_preview' }
+          : userText.includes('跟进到哪')
+            ? { goal: 'consult', reads: ['progress'], subject: 'mine', missing: [], followUp: 'status' }
+            : userText.includes('回来后帮我看看票') || userText.includes('返程后帮我核票')
+              ? { goal: 'consult', reads: ['receipts'], subject: 'none', missing: [], followUp: 'preview' }
+              : { goal: 'consult', reads: ['receipts'], subject: 'current', missing: [] };
+      sendStop('plan-v33', JSON.stringify(plan));
+      return;
+    }
+
+    capturedSystemPrompts.push(sysText);
+    capturedToolNames.push((payload.tools ?? []).map((t) => t.function?.name));
+
+    if (userText.includes('润色')) {
+      assert.equal(payload.tools?.length ?? 0, 0);
+      sendStop('office-v33', '请在返程后及时整理并提交报销凭证。');
+      return;
+    }
+    if (userText.includes('先别提醒') || userText.includes('跟进到哪') || userText.includes('返程后帮我核票')) {
+      sendStop('followup-v33', '已收到。');
+      return;
+    }
+    if (!hasToolResult && (payload.tools ?? []).some((t) => t.function?.name === 'read_issue_detail')) {
+      if (onDetailRequest) await onDetailRequest();
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      res.write(`data: ${JSON.stringify({ id: 'det-1', model: 'deepseek-flash', choices: [{ index: 0, delta: { role: 'assistant', tool_calls: [{ index: 0, id: 'tc_issue_2', type: 'function', function: { name: 'read_issue_detail', arguments: '{"index":2}' } }] }, finish_reason: null }] })}\n\n`);
+      res.write(`data: ${JSON.stringify({ id: 'det-1', model: 'deepseek-flash', choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }], usage: { prompt_tokens: 60, completion_tokens: 10, total_tokens: 70 } })}\n\n`);
+      res.end('data: [DONE]\n\n');
+      return;
+    }
+    sendStop('det-2', '已核对第 2 笔打车费明细。');
+  });
+
+  provider.listen(0, '127.0.0.1');
+  await once(provider, 'listening');
+  let stop;
+  try {
+    stop = await launchBuiltServer(origin, {
+      NUXT_DEMO_ENABLED: 'true',
+      NUXT_DEMO_TEST_ACCOUNTS: 'true',
+      NUXT_DEMO_DATABASE: dbPath,
+      NUXT_TRIP_MODE: 'live',
+      NUXT_TRIP_API_KEY: 'sk-v33-controlled',
+      NUXT_TRIP_MODEL: 'deepseek-flash',
+      NUXT_TRIP_PROVIDER: 'deepseek',
+      NUXT_TRIP_BASE_URL: `http://127.0.0.1:${provider.address().port}`,
+    });
+
+    // Seed two Shanghai trips + 2 expenses on TRIP-SH-1 (1st meal complete, 2nd taxi invoice missing itinerary sheet).
+    {
+      const db = new DatabaseSync(dbPath);
+      try {
+        db.exec(`INSERT INTO demo_trips (tenant_id, actor_id, id, title, from_city, to_city, start_date, end_date, estimated_fen, budget_fen)
+          VALUES
+            ('lanxu', 'employee-chen', 'TRIP-SH-1', '上海客户交付', '上海', '上海', '2026-12-18', '2026-12-20', 18650, 50000),
+            ('lanxu', 'employee-chen', 'TRIP-SH-2', '上海季度复盘', '上海', '上海', '2026-12-28', '2026-12-29', 0, 30000);`);
+        db.exec(`INSERT INTO demo_trip_change_terms VALUES
+          ('lanxu', 'TRIP-SH-1', '2026-12-19', '2026-12-20', 1, 0, 0, 18650, 0, 0, 0, 0, 500000),
+          ('lanxu', 'TRIP-SH-2', '2026-12-28', '2026-12-29', 1, 0, 0, 0, 0, 0, 0, 0, 500000);`);
+        db.exec(`INSERT INTO demo_trip_budget_refs VALUES
+          ('lanxu', 'TRIP-SH-1', 'customer-delivery', '2026-12'),
+          ('lanxu', 'TRIP-SH-2', 'customer-delivery', '2026-12');`);
+        const at = '2026-12-20T10:00:00+08:00';
+        // Expense 1: complete meal receipt (12/19, ¥60)
+        db.prepare(`INSERT INTO demo_attachments VALUES ('att-v33-1', 'lanxu', 'employee-chen', 'TRIP-SH-1', 'meal-secret-filename.pdf', 'application/pdf', 800, 'hash-v33-1', 1, ?)`)
+          .run(at);
+        db.prepare(`INSERT INTO demo_attachment_attempts VALUES ('att-v33-1', 1, 'ready', ?, ?, ?)`)
+          .run(JSON.stringify({ sourceKind: 'native_pdf', fact: { kind: 'meal_receipt', serviceDate: '2026-12-19', amountFen: 6000, documentRef: 'ML-1', confidence: 'high', issues: [], locations: {} } }), at, at);
+        // Expense 2: aggregated taxi invoice missing itinerary_sheet (12/20, ¥86.50)
+        db.prepare(`INSERT INTO demo_attachments VALUES ('att-v33-2', 'lanxu', 'employee-chen', 'TRIP-SH-1', 'didi-secret-inv.pdf', 'application/pdf', 900, 'hash-v33-2', 1, ?)`)
+          .run(at);
+        db.prepare(`INSERT INTO demo_attachment_attempts VALUES ('att-v33-2', 1, 'ready', ?, ?, ?)`)
+          .run(JSON.stringify({ sourceKind: 'native_pdf', subtype: 'aggregated_taxi', fact: { kind: 'taxi_receipt', subtype: 'aggregated_taxi', serviceDate: '2026-12-20', amountFen: 8650, orderRef: 'DD-V33', documentRef: 'INV-V33', route: '上海', confidence: 'high', issues: [], locations: {} } }), at, at);
+      } finally { db.close(); }
+    }
+
+    const login = await fetch(`${origin}/api/auth/demo`, {
+      method: 'POST', headers: { origin, 'content-type': 'application/json' },
+      body: JSON.stringify({ accountId: 'chen-yu' }),
+    });
+    const cookie = login.headers.get('set-cookie').split(';', 1)[0];
+
+    async function ask(input, key, tripId) {
+      const sRes = await fetch(`${origin}/api/sessions`, {
+        method: 'POST', headers: { origin, cookie, 'content-type': 'application/json', 'idempotency-key': `v33-s-${key}` },
+        body: JSON.stringify({ kind: 'travel', ...(tripId ? { tripId } : {}) }),
+      });
+      assert.equal(sRes.status, 201);
+      const session = await sRes.json();
+      const rRes = await fetch(`${origin}/api/runs`, {
+        method: 'POST', headers: { origin, cookie, 'content-type': 'application/json', 'idempotency-key': `v33-r-${key}` },
+        body: JSON.stringify({ sessionId: session.id, branchId: session.branchId, expectedHeadId: session.headId, input }),
+      });
+      assert.equal(rRes.status, 201);
+      const ref = await rRes.json();
+      for (let i = 0; i < 60; i++) {
+        const snap = await (await fetch(`${origin}${ref.snapshotUrl}`, { headers: { cookie } })).json();
+        if (terminalStatuses.has(snap.status)) return snap;
+        await delay(80);
+      }
+      assert.fail(`V3.3 Run ${ref.runId} did not terminate`);
+    }
+
+    const trace = [];
+
+    // 1. Detail explanation on 2nd taxi expense (TRIP-SH-1)
+    const detailSnap = await ask('第二笔打车费已经传票，为什么还缺？', 'detail', 'TRIP-SH-1');
+    assert.equal(detailSnap.status, 'succeeded');
+    const detailCard = detailSnap.blocks.find((b) => b.kind === 'return_review');
+    assert.ok(detailCard);
+    assert.equal(detailCard.data.reason, 'resolve_evidence');
+    assert.ok(detailSnap.toolCalls?.some((t) => t.name === 'read_issue_detail' && t.status === 'succeeded' && t.registryVersion === 'trip-tools-v2'));
+    assert.match(detailSnap.messages.at(-1).text, /86\.50|行程单/);
+    // Verify model systemPrompt received minimized facts (no hrefs, no raw attachment filenames).
+    const detailSys = capturedSystemPrompts.at(-1) ?? '';
+    assert.doesNotMatch(detailSys, /actionHref|didi-secret-inv\.pdf|meal-secret-filename\.pdf|#receipt-upload-section/);
+    trace.push({ scene: 'detail_explain', tripId: 'TRIP-SH-1', tools: detailSnap.toolCalls.map((t) => t.name), card: detailCard.kind, factKey: detailCard.data.factKey.slice(0, 8), status: detailSnap.status });
+
+    // 2a. Two Shanghai trips unbound -> clarify candidates, zero tool calls.
+    const ambigSnap = await ask('回来后帮我看看票', 'ambig');
+    assert.equal(ambigSnap.status, 'succeeded');
+    const clarify = ambigSnap.blocks.find((b) => b.kind === 'missing_information');
+    assert.ok(clarify);
+    assert.ok(clarify.data.candidates.some((c) => c.id === 'TRIP-SH-1'));
+    assert.ok(clarify.data.candidates.some((c) => c.id === 'TRIP-SH-2'));
+    assert.equal(ambigSnap.toolCalls?.length ?? 0, 0);
+    trace.push({ scene: 'ambiguity_clarify', tripId: null, tools: [], card: clarify.kind, status: ambigSnap.status });
+
+    // 2b. Office polishing mentioning reminders/reimbursement -> zero tools, zero business cards.
+    const officeSnap = await ask('帮我润色“回来后提醒我报销”', 'office', 'TRIP-SH-1');
+    assert.equal(officeSnap.status, 'succeeded');
+    assert.equal(officeSnap.toolCalls?.length ?? 0, 0);
+    assert.ok(officeSnap.blocks.every((b) => b.kind !== 'return_review'));
+    trace.push({ scene: 'office_polish', tripId: 'TRIP-SH-1', tools: [], card: 'none', status: officeSnap.status });
+
+    // 4a. Follow-up preview -> honest preview_only, 0 formal DB writes.
+    const previewSnap = await ask('返程后帮我核票', 'preview', 'TRIP-SH-1');
+    assert.equal(previewSnap.status, 'succeeded');
+    const previewCard = previewSnap.blocks.find((b) => b.kind === 'return_review');
+    assert.equal(previewCard?.data.followUpPreview?.authorized, false);
+    assert.equal(previewCard?.data.followUpPreview?.status, 'preview_only');
+    trace.push({ scene: 'followup_preview', tripId: 'TRIP-SH-1', tools: previewSnap.toolCalls?.map((t) => t.name) ?? [], card: 'return_review+preview', factKey: previewCard.data.factKey.slice(0, 8), status: previewSnap.status });
+
+    // 4b. Follow-up status -> honest disclaimer (no isolated V3.2 task claimed as live).
+    const statusSnap = await ask('之前跟进到哪儿了', 'status', 'TRIP-SH-1');
+    assert.equal(statusSnap.status, 'succeeded');
+    assert.match(statusSnap.messages.at(-1).text, /尚未开启跨天后台定时跟进/);
+    trace.push({ scene: 'followup_status', tripId: 'TRIP-SH-1', tools: [], card: 'progress_inbox', status: statusSnap.status });
+
+    // 4c. Stop preview -> zero tools, zero writes.
+    const stopSnap = await ask('先别提醒我', 'stop', 'TRIP-SH-1');
+    assert.equal(stopSnap.status, 'succeeded');
+    assert.equal(stopSnap.toolCalls?.length ?? 0, 0);
+    assert.match(stopSnap.messages.at(-1).text, /未开启后台定时跟进/);
+    trace.push({ scene: 'stop_preview', tripId: 'TRIP-SH-1', tools: [], card: 'none', status: stopSnap.status });
+
+    // 3. Mid-run evidence update drifts factKey -> stale 2nd-item missing-sheet explanation discarded, card refreshed!
+    onDetailRequest = () => {
+      const db = new DatabaseSync(dbPath);
+      try {
+        const at = '2026-12-20T10:05:00+08:00';
+        db.prepare(`INSERT INTO demo_attachments VALUES ('att-v33-sheet', 'lanxu', 'employee-chen', 'TRIP-SH-1', 'didi-sheet.pdf', 'application/pdf', 700, 'hash-v33-sheet', 1, ?)`)
+          .run(at);
+        db.prepare(`INSERT INTO demo_attachment_attempts VALUES ('att-v33-sheet', 1, 'ready', ?, ?, ?)`)
+          .run(JSON.stringify({ sourceKind: 'native_pdf', fact: { kind: 'itinerary_sheet', serviceDate: '2026-12-20', amountFen: 8650, orderRef: 'DD-V33', documentRef: 'SH-V33', route: '上海', confidence: 'high', issues: [], locations: {} } }), at, at);
+      } finally { db.close(); }
+      onDetailRequest = undefined;
+    };
+    const driftSnap = await ask('第二笔打车费已经传票，为什么还缺？', 'drift', 'TRIP-SH-1');
+    assert.equal(driftSnap.status, 'succeeded');
+    const driftCard = driftSnap.blocks.find((b) => b.kind === 'return_review');
+    assert.notEqual(driftCard.data.factKey, detailCard.data.factKey);
+    assert.match(driftSnap.messages.at(-1).text, /已更新.*旧序号说明已作废/);
+    assert.equal(driftCard.data.reason, 'confirm_expense');
+    trace.push({ scene: 'mid_run_drift', tripId: 'TRIP-SH-1', tools: driftSnap.toolCalls?.map((t) => t.name) ?? [], card: 'return_review(refreshed)', factKey: driftCard.data.factKey.slice(0, 8), status: driftSnap.status });
+
+    // Confirm zero formal writes across all V3.3 read/preview runs.
+    const checkDb = new DatabaseSync(dbPath, { readOnly: true });
+    try {
+      assert.equal(checkDb.prepare('SELECT version FROM demo_trips WHERE id = ?').get('TRIP-SH-1').version, 1);
+      assert.equal(checkDb.prepare('SELECT COUNT(*) AS n FROM demo_reimbursements').get().n, 0);
+      assert.equal(checkDb.prepare('SELECT COUNT(*) AS n FROM demo_trip_actions').get().n, 0);
+    } finally { checkDb.close(); }
+
+    console.log('\n--- V3.3 CONTROLLED LIVE TRACE ---\n' + trace.map((t) => JSON.stringify(t)).join('\n') + '\n----------------------------------');
+  } finally {
+    await stop?.();
+    provider.closeAllConnections();
+    await new Promise((resolve) => provider.close(resolve));
+    await rm(dir, { recursive: true, force: true });
   }
 });
