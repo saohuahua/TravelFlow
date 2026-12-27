@@ -23,7 +23,7 @@ test('showcase pack renders formal Chinese copy, observable Trace/Eval details, 
     await expect(page).toHaveURL(/\/home$/);
 
     // Home cockpit with showcase 4 trips + formal Chinese headings + quick check widget
-    await expect(page.getByRole('heading', { name: '陈宇，欢迎回来' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: '陈宇' })).toBeVisible();
     await expect(page.getByRole('heading', { name: '行程记录（4 项）' })).toBeVisible();
     await expect(page.getByRole('region', { name: '住宿标准试算' })).toContainText('预计超标');
 

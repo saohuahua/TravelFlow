@@ -74,10 +74,10 @@ test('a trip checkpoint opens a new branch and keeps the two comparisons separat
   await expect(alternate.getByText(/3,500/)).toBeVisible();
   await page.getByRole('button', { name: '打开会话分支' }).click();
   await page.getByLabel('对比其他分支').click();
-  await page.getByRole('option', { name: '主分支' }).click();
+  await page.getByRole('option', { name: '方案 1（当前待审）' }).click();
   await expect(page.getByLabel('分支试算对比')).toContainText('3,460');
   await expect(page.getByLabel('分支试算对比')).toContainText('3,500');
-  await page.getByRole('button', { name: '主分支', exact: true }).click();
+  await page.getByRole('button', { name: '方案 1（当前待审）', exact: true }).click();
   await expect(alternate.getByText(/3,460/)).toBeVisible();
 });
 

@@ -2,6 +2,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, test } from '@playwright/test';
+import { DatabaseSync } from 'node:sqlite';
 import { launchBuiltServer } from './built-server.mjs';
 import { eightReceipts, receiptText } from './receipt-fixtures.mjs';
 
@@ -138,6 +139,69 @@ test('employees submit eight receipts and finance returns, reviews the supplemen
     await expect(claim.getByLabel('费用对账')).toContainText('预检可报 ¥2,510');
   } finally {
     await context?.close();
+    try { await stop?.(); } finally { await rm(directory, { recursive: true, force: true }); }
+  }
+});
+
+test('lost approval resolve response verifies committed state after reload without duplicate mutation', async ({ page }, info) => {
+  test.setTimeout(60_000);
+  const mobile = info.project.name === 'mobile';
+  const origin = `http://127.0.0.1:${mobile ? 4197 : 4196}`;
+  const directory = await mkdtemp(join(tmpdir(), 'travelflow-approval-lost-'));
+  let stop;
+  try {
+    stop = await launchBuiltServer(origin, {
+      NUXT_DEMO_ENABLED: 'true', NUXT_DEMO_TEST_ACCOUNTS: 'true',
+      NUXT_TRIP_MODE: 'mock', NUXT_DEMO_ATTACHMENTS: directory, NUXT_DEMO_DATABASE: join(directory, 'demo.sqlite'),
+    });
+    await page.goto(`${origin}/trips?trip=TRIP-001`);
+    await page.getByRole('button', { name: '以 陈宇 登录演示' }).click();
+    await page.getByRole('textbox', { name: '差旅消息' }).fill('会议延期两天，帮我看下行程受哪些影响');
+    await page.getByRole('button', { name: '发送消息' }).click();
+    await expect(page.getByRole('region', { name: 'B · 协议酒店' }).getByText(/3,460/)).toBeVisible();
+    await page.getByText('提交行程变更', { exact: true }).click();
+    await page.getByLabel('选择试算方案').click();
+    await page.getByRole('option', { name: 'B · 协议酒店' }).click();
+    await page.getByLabel('变更理由').fill('客户会议延期两天');
+    await page.getByRole('button', { name: '生成确认单' }).click();
+    await expect(page.getByRole('region', { name: '员工提交确认' })).toBeVisible();
+
+    let droppedResolves = 0;
+    let dropActive = true;
+    await page.route('**/api/actions/*/resolve', async (route) => {
+      if (route.request().method() !== 'POST' || !dropActive) return route.continue();
+      const response = await route.fetch();
+      expect(response.status()).toBe(200);
+      try { await route.abort('failed'); } catch { /* route closed during reload */ }
+      droppedResolves++;
+    });
+
+    await page.getByRole('button', { name: '确认提交变更' }).click();
+    await expect.poll(() => droppedResolves).toBe(1);
+    dropActive = false;
+    await page.unroute('**/api/actions/*/resolve');
+    await page.reload();
+
+    let extraResolves = 0;
+    page.on('request', (request) => {
+      if (request.method() === 'POST' && /\/api\/actions\/[^/]+\/resolve$/.test(new URL(request.url()).pathname)) extraResolves++;
+    });
+
+    await expect(page.getByRole('region', { name: '财务审批' })).toContainText('待财务批准');
+    await expect(page.getByText(/已核实最新状态|不会重复/)).toBeVisible({ timeout: 10_000 });
+    expect(extraResolves).toBe(0);
+
+    // Verify formal trip, budget pool and audit count were mutated only once.
+    const overview = await page.evaluate(async () => (await fetch('/api/trips/TRIP-001/overview')).json());
+    expect(overview.changeRequests.filter((c) => c.status === 'pending').length).toBe(1);
+    expect(overview.trip.estimatedFen).toBe(250000);
+    expect(overview.terms.projectAvailableFen).toBe(500000);
+    const db = new DatabaseSync(join(directory, 'demo.sqlite'), { readOnly: true });
+    try {
+      const audits = db.prepare('SELECT COUNT(*) AS count FROM demo_trip_action_audit').get();
+      expect(audits.count).toBe(1);
+    } finally { db.close(); }
+  } finally {
     try { await stop?.(); } finally { await rm(directory, { recursive: true, force: true }); }
   }
 });

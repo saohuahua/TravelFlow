@@ -30,7 +30,7 @@ freshEmployee('employee signs in, sees seeded trip, uses both entrances and open
   const hydration = [];
   page.on('console', (message) => { if (/hydration|hydrating/i.test(message.text())) hydration.push(message.text()); });
   await signIn(page);
-  await expect(page.getByRole('heading', { name: '陈宇，欢迎回来' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: '陈宇' })).toBeVisible();
   await expect(page.getByRole('heading', { name: '华南客户交付' })).toBeVisible();
   await expect(page.getByText('暂无需要处理的待办')).toBeVisible();
   await expect(page.getByRole('link', { name: /差旅助手/ })).toHaveAttribute('href', '/trips');
@@ -124,4 +124,144 @@ test('draft survives refresh, IME does not submit, dropped EventSource recovers 
   await expect(history.getByRole('button', { name: '行程咨询', exact: true })).toHaveCount(1);
   await history.getByRole('button', { name: '行程咨询', exact: true }).click();
   await expect(page.getByText(/两个方案都超出批准预算/)).toBeVisible();
+});
+
+freshEmployee('exhausted retries recover on online/visibility with single-flight snapshot and 401 clears content', async ({ page }, testInfo) => {
+  test.setTimeout(60_000);
+  await signIn(page, '/trips?trip=TRIP-001');
+  const prompt = page.getByRole('textbox', { name: '差旅消息' });
+  const sample = `会议延期两天，恢复验证-${testInfo.project.name}`;
+
+  let posts = 0;
+  page.on('request', (request) => {
+    if (request.method() === 'POST' && new URL(request.url()).pathname === '/api/runs') posts++;
+  });
+
+  let blockNetwork = true;
+  let firstSnapshotDone = false;
+  let snapshotHitsDuringRecovery = 0;
+  let inFlightSnapshots = 0;
+  let maxInFlightSnapshots = 0;
+  let respondUnauthorized = false;
+
+  await page.route('**/api/runs/*/events?*', async (route) => {
+    if (blockNetwork) await route.abort('failed');
+    else await route.continue();
+  });
+  await page.route('**/api/runs/*/snapshot', async (route) => {
+    if (respondUnauthorized) {
+      return route.fulfill({ status: 401, contentType: 'application/json', body: JSON.stringify({ code: 'SIGN_IN_REQUIRED', message: '登录已失效', retryable: false, requestId: 'test-401' }) });
+    }
+    if (!firstSnapshotDone) {
+      firstSnapshotDone = true;
+      return route.continue();
+    }
+    if (blockNetwork) {
+      return route.abort('failed');
+    }
+    snapshotHitsDuringRecovery++;
+    inFlightSnapshots++;
+    maxInFlightSnapshots = Math.max(maxInFlightSnapshots, inFlightSnapshots);
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    try {
+      const response = await route.fetch();
+      await route.fulfill({ response });
+    } finally {
+      inFlightSnapshots--;
+    }
+  });
+
+  await prompt.fill(sample);
+  await prompt.press('Enter');
+  await expect(page).toHaveURL(/\/trips\?.*run=/);
+  const originalRunId = new URL(page.url()).searchParams.get('run');
+  await expect(page.getByRole('button', { name: '重新连接' })).toBeVisible({ timeout: 20_000 });
+  expect(posts).toBe(1);
+
+  // Release network and fire both online + visibilitychange together; only ONE in-flight snapshot should run.
+  blockNetwork = false;
+  await page.evaluate(() => {
+    window.dispatchEvent(new Event('online'));
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  await expect(page.getByText(/两个方案都超出批准预算/)).toBeVisible({ timeout: 15_000 });
+  expect(new URL(page.url()).searchParams.get('run')).toBe(originalRunId);
+  expect(posts).toBe(1);
+  expect(maxInFlightSnapshots).toBe(1);
+  expect(snapshotHitsDuringRecovery).toBeGreaterThanOrEqual(1);
+
+  // Now simulate 401 on a fresh manual sync: clears sensitive snapshot content and stops auto-retries.
+  respondUnauthorized = true;
+  await page.evaluate(() => {
+    window.dispatchEvent(new Event('online'));
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  // Trigger a manual retry on the completed or newly visible run by reloading snapshot directly via a new session check isn't active;
+  // instead verify via a fresh navigation with 401 on snapshot.
+  let unauthorizedCount = 0;
+  await page.unroute('**/api/runs/*/snapshot');
+  await page.route('**/api/runs/*/snapshot', async (route) => {
+    unauthorizedCount++;
+    return route.fulfill({ status: 401, contentType: 'application/json', body: JSON.stringify({ code: 'SIGN_IN_REQUIRED', message: '登录已失效', retryable: false, requestId: 'test-401' }) });
+  });
+  await page.reload();
+  await expect(page.getByText(/登录已失效/)).toBeVisible({ timeout: 10_000 });
+  await expect(page.getByText(/两个方案都超出批准预算/)).toHaveCount(0);
+  const beforeOnline = unauthorizedCount;
+  await page.evaluate(() => {
+    window.dispatchEvent(new Event('online'));
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  await page.waitForTimeout(500);
+  expect(unauthorizedCount).toBe(beforeOnline);
+});
+
+freshEmployee('lost POST /api/runs response after server commit verifies on reload without duplicate Run', async ({ page }, testInfo) => {
+  test.setTimeout(60_000);
+  await signIn(page, '/trips?trip=TRIP-001');
+  const prompt = page.getByRole('textbox', { name: '差旅消息' });
+
+  // First turn establishes a known sessionId in the URL.
+  await prompt.fill('问一下这趟行程');
+  await prompt.press('Enter');
+  await expect(page).toHaveURL(/\/trips\?.*session=/);
+  await expect(page.getByText('已完成', { exact: true }).first()).toBeVisible({ timeout: 15_000 });
+  const sessionUrl = page.url();
+  const sessionId = new URL(sessionUrl).searchParams.get('session');
+  expect(sessionId).toBeTruthy();
+
+  // Second turn: let POST /api/runs actually commit on the server, then drop the response back to browser!
+  let droppedRunPosts = 0;
+  let dropActive = true;
+  await page.route('**/api/runs', async (route) => {
+    if (route.request().method() !== 'POST' || !dropActive) return route.continue();
+    const response = await route.fetch();
+    expect(response.status()).toBe(201);
+    try { await route.abort('failed'); } catch { /* route closed during reload */ }
+    droppedRunPosts++;
+  });
+
+  const sample = `会议延期两天，丢响应核实-${testInfo.project.name}`;
+  await prompt.fill(sample);
+  await prompt.press('Enter');
+  await expect.poll(() => droppedRunPosts).toBeGreaterThanOrEqual(1);
+  // Immediately reload before any manual retry.
+  dropActive = false;
+  await page.unroute('**/api/runs');
+  await page.reload();
+
+  let extraPostsAfterReload = 0;
+  page.on('request', (request) => {
+    if (request.method() === 'POST' && new URL(request.url()).pathname === '/api/runs') extraPostsAfterReload++;
+  });
+
+  await expect(page.getByText(/尚未确认|会话已更新/)).toBeVisible({ timeout: 15_000 });
+  expect(extraPostsAfterReload).toBe(0);
+  await expect.poll(async () => {
+    const detail = await page.evaluate(async (id) => {
+      const res = await fetch(`/api/sessions/${encodeURIComponent(id)}`);
+      return res.json();
+    }, sessionId);
+    return detail.travelHistory.length;
+  }, { timeout: 15_000 }).toBe(2);
 });
