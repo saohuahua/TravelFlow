@@ -23,6 +23,8 @@ import { interruptOpenTraceCalls, recordTraceCall } from './trace-recorder';
 import { publicAssistantOutput } from './assistant-output';
 import { extractPlanOutline } from './plan-outline';
 import { employeeProgress } from './employee-progress';
+import { buildIssueDetail, readReviewFacts } from './concierge/facts';
+import { stopConciergeScheduler } from './concierge/scheduler';
 import type { Observation } from '@travelflow/ai-core/trace';
 import type { StudioCall } from '@travelflow/ai-core/policy/model-studio';
 
@@ -48,6 +50,8 @@ export function getDemoDatabase(event?: H3Event) {
 
 export async function closeDemoDatabase() {
   stopEvalProcesses();
+  // Drain scheduler ticks before aborting/closing SQLite so no in-flight tick touches a closed DB handle.
+  await stopConciergeScheduler();
   for (const run of activeRuns.values()) run.abort();
   activeRuns.clear();
   readyTrials.clear();
@@ -227,7 +231,9 @@ export function queueTripRun(db: DatabaseSync, identity: Identity, runId: string
       : rawPlan;
     const effectivePlan = { ...plan, goal: origin && plan.goal === 'trial' ? 'consult' as const : plan.goal,
       reads: [...plan.reads], missing: [...plan.missing] };
-    const needsTrip = effectivePlan.goal === 'trial' || effectivePlan.reads.some((key) => ['trip', 'budget', 'receipts'].includes(key))
+    const needsTrip = effectivePlan.goal === 'trial'
+      || ('followUp' in rawPlan && rawPlan.followUp === 'preview')
+      || effectivePlan.reads.some((key) => ['trip', 'budget', 'receipts'].includes(key))
       || (effectivePlan.reads.includes('progress') && effectivePlan.subject === 'current');
     let trip = needsTrip && session.tripId ? tripDetail(db, identity, session.tripId) : null;
     let candidates: ReturnType<typeof listTrips> = [];
@@ -261,6 +267,8 @@ export function queueTripRun(db: DatabaseSync, identity: Identity, runId: string
     const facts = needsTrip ? (origin
       ? readTripCheckpoint(db, origin.anchor, origin.anchor.revision)
       : lastBranchTrial(db, snapshot)) : null;
+    // Invariant: retries re-read authoritative trip, policy, and checkpoint state from SQLite
+    // rather than resuming in-memory Pi state, and verify trip.version atomically before saving.
     const toolHistory = needsTrip ? recent.flatMap((entry) => (entry.toolCalls ?? []).map((call) => ({
       toolCallId: call.toolCallId,
       name: call.name,
@@ -331,6 +339,20 @@ export function queueTripRun(db: DatabaseSync, identity: Identity, runId: string
       id: 'progress-inbox', kind: 'progress_inbox', schemaVersion: 1, revision,
       data: { items: progressItems.map(({ id, title, status, href, next, at }) => ({ id, title, status, href, next, at })) },
     } } });
+    const followUpIntent = 'followUp' in effectivePlan ? effectivePlan.followUp : undefined;
+    const wantReceiptReview = Boolean(trip && effectivePlan.goal === 'consult' && (effectivePlan.reads.includes('receipts') || followUpIntent === 'preview'));
+    const reviewBundle = wantReceiptReview && trip
+      ? readReviewFacts(db, identity, trip.id, {
+          manualCheck: true,
+          includeFollowUpPreview: followUpIntent === 'preview',
+        })
+      : null;
+    if (reviewBundle) {
+      cards.push({ type: 'ui.block.upsert', payload: { block: {
+        id: 'trip-return-review', kind: 'return_review', schemaVersion: 1, revision,
+        data: reviewBundle.card,
+      } } });
+    }
     if (effectivePlan.goal === 'plan') {
       const outline = extractPlanOutline(latestUserText);
       cards.push({ type: 'ui.block.upsert', payload: { block: {
@@ -371,6 +393,55 @@ export function queueTripRun(db: DatabaseSync, identity: Identity, runId: string
     });
     let baseline: TripFixture | null = null;
     let policyCallGroup = 0;
+    const expectedFactKey = reviewBundle?.decision.factKey;
+    const reviewOptions = { manualCheck: true, includeFollowUpPreview: followUpIntent === 'preview' };
+    let latestReviewBundle = reviewBundle;
+    let factDrifted = false;
+    const turnCapabilities = [
+      ...defaultAllowedCapabilities,
+      ...(reviewBundle ? ['receipt.issue_detail'] : []),
+    ];
+    // Minimize model-facing facts: strip hrefs, raw free-text finance notes, internal IDs, and attachment paths.
+    const modelFacts = cards.length ? cards.flatMap((event): Record<string, unknown>[] => {
+      if (event.type !== 'ui.block.upsert' || !('block' in event.payload)) return [];
+      const block = event.payload.block;
+      if (block.kind === 'return_review') {
+        return [{
+          kind: 'return_review',
+          factKey: block.data.factKey,
+          reason: block.data.reason,
+          tripTitle: block.data.tripTitle,
+          issueCount: block.data.issueCount,
+          confirmedTotalFen: block.data.confirmedTotalFen,
+          ...(block.data.processingCount ? { processingCount: block.data.processingCount } : {}),
+          ...(block.data.unconfirmedCount ? { unconfirmedCount: block.data.unconfirmedCount } : {}),
+          ...(block.data.followUpPreview ? { followUpPreview: { plannedCheckAt: block.data.followUpPreview.plannedCheckAt, status: block.data.followUpPreview.status } } : {}),
+          issues: block.data.issues.map(({ index, code, category, date, amountFen }: { index: number; code: string; category?: string; date?: string; amountFen?: number }) => ({
+            index, code, ...(category ? { category } : {}), ...(date ? { date } : {}), ...(amountFen !== undefined ? { amountFen } : {}),
+          })),
+        }];
+      }
+      if (block.kind === 'trip_summary') {
+        return [{
+          kind: 'trip_summary',
+          title: block.data.title,
+          city: block.data.city,
+          startDate: block.data.startDate,
+          endDate: block.data.endDate,
+          budgetFen: block.data.budgetFen,
+          estimatedFen: block.data.estimatedFen,
+          remainingFen: block.data.remainingFen,
+        }];
+      }
+      if (block.kind === 'progress_inbox') {
+        return [{
+          kind: 'progress_inbox',
+          count: block.data.items.length,
+          items: block.data.items.map(({ title, status }: { title: string; status: string }) => ({ title, status })),
+        }];
+      }
+      return [{ kind: block.kind }];
+    }) : undefined;
     const result = await runTripHarness(promptText, {
       readTrip: (_toolSignal, requestedTripId) => {
         const active = readRun(db, identity, runId).snapshot;
@@ -383,6 +454,17 @@ export function queueTripRun(db: DatabaseSync, identity: Identity, runId: string
         if (!baseline || !snapshot.policySnapshotId) throw new Error('Missing scoped policy snapshot');
         return readHotelPolicy(db, identity, snapshot.policySnapshotId, baseline.cityTier, dates);
       },
+      ...(reviewBundle && trip && expectedFactKey ? {
+        // Re-read authoritative review facts so a mid-flight evidence update invalidates old 1-based indexes.
+        readIssueDetail: (input) => {
+          const latest = readReviewFacts(db, identity, trip.id, reviewOptions);
+          if (latest.decision.factKey !== expectedFactKey) {
+            factDrifted = true;
+            latestReviewBundle = latest;
+          }
+          return buildIssueDetail(latest.facts, latest.decision, expectedFactKey, input.index);
+        },
+      } : {}),
       searchPolicy: async (policyInput, toolSignal) => {
         const parts = [policyInput.query];
         if (policyInput.serviceDate) parts.push(policyInput.serviceDate);
@@ -426,7 +508,7 @@ export function queueTripRun(db: DatabaseSync, identity: Identity, runId: string
       context,
       plan: effectivePlan,
       callsUsed: semantic?.attempts,
-      verifiedFacts: cards.length ? cards.map((event) => event.payload) : undefined,
+      verifiedFacts: modelFacts,
       publicChoices: choices,
       ...(turn.quick ? { quick: turn.quick } : {}),
       onPublicText: plain ? output.push : undefined,
@@ -435,13 +517,17 @@ export function queueTripRun(db: DatabaseSync, identity: Identity, runId: string
       toolContext: {
         tenantId: identity.tenantId,
         actorId: identity.actorId,
-        capabilities: [...defaultAllowedCapabilities],
+        capabilities: turnCapabilities,
         runId,
         sessionId: snapshot.sessionId,
         branchId: snapshot.branchId,
         revision,
         ...(trip?.id ? { tripId: trip.id } : {}),
+        ...(expectedFactKey ? { factKey: expectedFactKey } : {}),
         getCurrentRevision: () => readRun(db, identity, runId).snapshot.revision,
+        ...(trip && expectedFactKey ? {
+          getCurrentFactKey: () => readReviewFacts(db, identity, trip.id, reviewOptions).decision.factKey,
+        } : {}),
       },
       async trialReady(trial) {
         if (readRun(db, identity, runId).snapshot.revision !== revision || signal.aborted) return;
@@ -525,6 +611,40 @@ export function queueTripRun(db: DatabaseSync, identity: Identity, runId: string
         } } });
       }
       const choice = choices.find(({ key }) => key === outcome.assistantText?.trim());
+      if (reviewBundle && trip && expectedFactKey) {
+        const finalCheck = readReviewFacts(db, identity, trip.id, reviewOptions);
+        if (finalCheck.decision.factKey !== expectedFactKey) {
+          factDrifted = true;
+          latestReviewBundle = finalCheck;
+        }
+      }
+      if (factDrifted && latestReviewBundle) {
+        blocks.push({ type: 'ui.block.upsert', payload: { block: {
+          id: 'trip-return-review', kind: 'return_review', schemaVersion: 1, revision,
+          data: latestReviewBundle.card,
+        } } });
+        text = `核对期间凭证记录已更新，已刷新为最新状态（${latestReviewBundle.card.headline}），旧序号说明已作废，请对照新卡片确认。`;
+      }
+      if (!text && followUpIntent === 'stop_preview') {
+        text = '当前未开启后台定时跟进任务，也未修改或取消任何已有审批。你可以随时在行程详情页手动核票。';
+      }
+      if (!text && followUpIntent === 'status') {
+        const baseProgress = progressItems?.length
+          ? `当前正式环境尚未开启跨天后台定时跟进任务。以下为你本人现有的业务进度：待你处理 ${progressItems.filter(({ group }) => group === 'mine').length} 项，等待处理 ${progressItems.filter(({ group }) => group === 'waiting').length} 项。`
+          : '当前正式环境尚未开启跨天后台定时跟进任务，也没有可列出的差旅待办或报销进度。';
+        text = baseProgress;
+      }
+      if (!text && outcome.issueDetail) {
+        text = outcome.issueDetail.found
+          ? `${outcome.issueDetail.label ?? '该笔费用'}${outcome.issueDetail.amountFen !== undefined ? `（${yuan(outcome.issueDetail.amountFen)}）` : ''}：${outcome.issueDetail.nextStep ?? '请核对对应材料。'}`
+          : '没有找到对应序号的费用记录，请对照卡片中的清单确认。';
+      }
+      if (!text && reviewBundle) {
+        const baseReviewText = `${reviewBundle.card.headline}。${reviewBundle.card.summary}`;
+        text = followUpIntent === 'preview'
+          ? `${baseReviewText} 已为你生成返程核票跟进预览（当前未开启后台定时任务），确认或补件请前往行程详情。`
+          : baseReviewText;
+      }
       if (!text) text = progressItems && choice ? choice.text
         : progressItems ? (progressItems.length ? '已按待你处理、等待审核和近期结果整理。可以从卡片打开原单。' : '当前没有可列出的差旅待办或报销进度。')
         : origin && effectivePlan.reads.includes('budget') && activeScenarios?.length === 2

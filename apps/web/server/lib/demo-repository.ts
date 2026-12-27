@@ -330,6 +330,8 @@ export function completeCheckpoint(db: DatabaseSync, scope: Scope, next: RunSnap
   }
 }
 
+// Invariant: on process restart, in-flight Pi memory is gone; running Runs become interrupted
+// so users explicitly decide whether to re-run against fresh DB facts, while waiting_approval keeps its action.
 export function restoreRuns(db: DatabaseSync) {
   const interrupted = db.prepare("SELECT snapshot_json FROM demo_runs WHERE status = 'running'").all();
   for (const row of interrupted) transaction(db, () => appendRunEvents(db, RunSnapshotSchema.parse(JSON.parse(String(row.snapshot_json))),

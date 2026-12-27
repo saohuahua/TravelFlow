@@ -33,6 +33,16 @@ export function conversationInputs(db: DatabaseSync, scope: Identity, sessionId:
   if (variant) {
     const parent = visibleConversationRun(db, scope, target, variant);
     if (parent.status === 'running' || parent.mode === 'replay') fail(409, 'RUN_NOT_SETTLED', '请等待回答完成后重试');
+    // Invariant: explicit retryOfRunId only spawns a linked Run for failed/interrupted Runs
+    // with no active approval; settled results and pending approvals stay on their canonical records.
+    if (body.retryOfRunId) {
+      if (parent.status !== 'failed' && parent.status !== 'interrupted') {
+        fail(409, 'RETRY_NOT_ALLOWED', '当前记录已结束或正在等待审批，请直接查看原结果或原审批单');
+      }
+      if (parent.approvals.some((approval) => approval.status === 'pending')) {
+        fail(409, 'ACTION_PENDING', '存在待确认审批，请打开原审批单处理');
+      }
+    }
     if ((body.variantOf?.mode === 'regenerate' || body.retryOfRunId)
         && parent.messages.find(({ role }) => role === 'user')?.text !== body.input) {
       fail(422, 'VARIANT_INPUT_CHANGED', '重答必须使用原问题');
