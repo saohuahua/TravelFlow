@@ -13,7 +13,7 @@ import { errorPayload, money, tripDates } from '~/lib/ui';
 interface ProgressEntry { id: string; title: string; status: string; next: string; at?: string; href: string; group: string }
 interface ProgressData { mine: ProgressEntry[]; waiting: ProgressEntry[]; recent: ProgressEntry[] }
 
-const props = defineProps<{ tool: ToolEntry; trip?: DemoTrip }>();
+const props = defineProps<{ tool: ToolEntry; trip?: DemoTrip; trips?: DemoTrip[] }>();
 const emit = defineEmits<{ close: [] }>();
 
 const loading = ref(false);
@@ -215,10 +215,27 @@ const missingEntries = computed(() => progress.value?.mine.filter((entry) => /�
 
       <template v-else-if="tool.key === 'wallet' && trip">
         <div class="grid gap-4">
-          <ToolsSmartWallet :trips="[trip]" :default-trip-id="trip.id" @assigned="load" />
-          <div class="border-t border-border pt-3 grid gap-3">
-          <div class="flex flex-wrap items-center justify-between gap-2">
-            <div class="inline-flex rounded-lg border border-border bg-muted/40 p-0.5 text-xs" role="group" aria-label="票据状态筛选">
+          <ToolsSmartWallet :trips="props.trips?.length ? props.trips : [trip]" :default-trip-id="trip.id" @assigned="load" />
+          <div class="grid gap-3 border-t border-border pt-3.5">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <h3 class="text-xs font-semibold text-foreground">
+                {{ trip.toCity }}行程 · {{ attachments.length }} 份
+              </h3>
+              <span v-if="claim" class="rounded px-2 py-0.5 text-[11px] font-semibold"
+                :class="claim.status === 'returned' ? 'bg-[var(--risk-soft)] text-[var(--risk)]' : claim.status === 'approved' ? 'bg-[var(--success-soft)] text-[var(--success)]' : 'bg-[var(--pending-soft)] text-[var(--pending)]'">
+                {{ reimbursementStatusLabels[claim.status] }}
+              </span>
+            </div>
+
+            <div v-if="claim?.status === 'returned'" class="rounded-lg border border-[var(--risk)]/30 bg-[var(--risk-soft)]/70 p-2.5 text-xs">
+              <p class="font-semibold text-[var(--risk)]">财务退回待补件</p>
+              <p class="mt-0.5 text-foreground">{{ claim.returnReason }}</p>
+              <NuxtLink :to="`/trips/${encodeURIComponent(trip.id)}#supplements`" class="mt-1 inline-flex items-center gap-1 font-medium text-primary hover:underline">
+                去{{ trip.toCity }}补件<ArrowUpRight class="size-3" aria-hidden="true" />
+              </NuxtLink>
+            </div>
+
+            <div class="inline-flex w-fit rounded-lg border border-border bg-muted/40 p-0.5 text-xs" role="group" aria-label="票据状态筛选">
               <button v-for="tab in ([
                 { id: 'all', label: `全部 (${attachments.length})` },
                 { id: 'needs_review', label: '待核对' },
@@ -229,60 +246,57 @@ const missingEntries = computed(() => progress.value?.mine.filter((entry) => /�
                 :class="walletStatusFilter === tab.id ? 'border-border bg-background font-medium text-foreground' : 'border-transparent text-muted-foreground hover:text-foreground'"
                 @click="walletStatusFilter = tab.id">{{ tab.label }}</button>
             </div>
-            <span v-if="claim" class="rounded bg-muted px-2 py-0.5 text-[11px] text-muted-foreground">{{ reimbursementStatusLabels[claim.status] }}</span>
-          </div>
 
-          <UiStatusNotice v-if="precheck?.warnings.length" tone="error">
-            <p class="font-medium">预检发现 {{ precheck.warnings.length }} 项异常或疑似重复</p>
-            <ul class="mt-1 list-disc pl-4 text-xs">
-              <li v-for="w in precheck.warnings" :key="`${w.code}:${w.eventId ?? ''}`">
-                {{ receiptEvidenceLabels[w.code] ?? w.code }}{{ w.amountFen ? ` · ${money(w.amountFen)}` : '' }}
+            <UiStatusNotice v-if="precheck?.warnings.length" tone="error">
+              <p class="font-medium">预检发现 {{ precheck.warnings.length }} 项待核对</p>
+              <ul class="mt-1 list-disc pl-4 text-xs">
+                <li v-for="w in precheck.warnings" :key="`${w.code}:${w.eventId ?? ''}`">
+                  {{ receiptEvidenceLabels[w.code] ?? w.code }}{{ w.amountFen ? ` · ${money(w.amountFen)}` : '' }}
+                </li>
+              </ul>
+            </UiStatusNotice>
+
+            <p v-if="message" role="status" class="text-xs text-[var(--success)]">{{ message }}</p>
+
+            <p v-if="!attachments.length" class="text-xs text-muted-foreground">这趟行程还没上传凭证。可在上方添加后归入本行程。</p>
+            <p v-else-if="!filteredAttachments.length" class="text-xs text-muted-foreground">当前筛选下没有票据。</p>
+            <ul v-else class="divide-y divide-border overflow-hidden rounded-xl border border-border text-sm">
+              <li v-for="file in filteredAttachments" :key="file.id" class="grid gap-1.5 p-2.5">
+                <div class="flex items-start justify-between gap-2">
+                  <div class="min-w-0">
+                    <p class="truncate font-medium">{{ file.name }}</p>
+                    <p class="text-xs text-muted-foreground tabular-nums">
+                      {{ file.fact ? `${receiptKindLabels[file.fact.kind]} · ${file.fact.serviceDate ?? '日期待核'} · ${file.fact.amountFen !== undefined ? money(file.fact.amountFen) : '金额待核'}` : `${Math.max(1, Math.ceil(file.size / 1024))} KiB` }}
+                    </p>
+                  </div>
+                  <span class="shrink-0 rounded px-1.5 py-0.5 text-[11px] font-medium"
+                    :class="file.status === 'failed' ? 'bg-[var(--risk-soft)] text-[var(--risk)]' : file.status === 'needs_review' ? 'bg-[var(--pending-soft)] text-[var(--pending)]' : 'bg-muted text-muted-foreground'">
+                    {{ receiptStatus[file.status] ?? file.status }}
+                  </span>
+                </div>
+                <div class="flex flex-wrap items-center gap-2 text-xs">
+                  <NuxtLink :to="`/trips/${encodeURIComponent(trip.id)}?attachment=${encodeURIComponent(file.id)}#receipt-precheck`"
+                    class="inline-flex items-center gap-1 font-medium text-primary hover:underline">
+                    去{{ trip.toCity }}核对<ArrowUpRight class="size-3" aria-hidden="true" />
+                  </NuxtLink>
+                  <UiButton v-if="!locked && (file.status === 'needs_review' || file.status === 'failed')" size="sm" variant="outline"
+                    class="h-7 min-h-7 px-2 text-xs" :disabled="Boolean(retryingId)" @click="retryAttachment(file)">
+                    <RefreshCw class="size-3" :class="retryingId === file.id ? 'animate-spin' : ''" aria-hidden="true" />重新识别
+                  </UiButton>
+                </div>
               </li>
             </ul>
-          </UiStatusNotice>
 
-          <p v-if="message" role="status" class="text-xs text-[var(--success)]">{{ message }}</p>
-
-          <p v-if="!attachments.length" class="text-sm text-muted-foreground">还没有上传凭证。可在对话中上传，或打开行程明细使用传凭证入口。</p>
-          <p v-else-if="!filteredAttachments.length" class="text-xs text-muted-foreground">当前筛选下没有票据。</p>
-          <ul v-else class="grid gap-2 text-sm">
-            <li v-for="file in filteredAttachments" :key="file.id" class="grid gap-1.5 rounded-lg border border-border p-2.5">
-              <div class="flex items-start justify-between gap-2">
-                <div class="min-w-0">
-                  <p class="truncate font-medium">{{ file.name }}</p>
-                  <p class="text-xs text-muted-foreground">
-                    {{ file.fact ? `${receiptKindLabels[file.fact.kind]} · ${file.fact.serviceDate ?? '日期待核'} · ${file.fact.amountFen !== undefined ? money(file.fact.amountFen) : '金额待核'}` : `${Math.max(1, Math.ceil(file.size / 1024))} KiB` }}
-                    · 第 {{ file.attempt }} 次
-                  </p>
-                </div>
-                <span class="shrink-0 rounded px-1.5 py-0.5 text-[11px] font-medium"
-                  :class="file.status === 'failed' ? 'bg-[var(--risk-soft)] text-[var(--risk)]' : file.status === 'needs_review' ? 'bg-[var(--pending-soft)] text-[var(--pending)]' : 'bg-muted text-muted-foreground'">
-                  {{ receiptStatus[file.status] ?? file.status }}
-                </span>
-              </div>
-              <div class="flex flex-wrap items-center gap-2 pt-1 text-xs">
-                <NuxtLink :to="`/trips/${encodeURIComponent(trip.id)}?attachment=${encodeURIComponent(file.id)}#receipt-precheck`"
-                  class="inline-flex items-center gap-1 font-medium text-primary hover:underline">
-                  核对与订正<ArrowUpRight class="size-3" aria-hidden="true" />
-                </NuxtLink>
-                <UiButton v-if="!locked && (file.status === 'needs_review' || file.status === 'failed')" size="sm" variant="outline"
-                  class="h-7 min-h-7 px-2 text-xs" :disabled="Boolean(retryingId)" @click="retryAttachment(file)">
-                  <RefreshCw class="size-3" :class="retryingId === file.id ? 'animate-spin' : ''" aria-hidden="true" />重新识别
-                </UiButton>
-              </div>
-            </li>
-          </ul>
-
-          <div class="flex flex-wrap items-center gap-3 border-t border-border pt-2.5 text-xs">
-            <NuxtLink :to="`/trips/${encodeURIComponent(trip.id)}#reimbursement`" class="inline-flex items-center gap-1 font-medium text-primary hover:underline">
-              前往报销与对账<ArrowUpRight class="size-3" aria-hidden="true" />
-            </NuxtLink>
-            <NuxtLink v-if="precheckGaps.length || claim?.status === 'returned'"
-              :to="{ path: '/tools', query: { tool: 'missing', trip: trip.id } }"
-              class="inline-flex items-center gap-1 font-medium text-[var(--risk)] hover:underline">
-              查看缺票与补件<ArrowUpRight class="size-3" aria-hidden="true" />
-            </NuxtLink>
-          </div>
+            <div class="flex flex-wrap items-center gap-3 border-t border-border pt-2.5 text-xs">
+              <NuxtLink :to="`/trips/${encodeURIComponent(trip.id)}#reimbursement`" class="inline-flex items-center gap-1 font-medium text-primary hover:underline">
+                前往{{ trip.toCity }}报销<ArrowUpRight class="size-3" aria-hidden="true" />
+              </NuxtLink>
+              <NuxtLink v-if="precheckGaps.length || claim?.status === 'returned'"
+                :to="{ path: '/tools', query: { tool: 'missing', trip: trip.id } }"
+                class="inline-flex items-center gap-1 font-medium text-[var(--risk)] hover:underline">
+                查看缺票与补件<ArrowUpRight class="size-3" aria-hidden="true" />
+              </NuxtLink>
+            </div>
           </div>
         </div>
       </template>

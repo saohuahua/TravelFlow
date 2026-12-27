@@ -121,11 +121,24 @@ onScopeDispose(() => {
   if (import.meta.client) document.removeEventListener('visibilitychange', onVisibilityChange);
 });
 
+const allUnconfigured = computed(() => {
+  const u = updates.value;
+  if (!u) return false;
+  return u.weather.state === 'unconfigured' && u.flight.state === 'unconfigured' && u.rail.state === 'unconfigured' && u.reminders.length === 0;
+});
+
 watch(() => [props.trip.id, leadMinutes.value], () => { void load(false); }, { immediate: true });
 </script>
 
 <template>
   <section aria-label="外部出行动态" class="grid min-w-0 gap-3 text-sm">
+    <div v-if="compact && allUnconfigured" class="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+      <span>暂无实时出行信息</span>
+      <UiButton size="sm" variant="ghost" class="h-8 min-h-8 px-2 text-xs" :disabled="loading || refreshing" @click="load(true)">
+        <RefreshCw class="size-3.5" :class="refreshing ? 'animate-spin' : ''" aria-hidden="true" />刷新
+      </UiButton>
+    </div>
+    <template v-else>
     <div class="flex flex-wrap items-center justify-between gap-2">
       <div class="min-w-0">
         <p class="text-xs text-muted-foreground">{{ trip.fromCity }} → {{ trip.toCity }} · {{ trip.startDate }} 至 {{ trip.endDate }}</p>
@@ -235,6 +248,7 @@ watch(() => [props.trip.id, leadMinutes.value], () => { void load(false); }, { i
         </ul>
         <p class="text-[11px] text-muted-foreground">个人核对不代表外部订单已确认；本页面不承诺接驳必达或自动推送。</p>
       </div>
+    </template>
     </template>
   </section>
 </template>

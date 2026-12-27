@@ -16,9 +16,13 @@ const request = useRequestFetch();
 const { data: trips } = await useAsyncData('tools-trips', () => request<DemoTrip[]>('/api/trips'));
 const { data: tenantCfg } = await useAsyncData('tools-tenant-cfg', () => request<{ config: { invoiceTitle: InvoiceTitleConfig } }>('/api/tenant/config'));
 const tripList = computed(() => trips.value ?? []);
+const requestedTrip = computed(() => typeof route.query.trip === 'string' ? route.query.trip : '');
+const invalidTripParam = computed(() => Boolean(requestedTrip.value && !tripList.value.some((trip) => trip.id === requestedTrip.value)));
 const tripId = computed(() => {
-  const raw = route.query.trip;
-  return typeof raw === 'string' && tripList.value.some((trip) => trip.id === raw) ? raw : (tripList.value[0]?.id ?? '');
+  if (requestedTrip.value) {
+    return tripList.value.some((trip) => trip.id === requestedTrip.value) ? requestedTrip.value : '';
+  }
+  return tripList.value[0]?.id ?? '';
 });
 const selectedTrip = computed(() => tripList.value.find((trip) => trip.id === tripId.value));
 const tripOptions = computed(() => tripList.value.map((trip) => ({ value: trip.id, label: trip.title, description: `${trip.fromCity} → ${trip.toCity} · ${trip.startDate}` })));
@@ -188,6 +192,9 @@ onBeforeUnmount(() => {
       <p v-else class="text-xs text-muted-foreground">还没有正式行程，可以先规划或查差标；需要行程的工具会在选择行程后可用。</p>
     </div>
 
+    <p v-if="invalidTripParam" class="mb-3 rounded-lg border border-[var(--risk)]/30 bg-[var(--risk-soft)] px-3 py-2 text-sm text-[var(--risk)]" role="alert">
+      未找到链接指定的行程（{{ requestedTrip }}），已暂停自动归属。请在上方重新选择你的行程。
+    </p>
     <p v-if="panelMessage" class="mb-3 text-sm text-[var(--risk)]" role="alert">{{ panelMessage }}</p>
 
     <section v-if="tenantCfg?.config.invoiceTitle" aria-label="企业开票抬头" class="mb-4">
@@ -239,7 +246,7 @@ onBeforeUnmount(() => {
 
     <div v-if="activeTool" class="fixed inset-0 z-40 flex justify-end bg-black/20" @click.self="closePanel">
       <div ref="panelRef" tabindex="-1" class="h-full w-full max-w-[min(100vw,26rem)] border-l border-border bg-card shadow-xl outline-none" role="dialog" aria-modal="true" :aria-label="activeTool.title">
-        <ToolsToolPanel :tool="activeTool" :trip="selectedTrip" @close="closePanel" />
+        <ToolsToolPanel :tool="activeTool" :trip="selectedTrip" :trips="tripList" @close="closePanel" />
       </div>
     </div>
   </div>
