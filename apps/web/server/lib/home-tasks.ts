@@ -66,6 +66,40 @@ export function homeTasks(db: DatabaseSync, scope: Scope): HomeTodoItem[] {
       add(3, 'trip_comparison', '核对「' + row.trip_title + '」A/B 变更试算方案', '查看费用和预算');
     } else if (row.status === 'running') add(4, 'active_run', String(row.title), '处理中');
   }
+  const returnedTrips = new Set(claims.map((row) => String(row.trip_id)));
+  try {
+    const taskRows = db.prepare(`SELECT ct.id, ct.trip_id, ct.state, ct.version, ct.last_reason, ct.updated_at, t.title
+      FROM concierge_tasks ct JOIN demo_trips t ON t.tenant_id = ct.tenant_id AND t.actor_id = ct.actor_id AND t.id = ct.trip_id
+      WHERE ct.tenant_id = ? AND ct.actor_id = ? AND ct.state = 'waiting_user' AND ct.last_reason IN ('resolve_evidence', 'confirm_expense', 'review_draft', 'preview')`).all(...owner);
+    for (const row of taskRows) {
+      const tripId = String(row.trip_id);
+      if (returnedTrips.has(tripId)) continue;
+      const reason = String(row.last_reason);
+      const labelMap: Record<string, string> = {
+        resolve_evidence: `核票待补材料 · ${row.title}`,
+        confirm_expense: `核票待确认费用 · ${row.title}`,
+        review_draft: `报销草稿待提交 · ${row.title}`,
+        preview: `费用已齐，可预览报销 · ${row.title}`,
+      };
+      const anchor = reason === 'resolve_evidence' ? '#receipt-upload-section' : reason === 'confirm_expense' ? '#receipt-precheck' : '#reimbursement';
+      items.push({
+        priority: 1,
+        at: new Date(Number(row.updated_at)).toISOString(),
+        task: {
+          id: 'followup-' + row.id,
+          kind: 'active_run',
+          audience: 'mine',
+          sourceVersion: Number(row.version),
+          label: labelMap[reason] ?? `返程核票待处理 · ${row.title}`,
+          meta: '来自返程核票跟进任务',
+          to: '/trips/' + encodeURIComponent(tripId) + anchor,
+        },
+      });
+    }
+  } catch {
+    // Optional concierge table may not exist in legacy fixtures.
+  }
+
   const seen = new Set<string>();
   return items.sort((a,b) => a.priority - b.priority || b.at.localeCompare(a.at) || a.task.id.localeCompare(b.task.id))
     .map(item => item.task).filter(task => {

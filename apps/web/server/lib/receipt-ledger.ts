@@ -10,11 +10,13 @@ import { policyHash } from '@travelflow/ai-core/policy/rules';
 import type { Identity } from '@travelflow/shared/protocol';
 import type { AllowanceBreakdown, AllowanceInput, BillRecord, EvidenceChange, PaymentMethod, ReceiptCorrection, ReceiptFields, ReceiptPrecheck } from '@travelflow/shared/receipt';
 import { fail } from './demo-http';
+import { notifyTripFollowUpChanged } from './concierge/service';
 import type { Scope } from './demo-identity';
 import { tripDetail } from './demo-repository';
 import { createPolicyResolver, policyScope, policySnapshot } from './policy-store';
 import { listReceiptAttachments } from './receipt-files';
 import { readHotelPolicy, readTripFixture } from './trip-store';
+import { readTenantConfig } from './tenant-config';
 import { assertEvidenceEditable, findPriorClaims, reimbursementProject } from './reimbursement-scope';
 
 type Decision = ReceiptCorrection | { eventId: string; fingerprint: string };
@@ -106,6 +108,7 @@ export function saveAllowanceClaim(db: DatabaseSync, identity: Identity, tripId:
       updated_at = excluded.updated_at`)
     .run(identity.tenantId, identity.actorId, tripId, input.startAt, input.endAt, input.dailyRateFen,
       JSON.stringify(input.hostedMeals ?? []), breakdown.totalFen, JSON.stringify(breakdown), new Date().toISOString());
+  notifyTripFollowUpChanged(db, identity, tripId, 'evidence_changed');
   return breakdown;
 }
 
@@ -117,6 +120,7 @@ export function savePaymentOverride(db: DatabaseSync, identity: Identity, tripId
     ON CONFLICT (tenant_id, actor_id, trip_id, event_id) DO UPDATE SET
       payment_method = excluded.payment_method, updated_at = excluded.updated_at`)
     .run(identity.tenantId, identity.actorId, tripId, eventId, paymentMethod, new Date().toISOString());
+  notifyTripFollowUpChanged(db, identity, tripId, 'evidence_changed');
   return readReceiptPrecheck(db, identity, tripId);
 }
 
@@ -129,7 +133,10 @@ function computePrecheck(db: DatabaseSync, identity: Identity, tripId: string) {
   const attachments = listReceiptAttachments(db, identity, tripId);
   const { corrections, confirmations } = readDecisions(db, identity, tripId);
   const paymentOverrides = readPaymentOverrides(db, identity, tripId);
-  const ledger = buildReceiptLedger(attachments, [...corrections.values()], confirmations, paymentOverrides);
+  const tenantPolicy = readTenantConfig(db, identity.tenantId).policyConfig;
+  const ledger = buildReceiptLedger(attachments, [...corrections.values()], confirmations, paymentOverrides, {
+    requirePairedTaxiSheet: tenantPolicy.requirePairedTaxiSheet,
+  });
   const warnings: ReceiptPrecheck['warnings'] = [];
   const policy: ReceiptPrecheck['policy'] = [];
   const projectId = reimbursementProject(db, identity, tripId);
@@ -215,6 +222,8 @@ function computePrecheck(db: DatabaseSync, identity: Identity, tripId: string) {
   const precheck: ReceiptPrecheck = {
     ...ledger, attachments, version, tripVersion, policySnapshotId: snapshotId, budget, warnings, policy,
     settlement, allowance, billSuggestions, riskSignals, incompletePairCount,
+    defaultDailyAllowanceFen: tenantPolicy.dailyAllowanceFen,
+    requirePairedTaxiSheet: tenantPolicy.requirePairedTaxiSheet,
   };
   const active = attachments.flatMap(item => {
     const change = corrections.get(item.id);
@@ -289,5 +298,6 @@ export function changeReceiptEvidence(db: DatabaseSync, identity: Identity, trip
   }
   db.prepare('INSERT INTO demo_receipt_decisions VALUES (?, ?, ?, ?, ?, ?, ?)')
     .run(randomUUID(), identity.tenantId, identity.actorId, tripId, JSON.stringify(next), JSON.stringify(previous), new Date().toISOString());
+  notifyTripFollowUpChanged(db, identity, tripId, 'evidence_changed');
   return readReceiptPrecheck(db, identity, tripId);
 }

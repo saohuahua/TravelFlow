@@ -24,11 +24,13 @@ import type {
 import { auditRiskSignalLabels, receiptEvidenceLabels } from '@travelflow/shared/receipt';
 import type { TripActionResolve } from '@travelflow/shared/trip';
 import { ApiFailure, fail } from './demo-http';
+import { notifyTripFollowUpChanged } from './concierge/service';
 import type { FinanceIdentity, Scope, BusinessIdentity } from './demo-identity';
 import { tripDetail } from './demo-repository';
 import { readReceiptPrecheck } from './receipt-ledger';
 import { findPriorClaims, reimbursementProject } from './reimbursement-scope';
 import { policyScope, readPolicyDocument } from './policy-store';
+import { readTenantConfig } from './tenant-config';
 
 type Case = {
   id: string; tenant_id: string; actor_id: string; trip_id: string; project_id: string; snapshot_no: number;
@@ -318,10 +320,11 @@ export function batchPreReviewCases(
   idempotencyKey: string,
   input: {
     cases: { caseId: string; expectedVersion: number; snapshotNo: number; payloadHash: string }[];
-    samplingRateBps: number;
+    samplingRateBps?: number;
     samplingSeed?: string;
   },
 ): BatchPreReviewResult {
+  const effectiveSamplingRateBps = input.samplingRateBps ?? readTenantConfig(db, actor.tenantId).policyConfig.greenPoolSamplingRateBps;
   const existing = db.prepare(`SELECT * FROM demo_finance_batch_receipts WHERE tenant_id = ? AND actor_id = ? AND idempotency_key = ?`)
     .get(actor.tenantId, actor.actorId, idempotencyKey) as Record<string, unknown> | undefined;
   const requestHash = policyHash(input);
@@ -372,7 +375,7 @@ export function batchPreReviewCases(
       kickedCases.push({ caseId: item.caseId, reasons: [...new Set(reasons.length ? reasons : ['NOT_GREEN_ELIGIBLE'])] });
       continue;
     }
-    if (shouldHoldForRandomAudit(samplingSeed, item.caseId, input.samplingRateBps)) {
+    if (shouldHoldForRandomAudit(samplingSeed, item.caseId, effectiveSamplingRateBps)) {
       db.prepare(`UPDATE demo_audit_risk_snapshots SET random_audit_hold = 1, sampling_seed = ?, evaluated_at = ?
         WHERE case_id = ? AND snapshot_no = ?`).run(samplingSeed, at, record.id, current.number);
       db.prepare(`UPDATE demo_reimbursements SET status = 'in_review', reviewer_id = COALESCE(reviewer_id, ?), version = version + 1, updated_at = ?
@@ -381,7 +384,7 @@ export function batchPreReviewCases(
       db.prepare(`INSERT INTO demo_reimbursement_actions (id, case_id, tenant_id, actor_id, case_version, payload_json, payload_hash, status, expires_at, decision, result_json)
         VALUES (?, ?, ?, ?, ?, ?, ?, 'applied', ?, 'approve', ?)`).run(
         holdActionId, record.id, actor.tenantId, actor.actorId, record.version,
-        JSON.stringify({ kind: 'batch.random_audit_hold', samplingSeed, samplingRateBps: input.samplingRateBps }),
+        JSON.stringify({ kind: 'batch.random_audit_hold', samplingSeed, samplingRateBps: effectiveSamplingRateBps }),
         buildCasePayloadHash(record, current), at, JSON.stringify({ status: 'held', samplingSeed }),
       );
       db.prepare('INSERT INTO demo_reimbursement_audit VALUES (?, ?, ?, ?, ?, ?)').run(
@@ -405,12 +408,13 @@ export function batchPreReviewCases(
     db.prepare(`INSERT INTO demo_reimbursement_actions (id, case_id, tenant_id, actor_id, case_version, payload_json, payload_hash, status, expires_at, decision, result_json)
       VALUES (?, ?, ?, ?, ?, ?, ?, 'applied', ?, 'approve', ?)`).run(
       approveActionId, record.id, actor.tenantId, actor.actorId, record.version,
-      JSON.stringify({ kind: 'batch.approve', samplingSeed, samplingRateBps: input.samplingRateBps }),
+      JSON.stringify({ kind: 'batch.approve', samplingSeed, samplingRateBps: effectiveSamplingRateBps }),
       buildCasePayloadHash(record, current), at, JSON.stringify({ status: 'approved', samplingSeed }),
     );
     db.prepare('INSERT INTO demo_reimbursement_audit VALUES (?, ?, ?, ?, ?, ?)').run(
       approveActionId, record.id, actor.tenantId, actor.actorId, `BATCH_APPROVED:${samplingSeed}`, at,
     );
+    notifyTripFollowUpChanged(db, ownerOf(record), record.trip_id, 'claim_changed');
     approvedCaseIds.push(record.id);
   }
 
@@ -419,9 +423,9 @@ export function batchPreReviewCases(
       batch_id, tenant_id, actor_id, idempotency_key, request_hash, sampling_rate_bps, sampling_seed,
       approved_case_ids_json, held_case_ids_json, kicked_case_ids_json, created_at
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-    .run(batchId, actor.tenantId, actor.actorId, idempotencyKey, requestHash, input.samplingRateBps, samplingSeed,
+    .run(batchId, actor.tenantId, actor.actorId, idempotencyKey, requestHash, effectiveSamplingRateBps, samplingSeed,
       JSON.stringify(approvedCaseIds), JSON.stringify(heldCaseIds), JSON.stringify(kickedCases), at);
-  return { batchId, samplingSeed, samplingRateBps: input.samplingRateBps, approvedCaseIds, heldCaseIds, kickedCases, createdAt: at };
+  return { batchId, samplingSeed, samplingRateBps: effectiveSamplingRateBps, approvedCaseIds, heldCaseIds, kickedCases, createdAt: at };
 }
 
 export function findDuplicateComparePairs(db: DatabaseSync, actor: FinanceIdentity): DuplicateComparePair[] {
@@ -483,6 +487,7 @@ export function createReimbursementDraft(db: DatabaseSync, owner: Identity, trip
     saveSnapshot(db, existing.id, existing.snapshot_no + 1, precheck, at);
     db.prepare('UPDATE demo_reimbursements SET snapshot_no = snapshot_no + 1, version = version + 1, updated_at = ? WHERE id = ?')
       .run(at, existing.id);
+    notifyTripFollowUpChanged(db, owner, tripId, 'claim_changed');
     return detail(db, owner, visibleCase(db, owner, existing.id));
   }
   if (input.expectedVersion !== undefined) fail(409, 'CLAIM_STATE_CHANGED', '原报销单已经结束');
@@ -490,6 +495,7 @@ export function createReimbursementDraft(db: DatabaseSync, owner: Identity, trip
   db.prepare(`INSERT INTO demo_reimbursements (id, tenant_id, actor_id, trip_id, project_id, status, version, snapshot_no, updated_at)
     VALUES (?, ?, ?, ?, ?, 'draft', 1, 1, ?)`).run(id, owner.tenantId, owner.actorId, tripId, project, at);
   saveSnapshot(db, id, 1, precheck, at);
+  notifyTripFollowUpChanged(db, owner, tripId, 'claim_changed');
   return detail(db, owner, visibleCase(db, owner, id));
 }
 
@@ -649,5 +655,6 @@ export function resolveReimbursementAction(db: DatabaseSync, actor: BusinessIden
   result.caseVersion = row.version + 1;
   result.caseStatus = transition.to;
   closeAction(db, action, result, input.decision);
+  notifyTripFollowUpChanged(db, ownerOf(row), row.trip_id, 'claim_changed');
   return { receipt: result };
 }

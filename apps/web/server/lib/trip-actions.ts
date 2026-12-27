@@ -4,6 +4,7 @@ import { policyHash } from '@travelflow/ai-core/policy/rules';
 import type { ApprovalProjection, Identity, RunSnapshot } from '@travelflow/shared/protocol';
 import type { FinanceTripCase, TripActionCreate, TripActionReceipt, TripActionResolve, TripCalculationView } from '@travelflow/shared/trip';
 import { fail } from './demo-http';
+import { notifyTripFollowUpChanged } from './concierge/service';
 import type { FinanceIdentity, Scope, BusinessIdentity } from './demo-identity';
 import { appendRunEvents, readRun, readSession, type EventBody } from './demo-repository';
 import { currentTripCalculation, readTripCalculation } from './trip-store';
@@ -148,6 +149,7 @@ function applyTripChange(db: DatabaseSync, owner: Scope, payload: Payload) {
     WHERE tenant_id = ? AND trip_id = ?`).run(payload.meetingDate, payload.returnDate, payload.transportFen, payload.hotelFen,
     payload.incidentalsFen, owner.tenantId, payload.tripId);
   if (pool.changes !== 1 || trip.changes !== 1 || terms.changes !== 1) throw new Error('Trip change did not apply atomically');
+  notifyTripFollowUpChanged(db, owner, payload.tripId, 'plan_effective', { newEndDate: payload.returnDate });
   return payload.tripVersion + 1;
 }
 

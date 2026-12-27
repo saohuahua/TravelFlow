@@ -8,6 +8,7 @@ import { parseReceiptText, receiptVision, type VisionCall } from '@travelflow/ai
 import { parseNativePdfInvoice } from '@travelflow/ai-core/receipt/native-invoice';
 import type { InvoiceSourceKind, ReceiptAttachment, ReceiptExtraction, ReceiptMime, ReceiptSubtype, PaymentMethod } from '@travelflow/shared/receipt';
 import { boundedBody, fail } from './demo-http';
+import { notifyTripFollowUpChanged } from './concierge/service';
 import type { Scope } from './demo-identity';
 import { tripDetail, writeOnce } from './demo-repository';
 import { transaction } from './sqlite';
@@ -313,6 +314,7 @@ export async function addReceiptAttachments(db: DatabaseSync, scope: Scope, trip
       for (const id of created.value.added) kept.add(id);
       const pending = files.filter(({ id }) => kept.has(id));
       await Promise.all(pending.map(({ id, mime, name, bytes }) => complete(db, scope, options, id, mime, name, 1, bytes)));
+      if (created.value.added.length) notifyTripFollowUpChanged(db, scope, tripId, 'evidence_changed');
     }
     return created.value.items.map(({ id, duplicate }) => ({ ...readAttachment(db, scope, tripId, id), duplicate }));
   } finally {
@@ -330,7 +332,10 @@ export async function retryReceipt(db: DatabaseSync, scope: Scope, tripId: strin
     beginAttempt(db, id, next);
     return { attempt: next, mime: current.mime, name: current.name };
   });
-  if (result.created) await complete(db, scope, options, id, result.value.mime, result.value.name, result.value.attempt);
+  if (result.created) {
+    await complete(db, scope, options, id, result.value.mime, result.value.name, result.value.attempt);
+    notifyTripFollowUpChanged(db, scope, tripId, 'evidence_changed');
+  }
   return readAttachment(db, scope, tripId, id);
 }
 
