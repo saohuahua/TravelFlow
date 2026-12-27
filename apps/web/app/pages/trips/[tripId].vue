@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ArrowLeft, ArrowUpRight, CalendarDays, MapPin } from 'lucide-vue-next';
-import { reimbursementStatusLabels, type ReceiptPrecheck, type ReimbursementStatus } from '@travelflow/shared/receipt';
+import { reimbursementStatusLabels, type ReceiptPrecheck, type ReimbursementDetail, type ReimbursementStatus } from '@travelflow/shared/receipt';
 import type { ReviewCard } from '@travelflow/shared/concierge';
 import type { TripOverview } from '@travelflow/shared/trip';
 import { money, moneyChange, policyStatusLabel, scrollToWithHeaderOffset, tripDatePhase, tripDates, tripDaysCount } from '~/lib/ui';
@@ -24,11 +24,38 @@ const trip = computed(() => data.value?.trip);
 const terms = computed(() => data.value?.terms);
 const receiptRevision = ref(0);
 const receiptHashes = new Set(['#supplements', '#receipt-upload', '#receipt-upload-section', '#receipt-precheck', '#reimbursement']);
-const initialSection = (typeof route.query.attachment === 'string' || receiptHashes.has(route.hash)) ? 'receipts' : 'all';
+// URL hash is never sent to SSR; initialize deterministically and activate the receipts tab on mount.
+const initialSection = typeof route.query.attachment === 'string' ? 'receipts' : 'all';
 const sectionFilter = ref<'all' | 'overview' | 'receipts'>(initialSection);
+onMounted(() => {
+  if (receiptHashes.has(route.hash) && sectionFilter.value === 'all') {
+    sectionFilter.value = 'receipts';
+    nextTick(() => {
+      if (route.hash === '#supplements') {
+        const el = document.getElementById('supplements');
+        scrollToWithHeaderOffset(el, el);
+      } else if (route.hash === '#receipt-upload' || route.hash === '#receipt-upload-section') {
+        scrollToWithHeaderOffset(
+          document.getElementById('receipt-upload-section') ?? document.getElementById('receipt-upload'),
+          document.getElementById('receipt-upload'),
+        );
+      } else if (route.hash === '#reimbursement') {
+        scrollToWithHeaderOffset(document.getElementById('reimbursement'));
+      }
+    });
+  }
+});
 const initialAttachment = computed(() => typeof route.query.attachment === 'string' ? route.query.attachment : undefined);
-const precheckSnapshot = shallowRef<ReceiptPrecheck | null>(null);
-const claimStatus = ref<ReimbursementStatus | null>(null);
+const { data: initialPrecheck } = await useAsyncData(
+  () => `trip-precheck-${route.params.tripId}`,
+  () => request<ReceiptPrecheck>(`/api/trips/${tripId.value}/receipt-precheck`),
+);
+const { data: initialClaim } = await useAsyncData(
+  () => `reimbursement-${route.params.tripId}`,
+  () => request<ReimbursementDetail | null>(`/api/trips/${tripId.value}/reimbursements`),
+);
+const precheckSnapshot = shallowRef<ReceiptPrecheck | null>(initialPrecheck.value ?? null);
+const claimStatus = ref<ReimbursementStatus | null>(initialClaim.value?.status ?? null);
 const uploadTargetHint = ref('');
 const { data: reviewCard, refresh: refreshReview } = await useAsyncData(
   () => `trip-return-review-${route.params.tripId}`,

@@ -50,7 +50,7 @@ function printCover() {
     <section class="print-only rounded-none border-2 border-black bg-white p-6 text-black" aria-label="报销贴票封面">
       <header class="flex items-start justify-between border-b-2 border-black pb-4">
         <div class="grid gap-1">
-          <h1 class="text-2xl font-bold tracking-tight">差旅费用报销贴票封面</h1>
+          <p class="text-2xl font-bold tracking-tight">差旅费用报销贴票封面</p>
           <p class="text-xs">单号：<span class="font-mono font-semibold">{{ caseId }}</span> · 行程：{{ tripId }}（{{ tripTitle }}）</p>
           <p class="text-xs">报销人：{{ employeeName || '—' }} · 部门/成本中心：{{ department || '—' }}</p>
         </div>
