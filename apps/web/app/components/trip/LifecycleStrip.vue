@@ -12,8 +12,8 @@ const props = defineProps<{
 const stages = computed(() => [
   { step: 1, title: '行前基线', detail: props.budgetLabel },
   { step: 2, title: '行中试算与变更', detail: props.changeLabel ?? '未发起变更' },
-  { step: 3, title: '凭证时间线', detail: props.receiptsLabel ?? '待行程结束后上传' },
-  { step: 4, title: '报销与稽核', detail: props.claimLabel ?? '未建报销单' },
+  { step: 3, title: '凭证时间线', detail: props.receiptsLabel ?? '还没上传凭证' },
+  { step: 4, title: '报销与稽核', detail: props.claimLabel ?? '未创建报销单' },
 ] as const);
 </script>
 

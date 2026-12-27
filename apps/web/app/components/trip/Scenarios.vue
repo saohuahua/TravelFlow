@@ -34,8 +34,8 @@ const insight = computed(() => {
 <template>
   <section aria-label="方案对比" class="@container grid min-w-0 gap-3">
     <div class="flex flex-wrap items-baseline justify-between gap-2">
-      <h3 class="text-sm font-semibold">方案对比</h3>
-      <p v-if="insight" class="text-xs text-muted-foreground">{{ insight }}</p>
+      <h3 class="text-sm font-semibold">可选方案</h3>
+      <p v-if="insight" class="text-xs font-medium text-muted-foreground">{{ insight }}</p>
     </div>
     <div class="scenario-grid grid min-w-0 gap-3">
       <UiCard v-for="scenario in scenarios" :key="scenario.draftId"

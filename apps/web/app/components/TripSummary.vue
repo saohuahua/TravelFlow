@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ArrowRight, CalendarDays, MapPin } from 'lucide-vue-next';
 import type { DemoTrip } from '@travelflow/shared/protocol';
-import { money, tripDates, tripDaysCount } from '~/lib/ui';
+import { claimStatusLabel, money, tripDatePhase, tripDates, tripDaysCount } from '~/lib/ui';
 
 const props = defineProps<{
   trip: DemoTrip;
@@ -13,6 +13,8 @@ const props = defineProps<{
 const used = computed(() => props.trip.budgetFen ? Math.round((props.trip.estimatedFen / props.trip.budgetFen) * 100) : 0);
 const days = computed(() => tripDaysCount(props.trip.startDate, props.trip.endDate));
 const remaining = computed(() => props.trip.budgetFen - props.trip.estimatedFen);
+const datePhase = computed(() => tripDatePhase(props.trip.startDate, props.trip.endDate));
+const claimLabel = computed(() => claimStatusLabel(props.trip.claimStatus));
 </script>
 
 <template>
@@ -24,7 +26,13 @@ const remaining = computed(() => props.trip.budgetFen - props.trip.estimatedFen)
           <span>·</span>
           <span>{{ days }} 天 {{ Math.max(days - 1, 0) }} 晚</span>
         </div>
-        <span class="rounded-md bg-[var(--success-soft)] px-2 py-0.5 text-xs font-semibold text-[var(--success)]">{{ badge ?? '行程中' }}</span>
+        <div class="flex flex-wrap items-center gap-1.5">
+          <span class="rounded-md bg-muted px-2 py-0.5 text-xs font-medium text-muted-foreground">{{ badge ?? datePhase.shortLabel }}</span>
+          <span v-if="claimLabel" class="rounded-md px-2 py-0.5 text-xs font-semibold"
+            :class="trip.claimStatus === 'returned' ? 'bg-[var(--risk-soft)] text-[var(--risk)]' : trip.claimStatus === 'approved' ? 'bg-[var(--success-soft)] text-[var(--success)]' : 'bg-[var(--pending-soft)] text-[var(--pending)]'">
+            {{ claimLabel }}
+          </span>
+        </div>
       </div>
       <h2 class="mt-2 text-lg font-semibold tracking-tight" :class="{ 'sm:text-xl': !compact }">{{ trip.title }}</h2>
       <div class="mt-2.5 grid gap-1.5 text-sm text-muted-foreground" :class="{ 'sm:flex sm:items-center sm:gap-5': !compact }">

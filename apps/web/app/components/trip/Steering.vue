@@ -42,7 +42,7 @@ function submit() {
     <summary class="flex min-h-11 cursor-pointer items-center gap-2 font-medium">
       <SlidersHorizontal class="size-4 text-primary" aria-hidden="true" />
       <span>调整试算条件</span>
-      <span class="ml-auto text-xs font-normal text-muted-foreground">增量重算</span>
+      <span class="ml-auto text-xs font-normal text-muted-foreground">重新试算</span>
     </summary>
     <form class="grid gap-2 border-t border-border pt-3 pb-3.5 sm:flex sm:flex-wrap sm:items-end" @submit.prevent="submit">
       <UiChoice
