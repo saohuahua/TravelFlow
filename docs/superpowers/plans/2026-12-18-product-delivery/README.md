@@ -36,8 +36,9 @@
   - `026-finance-batch-and-eval-inbox.sql`（异常画像、抽检 `sampling_seed`、退单凭证批注、批量初审回执与 Eval 待审脱敏候选；供 06 Phase 1 & Phase 3 / 02 使用）
   - `027-approval-chain.sql`（多级审批节点与转交/代理审计表；供 06 Phase 2 / 03 使用，SSO 暂不实施）
   - `028-tenant-config-and-templates.sql`（开票抬头、可视化差标/津贴/关账日/抽检率配置、Excel/CSV 导账模板与冷启动引导态；供 06 Phase 2 使用）
-  - `029-external-verification-payout-outbox.sql`（外部验真、ERP 打款与 D6 消息投递 Outbox；供 Track B 04 使用）
-  - `030-policy-publishing-and-retention.sql`（正式制度发布流与生产留存清理策略；供 Track B 05 使用）
+  - `029-eval-dev-candidates.sql`（脱敏 Eval `dev` 回归候选表，DB 级 `CHECK (split = 'dev')` 锁定冻结 `holdout`；供 06 Phase 3 使用）
+  - `030-external-verification-payout-outbox.sql`（外部验真、ERP 打款与 D6 消息投递 Outbox；供 Track B 04 使用）
+  - `031-policy-publishing-and-retention.sql`（正式制度发布流与生产留存清理策略；供 Track B 05 使用）
 - **不变式守则**：
   - 所有新表必须带 `tenant_id` 与严格索引，继续使用 `node:sqlite` 参数化 SQL + 顺序迁移 + 短事务（外部 HTTP/OCR/模型调用一律在事务外）。
   - 浏览器侧只依赖 `@travelflow/shared`；`apps/web` 严禁静态引入 `promptfoo` 或 `packages/eval` 内部实现。

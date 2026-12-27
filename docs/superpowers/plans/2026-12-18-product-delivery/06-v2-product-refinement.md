@@ -38,8 +38,9 @@
 | `026` | `026-finance-batch-and-eval-inbox.sql` | Phase 1（P0）+ Phase 3（P2） | 异常风险信号快照、绿灯抽检审计（`sampling_seed`）、结构化退单凭证批注（`item_annotations`）、批量初审回执索引、Eval 脱敏候选表 |
 | `027` | `027-approval-chain.sql` | Phase 2（P1） | 汇报关系引用、多级审批规则与节点实例、代理/转交审计记录（SSO 暂缓） |
 | `028` | `028-tenant-config-and-templates.sql` | Phase 2（P1） | 租户开票抬头、可视化差标/津贴/关账日/抽检率配置表、Excel/CSV 导账模板映射表、冷启动引导完成状态 |
-| `029` | `029-external-verification-payout-outbox.sql` | Track B（暂缓） | 外部税务验真、ERP 打款回写与 D6 消息 Outbox |
-| `030` | `030-policy-publishing-and-retention.sql` | Track B（暂缓） | 制度发布后台流水与生产留存清理策略 |
+| `029` | `029-eval-dev-candidates.sql` | Phase 3（P2） | 脱敏 Eval `dev` 回归候选表（DB 级 `CHECK (split = 'dev')` 严防修改冻结 `holdout`） |
+| `030` | `030-external-verification-payout-outbox.sql` | Track B（暂缓） | 外部税务验真、ERP 打款回写与 D6 消息 Outbox |
+| `031` | `031-policy-publishing-and-retention.sql` | Track B（暂缓） | 制度发布后台流水与生产留存清理策略 |
 
 ---
 

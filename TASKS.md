@@ -4,6 +4,8 @@
 
 ## 0. 开工探针与锁版本
 
+V3 的后续实施由 [V3 执行清单](docs/superpowers/plans/2026-12-26-v3-proactive-assistant/06-execution.md) 跟踪。V3.1A Agent 异常处理三条验收已通过（详见文末交接记录）。V3.1 核票在验收期已有外部并发改动落盘但尚未单独验收；待 V3.1 收口且确认范围后可进入 V3.2 持久化 Runtime。
+
 ### 本轮执行顺序
 
 1. 建立根工作区及四个包清单。先写生产产物的 HTTP 和 SSE 断言，锁版本后构建、启动并执行断言。
@@ -467,5 +469,182 @@ MVP 发布以切片 0 的探针和切片 1、2、3A、3B、4、5、6 的实际�
 | 阶段 | 状态 | 核心功能范围（粗粒度） | 对应迁移 | 执行期轻检查 | 主对话验收 |
 |---|---|---|---|---|---|
 | **Phase 1（P0）· 高频痛点与防坑闭环** | `[x]` 已验收（带 3 项小修进 P1） | ① 数电 XML/OFD/PDF 本地解析 + 微信/支付宝账票模糊配对 + 红冲替换；② 打车成对水单强校验（`INCOMPLETE_PAIR`）+ 退改签 `refund_fee` 分离；③ 个人垫付/对公月结混排拆账 + 确定性出差津贴按天计算；④ 万能甩票入口 + 规划草稿一键转立项 + 弱网重试队列；⑤ 手机 Split-Thumb 单手核票 + 左滑快捷 + `Context Pill Rail`；⑥ 财务 5 项异常画像 + 绿灯批审与随机抽检锁 + 重复并排对比 + 结构化退单凭证批注；⑦ 财务 AI 预审简报条（快照直出）+ VLM 置信度与定位联动 + 受保护分支冻结条与业务命名 | `025`、`026` | `pnpm typecheck` 通过；`pnpm build` 通过；`pnpm test` **105/105** 通过（含 10 条 V2 新用例与构建边界检查） | **2026-12-22 验收通过**；待 Phase 2 顺手修复 3 项细节：① `risk.ts:102` 的 `1n`/`2n` BigInt 字面量 esbuild 警告；② `batchPreReviewCases` 补写单笔 `demo_reimbursement_audit`；③ `AllowanceCalculator.vue` 裸 `datetime-local` 换为 `UiTravelDate` + 时间输入及 `ReceiptPrecheck` 票面/表单比例微调至更贴近 35%/65%（另记：当前 `AiAuditBrief` 为纯确定性快照直出模式，安全零幻觉） |
-| **Phase 2（P1）· 视觉亮点、最后 1 公里与配置化** | `[ ]` 执行中 | ① 顺手修复 Phase 1 遗留 3 项细节；② 首页 `Trip Passport` 7:3 主视觉 + 物流式报销进度条 + `Tabs` 滑动底条/`Delta Pulse`/印章蜕变动效；③ 闪亮开票抬头卡（本地 SVG 二维码）+ 月度关账倒计时；④ `@media print` 标准贴票封面 + 可配置 Excel/CSV 导账模板（含可选 1 句话备忘）；⑤ 可视化差标/津贴/抬头/关账日/抽检率配置后台；⑥ 多级审批链 + 代理转交（沿用现有账号表，不做 SSO）；⑦ 生产去演示化 + 新租户 3 步冷启动轻引导 | `027`、`028` | `pnpm typecheck` + 审批链/配置/导账关键单测 | 待 Phase 2 完成后验收 |
-| **Phase 3（P2）· 运营看板、细节润色与总验收** | `[ ]` 待执行 | ① 财务消费/超标/退单原因分布看板 + 失败 Trace/订正 Diff 脱敏转 `dev` Eval 候选与通道健康；② 长列表分页 + 虚线发票空态拖入/粘贴 + 错误恢复收口 | 沿用 `026` | `pnpm typecheck` + 全量 `build`/`test`/`eval`/`test:e2e`（双端） | 本对话统一总验收 |
+| **Phase 2（P1）· 视觉亮点、最后 1 公里与配置化** | `[x]` 基本验收（1 条回归带入 P2） | ① 顺手修复 Phase 1 遗留 3 项细节（已核验：`risk.ts` 警告清零、`batchPreReviewCases` 补写单笔审计、`AllowanceCalculator` 切 `UiTravelDate`、`smart-wallet` 清理 `Scope`）；② 首页 `Trip Passport` + 物流式报销进度条 + `.delta-pulse`/`.stamp-morph`/Tabs 动效；③ 闪亮开票抬头卡（`uqr ^0.1.3` 真 SVG 二维码）+ 月度关账倒计时；④ `@media print` 标准贴票封面 + 可配置 CSV/XLSX 导账模板；⑤ 可视化配置页 `/settings`；⑥ 多级审批链 `/approvals` + 代理转交（不做 SSO）；⑦ 生产态 `demoMode` 去演示化 | `027`、`028` | `pnpm typecheck` 通过；`pnpm build` 通过（50.3s，无 BigInt 警告）；`build-boundaries` 2/2；`pnpm test` **108/109**（4 条 P2 新测通过；唯一失败 `receipt-precheck.test.mjs:73` 缺 `meal-v1`/`entertainment-v1`） | **2026-12-22 快验完成**；带入 Phase 3 处理：① **必修** `receipt-precheck.test.mjs:73` 回归；② 核对并打通 `demo_tenant_configs`（`requirePairedTaxiSheet`/`greenPoolSamplingRateBps`/`dailyAllowanceFen`）与预检/批审真联动 |
+| **Phase 3（P2）· 回归修复、运营看板与总验收** | `[x]` 核心验收通过（E2E 3 处旧断言待收口） | ① **已修复** `receipt-precheck.test.mjs:73` 回归（全量单测重归 0 fail）；② `demo_tenant_configs`（`requirePairedTaxiSheet`/`greenPoolSamplingRateBps`/`dailyAllowanceFen`）已真实接入 `receipt-ledger.ts` 与 `reimbursements.ts`；③ 财务消费/超标/结构化退单原因看板（`AnalyticsPanel.vue` + `/api/finance/analytics`）+ 脱敏 `dev` Eval 候选箱（`029-eval-dev-candidates.sql` DB 级 `CHECK (split = 'dev')` + `EvalCandidates.vue`）+ Live/Mock 严格分列 7 日通道监控（`/api/ai/metrics`）；④ 长列表分批加载（`SmartWallet`/`SessionList`/`finance/index`）+ 虚线发票空态拖入/`Ctrl+V` 热区 | `026`–`029`（Track B 顺延至 `030`–`031`） | `pnpm typecheck` 通过；`pnpm build` 通过（15.7s）；`pnpm test` **112/112**；`pnpm eval --split all --mode mock` **72/72**（E4 `108/108`、`pass@1=1`、`pass^3=1`）；`pnpm test:e2e --workers=4`（系统 Chrome）**47/52** | **2026-12-22 总验收**：全部工程/单测/构建/Eval 门禁全绿；5 条 E2E 失败均为 V2 UI 升级后的 3 处旧选择器/语义断言（非后端故障）：① `trip-comparison.spec.mjs:77`（桌面+移动）仍找 `'主分支'`（已改名为 `'方案 1（当前待审）'`）；② `employee.spec.mjs:34`（桌面+移动）找 `heading` `'华南客户交付'`（`TripPassport.vue:64` 用了 `<span>`）；③ `showcase-ui.spec.mjs:32`（移动）找首屏 `a[href^="/trips?trip="]`；另录得 1 条 `CONSOLE Hydration completed but contains mismatches` 待定位 |
+
+---
+
+## V3.1A · Agent 异常处理验收与交接记录（2026-12-27）
+
+基于 `docs/superpowers/plans/2026-12-26-v3-proactive-assistant/`（`06-execution.md` A.1–A.6、`09-recovery-implementation.md`、`08-agent-recovery.md`）。开工核对时 V3.1 前置文件尚未落盘（验收过程中工作区出现并发外部新增 `server/lib/concierge/*` 与 `packages/*/concierge*`，本轮未修改这些文件）；由于 V3.1A 与 V3.1 代码无耦合，按本轮指令独立完成 A.1–A.6 并止于 V3.1A 验收（未进入 V3.2）。
+
+### 三个场景验收结果
+
+| 场景 | 状态 | 实际可观察结果 |
+|---|---|---|
+| 1. 断网与刷新后恢复原 Run（A.1–A.2） | 通过 | `employee.spec.mjs` 桌面与移动 **4/4**：既有首连断流恢复（2/2）+ 自动尝试耗尽后触发 `online` 与 `visibilitychange`，收敛为单飞快照读取（`maxInFlightSnapshots === 1`）、恢复同一 `runId`、`POST /api/runs` 始终为 1；快照返回 `401` 时清空敏感投影、显示「登录已失效，请重新登录」，再次触发 `online`/`visibilitychange` 零重试（2/2） |
+| 2. 写入可能成功但响应丢失（A.3–A.4） | 通过 | `employee.spec.mjs`（2/2）：服务端提交 `POST /api/runs`（201）后中止响应并立刻刷新，页面提示「会话已更新…尚未确认」/「尚未确认」，刷新后零额外 `POST /api/runs`，会话总 Run 数严格为 2；`reimbursement.spec.mjs`（2/2）：服务端提交 `POST /api/actions/:id/resolve`（200）后中止响应并刷新，页面显示「待财务批准」及「已核实最新状态：已确认提交（同一动作不会重复生效）。」，刷新后零额外 `POST`，正式行程 `¥2,500`、项目池 `¥5,000`、`demo_trip_action_audit` 计数严格为 `1` |
+| 3. 服务重启后安全处理 Run（A.5） | 通过 | `demo.test.mjs` + `run-state.test.mjs` **16/16**：运行中含未完成片段（`complete: false`）重启后标为 `interrupted / SERVER_RESTART` 且保留未完成标记；显式 `retryOfRunId` 创建关联新 Run（`demo_conversation_variants.intent = 'retry'`）；对非受保护 `succeeded` Run 重试返回 `409 RETRY_NOT_ALLOWED`；对 `waiting_approval` 重启保留原 `actionId` 且重试返回 `409`；已落库 `succeeded` 重启后直接可读 |
+
+### 变更入口
+
+- `apps/web/app/composables/useRunStream.ts`：统一 `requestSync` 单飞调度（覆盖 SSE 断流、缺口、`stream.reset`、`online`、前台恢复与手动 `retry`），10 秒快照超时、抖动退避（250ms–4s，每周期最多 5 次）、仅在水位推进或稳定打开 3 秒后清零失败计数、可见页低频探测（`running` 30s / `waiting_approval` 60s），`401/403/404` 立即停重连并清空 `snapshot`。
+- `apps/web/app/lib/pending-commands.ts`（新增）：同标签页 `sessionStorage` 最小未决命令定位引用（仅存随机键、命令类型、资源 ID、前置版本与 10 分钟 TTL；按 `tenantId:actorId` 隔离，禁止存提示词/原票/载荷；退出或换账号清理）。
+- `apps/web/app/components/agent/Workspace.vue`：移除重复 `visibilitychange` 恢复调用；区分恢复中、网络错误、登录失效（401）、无权访问（403/404）；接入 `run.start` / `session.create` 未决引用与只读核实提示；将「重新连接」「查看当前审批」「重新处理」拆分为独立操作，明确中断文案。
+- `apps/web/app/components/trip/Approval.vue`、`apps/web/app/composables/useReimbursementActions.ts`、`apps/web/app/components/trip/Reimbursement.vue`、`apps/web/app/pages/finance/cases/[caseId].vue`、`apps/web/app/pages/finance/index.vue`：写入前保存最小定位引用；正常 `2xx` 或 `4xx` 清理；响应丢失或 `5xx` 保留引用并只读刷新最新业务正本，提示「已核实最新状态（同一操作不会重复生效）」直至用户点击「知道了」或 TTL 到期。
+- `apps/web/app/components/ui/StatusNotice.vue`、`apps/web/app/lib/ui.ts`、`apps/web/app/pages/profile.vue`、`apps/web/app/pages/ai.vue`：补 `warning` 提示态、`SERVER_RESTART` 中文文案，以及退出登录时清理 `travelflow:pending:*`。
+- `apps/web/server/lib/conversation-input.ts`、`apps/web/server/lib/demo-repository.ts`、`apps/web/server/lib/demo-runtime.ts`：收紧 `retryOfRunId` 仅允许 `failed`/`interrupted` 且无 `pending` 审批的 Run，并补齐重启与重读不变量注释。
+- `apps/web/test/demo.test.mjs`、`apps/web/test/employee.spec.mjs`、`apps/web/test/reimbursement.spec.mjs`：补齐三个异常场景的关键反例与断言。
+
+### 设计取舍（供 V3.2 复用）
+
+1. **为什么重连只读原 Run**：断网与刷新丢失的是客户端对既有 Run 的观察连接，不是服务端业务执行；若自动重发 `POST /api/runs` 会造成重复模型调用、分支 `head` 冲突与多端状态分叉。因此所有自动恢复入口均只调用幂等只读的 `GET /api/runs/:id/snapshot` 与 `events?after=lastSeq`。
+2. **为什么查到最新记录还不足以归因本次提交**：会话或审批可能同时被另一台设备或标签页更新。在未引入经 SPEC 确认、绑定「主体 + 命令 + 幂等键 + 资源」的独立回执查询接口前，仅凭最新 `latestRunId` 或审批终态无法证明“就是本次请求触发的”，因此 UI 必须诚实区分「会话已更新 / 尚未确认」与「已核实最新状态（同一动作不会重复生效）」，禁止把未知响应宣称为失败或盲目换键重发。
+3. **为什么重启后要看业务状态、原审批和回执再决定是否重试**：Pi 内存执行上下文与工具中间态在进程重启后不复存在，而 SQLite 中的终态快照、`waiting_approval` 动作和 `demo_receipts` 幂等回执是可信正本。已落库完成直接展示，待审批继续打开原 `actionId`，只有 `interrupted`/`failed` 且无待审动作时才允许用户显式发起关联重试（`retryOfRunId`），并重新鉴权、重读最新业务事实。
+
+### 异常阶段与可信来源交接表（V3.2 复用）
+
+| 异常阶段 | 可信依据 | 可执行的下一步 |
+|---|---|---|
+| 断网 / SSE 中断 / 静默缓冲 | `runId` + SQLite 快照 + `lastSeq` | 单飞只读同步原 Run，活动态重挂 SSE |
+| 401 / 403 / 404 | 服务端当前授权校验结果 | 停重连、清敏感投影与未决引用，重新登录或返回 |
+| 创建/审批响应丢失 | 业务正本（会话、Run 快照、`action` 状态、预算与审计） | 只读核实；未归因提示「尚未确认」，不自动换键重发 |
+| 服务重启（`running`） | `demo_runs.status = 'interrupted'` + `SERVER_RESTART` | 仅用户显式点击「重新处理」发起关联 Run 并重读事实 |
+| 服务重启（`waiting_approval` / `succeeded`） | `demo_trip_actions` / `demo_receipts` / 终态快照 | 继续打开原 `actionId` 或直接展示完成结果，拒绝 `retryOfRunId` |
+
+### 命令、模式与结果
+
+Windows x64、Node `24.19.0`、pnpm `12.8.1`、Nuxt `4.7.1`、Nitro `2.14.0`、Playwright `1.65.2`、系统 Chrome。全部测试运行于隔离临时 SQLite 与 `NUXT_TRIP_MODE=mock`。
+
+- `pnpm typecheck`：本轮 V3.1A 文件 **0** 错误（修改 `Approval.vue` 前整仓通过；随后并发新增的外部文件 `apps/web/server/lib/concierge/facts.ts(124,23)` 触发 1 处 `TS2339: Property 'version' does not exist on type 'DemoTrip'`，未在本轮修改该文件）。
+- `pnpm build`：退出码 `0`（`16.2s`，客户端 `1.61 MB` / 服务端 `2.45 MB` / Nitro `14.51 MB`，保留既有 CSS sourcemap 弃用与 Rollup 注释提示）。
+- `node --test apps/web/test/demo.test.mjs packages/shared/test/run-state.test.mjs`：**16/16** 通过。
+- `pnpm test:e2e employee.spec.mjs reimbursement.spec.mjs --grep "draft survives|exhausted retries|lost POST|lost approval resolve" --workers=2`：**8/8** 通过（桌面 + 移动）。
+
+### 基线既有失败与未验项
+
+- 基线既有失败（与 V3.1A 无关，未改动相应 V2 页面/文案）：`employee.spec.mjs:29`（桌面+移动，查找 `heading` `'陈宇，欢迎回来'` 失败）；`reimbursement.spec.mjs:8`（桌面+移动，`getByRole('option', { name: '已提交' })` 严格模式同时命中 `'已提交'` 与 `'补件已提交'`）。
+- 尚未实施/未验项：① 可选独立回执查询接口（涉及 `SPEC.md` 增量范围确认，本轮按 `09` 设计先交付基于现有授权读模型的核实路径，未新增 API 路由）；② 真实代理静默缓冲、真实 Live 模型断流与企微/飞书真机容器；③ 浏览器端对 `interrupted` 未完成片段「回答未完成」与「重新处理」按钮的专项 E2E 断言（API 状态机与 `retryOfRunId` 已在 `demo.test.mjs` 实测通过）。
+- **结论**：V3.1A 三条验收均已通过；本次开发到此结束，**V3.2 持久化 Runtime 留待下一轮**。
+
+---
+
+## V3.1 + V3.3 + V3.2 隔离原型验收记录（2026-12-27）
+
+基于 `docs/superpowers/plans/2026-12-26-v3-proactive-assistant/`（`02-product.md`、`03-runtime.md`、`04-pi.md`、`06-execution.md`），打通「查缺票 → 解释原因 → 预览跟进 → 演练跨天恢复」链路。正式后台定时器与跨登录授权按 D6 边界保持关闭（未修改 `demo-migrations` 与工作区 `.data/`）。
+
+### 交付内容与职责边界
+
+| 层次 | 模块 | 负责内容 | 不负责 |
+|---|---|---|---|
+| **Pi（无状态推理）** | `packages/ai-core/src/trip/turn.ts`、`harness.ts`、`tools/trip-tools.ts` | 意图分类（含 `followUp: preview/status/stop_preview`）、在单轮受限工具集合内调用 `read_issue_detail` 解释“第 N 笔为什么缺票” | 不计算金额/缺项、不持有跨天状态、不能直接开启/取消后台任务或正式写入 |
+| **Run（单轮对话）** | `apps/web/server/lib/demo-runtime.ts`、`RunBlock.vue` | 绑定 `session/branch/revision`、逐轮授入 `receipt.issue_detail` 能力、通过 SSE 推送 `return_review` 卡片与跟进预览、按 `factKey` 裁剪并核验事实 | 不充当跨天定时器、不将后台检查伪装为聊天 Run |
+| **持久化 Task（跨天原型，隔离库）** | `apps/web/server/lib/concierge/repository.ts`、`driver.ts` | 管理 `Task`/`Attempt`/`grant_ref`、`dirty_seq/handled_seq` 信号合并、`lease_epoch` 抢占回收、改期重算 `due_at`、补件 `superseded`、停止取消与撤权终止 | 不调用大模型、不替代业务正本或报销审批；D6 未授权前仅限隔离 SQLite 测试夹具 |
+
+### 实际入口
+
+- 只读核票接口：`GET /api/trips/:id/return-review`（`employeeApi` 校验本人归属；跨账号/不存在返回 `404`）。
+- 界面入口：`/trips/:tripId` 顶部与 `/home` 当前行程复用 `ConciergeReviewCard` + `ConciergeIssueList`，直达 `#supplements` / `#receipt-upload-section` / `#receipt-precheck` / `#reimbursement`。
+- 对话入口：`/trips?trip=TRIP-002` 发送「回来后帮我盯一下这趟的票」展示 `return_review` 与「预览 · 未开启后台任务」；发送「第2笔打车费为什么缺票？」走 `read_issue_detail(2)` 返回核验事实。
+
+### 命令与实测结果
+
+Windows x64、Node `24.19.0`、pnpm `12.8.1`、Nuxt `4.7.1`、Nitro `2.14.0`、系统 Chrome（`NUXT_TRIP_MODE=mock` 隔离临时库）。
+
+- `node --test packages/ai-core/test/return-review.test.mjs packages/ai-core/test/turn.test.mjs packages/ai-core/test/tools-gateway.test.mjs apps/web/test/concierge-runtime.test.mjs`：**9/9 通过**（包含 E1 重复缺项归并、仅批注退单、改期 12/20→12/23 后 12/21 返回 `before_due`、12/24 发现缺票、重复唤醒去重、执行中补件 `superseded`、重启租约回收 `interrupted → preview`、旧执行写入 0 行、取消与撤权终止、跨租户/跨人隔离）。
+- 跨天隔离演练轨迹：`attempt 1 (epoch 1, plan_effective → committed/before_due)` → `attempt 2 (epoch 2, due → committed/resolve_evidence)` → `attempt 3 (epoch 3, due → committed/resolve_evidence, todoEmitted=false)` → `attempt 4 (epoch 4, evidence_changed → superseded)` → `attempt 5 (epoch 5, evidence_changed → interrupted)` → `attempt 6 (epoch 7, lease_reclaimed → committed/preview)`。
+- `pnpm typecheck`：退出码 `0`（0 错误，顺带修复 `facts.ts` 从 `demo_trips` 查询 `version`、`demo_trip_actions` 经 `demo_runs/demo_sessions` 关联 `trip_id`）。
+- `pnpm build`：退出码 `0`（客户端 `1.61 MB` / 服务端 `2.45 MB` / Nitro `14.51 MB`，保留既有 CSS sourcemap 弃用与 Rollup 注释提示）。
+- Chrome 390px 实测：`GET /api/trips/TRIP-002/return-review` 返回 `200`（`returned` → `#supplements`）、`NO-SUCH-TRIP` 返回 `404`；`/trips/TRIP-002` 正确渲染 `ConciergeReviewCard`；`/trips?trip=TRIP-002` 展示 `跟进预览`（`预览 · 未开启后台任务`）并正确解释「打车（2026-11-25）（¥140.00）：已收到发票，但还缺对应的行程单，补传后即可继续核对。」。
+- **未验 / 外部阻塞**：D6 正式后台调度表/插件/跨登录授权保持关闭；Live `deepseek-flash` 模型对 `followUp` 新枚举与 `read_issue_detail` 的真实调用、企业微信/飞书容器及真机软键盘待后续专项验收。
+- **下一编号**：待确认 D6 后进入 `V3.4`（正式 migrations、命令与 `scheduler.ts`），或先补充 `V3.5` 只读运维排障与 Eval 样本。
+
+---
+
+## V3.2 · 可重启的隔离任务 Runtime 验收与交接记录（2026-12-27）
+
+按 [11-v3.2-runtime-report.md](docs/superpowers/plans/2026-12-26-v3-proactive-assistant/11-v3.2-runtime-report.md) 与 [06-execution.md](docs/superpowers/plans/2026-12-26-v3-proactive-assistant/06-execution.md) 完成 **2.1–2.5**。本轮基于真实临时 SQLite 文件（WAL + 外键、全部 29 份真实迁移 DDL）、合成授权与可注入时钟，**零正式任务迁移、零 Nitro 后台调度、零模型调用（`modelCalls = 0`）**。
+
+- **变更与核心入口**：
+  - [repository.ts](apps/web/server/lib/concierge/repository.ts)：复用 `apps/web/server/lib/sqlite.ts` 的 `transaction`，落实活跃唯一索引、参数化 SQL、`markDirtyInTx`/`markDirty`、`claimDueTasks`、`reclaimExpiredLeases`、`commitAttempt`（同时校验 `lease_epoch`、`lease_until`、`captured_seq === dirty_seq` 与可选 `versionChanged`）、`revokeGrant`、`stopTask`（新增 `end_reason` 区分 `user_stopped` / `access_revoked` / `grant_expired` / `completed`）及 `concierge_todos` 幂等待办投影。
+  - [driver.ts](apps/web/server/lib/concierge/driver.ts)：拆分短事务 A（领取）→ 事务外授权/读事实/用权威 `endDate` 重算 `dueAt` 与 `decideReturnReview` → 事务 B（提交前复核 `AbortSignal`、授权与版本戳后写入）。
+  - [concierge-fixture.mjs](apps/web/test/concierge-fixture.mjs) 与 [concierge-runtime.test.mjs](apps/web/test/concierge-runtime.test.mjs)：贯穿上海行程 `T1-SH`（`version=7`）、打车发票 `E1`（`¥86.50` 缺行程单），复用真实 `buildReceiptLedger` 与 `decideReturnReview`。
+- **关键故障演练（全部通过）**：① 改期 `12/20 → 12/23` 后旧 `12/21` 唤醒不产生缺票待办（`before_due`，`nextAt = 2026-12-24T09:00:00+08:00`）；② 领取后关闭重开 SQLite 文件并推进过租约，旧 Attempt 标 `interrupted`、推进 `lease_epoch`，迟到写回返回 `rejected / changes=0`；③ 读取后补传 `itinerary_sheet`，旧 Attempt 被 `superseded`、下次重读得 `confirm_expense`；④ 读取后撤权拒绝写入详情并结束为 `cancelled / access_revoked`；⑤ 写入后重开 DB 且再次兜底检查不重复产生待办；⑥ 用户主动停止任务结束为 `end_reason='user_stopped'`、旧 Attempt 失效，且原 `demo_trip_actions` 仍保持 `pending`；⑦ 同事务 `ROLLBACK` 撤销 `dirty_seq`，同行程同类活跃任务唯一约束生效，跨员工/跨租户隔离通过。
+- **验证命令与结果**（Windows x64、Node `24.19.0`、pnpm `12.8.1`、隔离 SQLite）：
+  - `pnpm --filter @travelflow/web exec node --test test/concierge-runtime.test.mjs`：**2/2 通过**（`310 ms`，`modelCalls=0 duplicateEffects=0 staleRejected=2`）。
+  - `pnpm typecheck`：退出码 **`0`**（全仓通过）。
+  - 未执行项：本轮未改 Web 页面/正式路由，未重跑 `pnpm build` 与 Playwright E2E；「重启」演练为关闭重开同一 SQLite 文件，不等同于真实 OS 子进程 `SIGKILL`。
+- **发现的外接差异**：真实 `demo_trip_actions` 无 `trip_id` 列（位于 `payload_json` 内），夹具使用 `json_extract(payload_json, '$.tripId')`；已记录外接 V3.1 文件 `apps/web/server/lib/concierge/facts.ts` 的相同字段假设待 V3.1 收口处理。
+- **后续边界**：V3.2 到此完成。Pi 明细工具与跟进预览留待 V3.3；正式顺序迁移、D6 授权委托、Nitro 后台调度插件与子进程重启演练留待 V3.4/V3.5。
+
+---
+
+## V3.3 · Pi 只读解释与跟进预览验收与交接记录（2026-12-27）
+
+按 [12-v3.3-pi-report.md](docs/superpowers/plans/2026-12-26-v3-proactive-assistant/12-v3.3-pi-report.md) 与 [06-execution.md](docs/superpowers/plans/2026-12-26-v3-proactive-assistant/06-execution.md)（`3.1–3.5`）完成审计、加固、受控联测与文档沉淀。本轮保持 **D6 边界关闭**（零正式任务表、零开启/停止命令、零后台调度）。
+
+- **本轮实际加固**：
+  - [registry.ts](packages/ai-core/src/tools/registry.ts) 与 [gateway.ts](packages/ai-core/src/tools/gateway.ts)：`ToolContext` 增加可选 `factKey` 与 `getCurrentFactKey`；工具去重缓存键纳入 `[tenantId, actorId, tripId, revision, factKey, input]`，并在命中前后校验 `factKey` 漂移，杜绝跨主体或同 `revision` 过期缓存复用。
+  - [turn.ts](packages/ai-core/src/trip/turn.ts) 与 [harness.ts](packages/ai-core/src/trip/harness.ts)：补齐「之前跟进到哪儿了」等状态问法识别；修正意图解析重试提示为 `turn-plan-v2` 字段口径；`finishTurn` 增加连续 2 次 `receipt.issue_detail` 去重无进展即退出；透传 `factKey` / `getCurrentFactKey`。
+  - [demo-runtime.ts](apps/web/server/lib/demo-runtime.ts)：将 `verifiedFacts` 裁剪为最小化 `modelFacts`（剔除 `actionHref`、`returnReason`、原始文件名等链接与敏感自由文本）；`readIssueDetail` 与最终回复前重读 `readReviewFacts`，`factKey` 变化时丢弃旧序号说明并刷新 `return_review` 卡片；为 `followUp === 'status'` 补充正式环境未开启跨天定时跟进的诚实声明；`needsTrip` 同步覆盖 `followUp === 'preview'`。
+  - [turn.test.mjs](packages/ai-core/test/turn.test.mjs)、[tools-gateway.test.mjs](packages/ai-core/test/tools-gateway.test.mjs)、[live-harness.test.mjs](apps/web/test/live-harness.test.mjs)：清理 `live-harness.test.mjs` 内误嵌的重复分支，新增缓存 `factKey` 隔离用例及 V3.3 全部 7 条受控 Live 轨迹（明细解释、双上海行程澄清、润色隔离、跟进预览、状态声明、停止预览、运行中换版刷新）。
+- **重要取舍**：① 确定性逻辑推进业务，Pi 仅在获准工具集内选择读哪项明细与解释重点；② 候选序号严格绑定同版 `factKey`，防止补件/重排后误解释；③ 模型上下文最小化，UI 卡保留授权后的站内跳转；④ `followUp: 'preview'` 明确标注 `预览 · 未开启后台任务`，不把隔离 V3.2 任务状态冒充为正式环境状态。
+- **验证命令与结果**（Windows x64、Node `24.19.0`、pnpm `12.8.1`、Chrome）：
+  - `node --test packages/ai-core/test/turn.test.mjs packages/ai-core/test/tools-gateway.test.mjs`：**5/5 通过**（`523 ms`）。
+  - `pnpm build`：退出码 **`0`**（`16.8s`，保留既有 CSS 弃用与 Rollup 注释提示）。
+  - `node --test apps/web/test/live-harness.test.mjs`：**2/2 通过**（`7.65s`，受控 HTTP 桩 + 独立 SQLite，`trip-tools-v2`，正式表零写入，且 `systemPrompt` 未泄露 `actionHref` 与原始文件名）。
+  - 浏览器走查（构建产物）：`390×844` 移动（`mock` + `showcase`）发送「回来后帮我盯一下这趟的票」显示 `跟进预览` 与 `预览 · 未开启后台任务`，`scrollWidth === 390`；`1440×900` 桌面（`live` 无密钥）显式报错 `MODEL_UNCONFIGURED` 并保留输入草稿。
+- **外接状态与未验项**：① 整仓 `pnpm typecheck` 中本轮 V3.3 文件 **0 错误**，但并发外部改动重写了 `apps/web/server/lib/concierge/repository.ts` 造成与 `driver.ts` 签名失配（本轮未修改 V3.2 文件，待对齐后复跑整仓 `pnpm typecheck`）；② 未调用真实付费 DeepSeek API，受控端结果不计真实模型效果；③ 未修改预算上限，未重跑 `run-budget.probe.mjs`。
+- **边界**：V3.3 验收完成。正式授权、开启/停止命令、业务事务脏标记与后台调度插件留待 **V3.4**。
+
+
+---
+
+## V3.4–V3.5 · 站内返程核票跟进、业务事件接入与重启演练记录（2026-12-27）
+
+按 [06-execution.md](docs/superpowers/plans/2026-12-26-v3-proactive-assistant/06-execution.md)（`4.2–4.6`、`5.1`、`5.3`）与 [07-operations.md](docs/superpowers/plans/2026-12-26-v3-proactive-assistant/07-operations.md) 完成站内跟进接通、回归修复与端到端演练。因 **D6 正式跨登录委托与自动后台调度尚未确认**，本轮采用默认关闭开关交付（`NUXT_CONCIERGE_ENABLED=false`、`NUXT_CONCIERGE_SCHEDULER_ENABLED=false`），未改变既有 `NUXT_TRIP_MODE=live` 默认值与业务审批语义。
+
+- **本轮主要实现与对齐修复**：
+  - 迁移与仓储：[030-concierge-follow-ups.sql](apps/web/server/demo-migrations/030-concierge-follow-ups.sql) 与 [repository.ts](apps/web/server/lib/concierge/repository.ts) 的 `ISOLATED_CONCIERGE_DDL` 1:1 对齐，补齐 `end_reason`（区分 `user_stopped` / `access_revoked` / `grant_expired` / `completed`）、`concierge_todos` 唯一待办表、`checkGrant`、`versionChanged` 及 `todoInserted` 返回值，解决上一轮 V3.2/V3.3 并发改写导致的 `driver.ts` 签名失配。
+  - 领域服务与生命周期：[service.ts](apps/web/server/lib/concierge/service.ts)（补传 `onlyTaskId`）、[scheduler.ts](apps/web/server/lib/concierge/scheduler.ts)、[plugins/concierge.ts](apps/web/server/plugins/concierge.ts)、[demo-runtime.ts](apps/web/server/lib/demo-runtime.ts)（修复 `followUp` 与 `event.payload.block` TS 类型收窄）。
+  - HTTP 接口：[return-review.get.ts](apps/web/server/api/trips/[id]/return-review.get.ts)、[follow-ups.post.ts](apps/web/server/api/trips/[id]/follow-ups.post.ts)、[follow-ups/[id].get.ts](apps/web/server/api/follow-ups/[id].get.ts)、[stop.post.ts](apps/web/server/api/follow-ups/[id]/stop.post.ts)、[recheck.post.ts](apps/web/server/api/follow-ups/[id]/recheck.post.ts)。
+  - 业务事件钩子（均在原业务写事务内调用 `notifyTripFollowUpChanged`，回滚随事务撤销）：`trip-actions.ts`（`plan_effective` 带 `newEndDate`）、`receipt-files.ts`（上传/重试完成 `evidence_changed`）、`receipt-ledger.ts`（`changeReceiptEvidence` `evidence_changed`）、`reimbursements.ts`（草稿/预审/审批 `claim_changed`）。
+  - 员工端入口：[home-tasks.ts](apps/web/server/lib/home-tasks.ts) 归并 `waiting_user` 跟进任务并与退回单按 `trip_id` 去重；[FollowUpPanel.vue](apps/web/app/components/concierge/FollowUpPanel.vue) 接入 [trips/[tripId].vue](apps/web/app/pages/trips/[tripId].vue)，监听 `task.id/version/lastCheckedAt` 自动刷新，默认关闭时显示「未启用后台调度」。
+- **端到端轨迹样本（`TRIP-002`，真实 built Nitro + SQLite 重启）**：
+  - `Attempt #1 [epoch=1] trigger="到达计划检查时间" outcome=committed reason=returned owner="员工本人" runId=none | 财务退回，等待按批注补件`
+  - `Attempt #2 [epoch=2] trigger="行程变更已生效" outcome=committed reason=before_due owner="系统定时检查" runId=none | 尚未到检查时间，继续等待`
+  - `Attempt #3 [epoch=3] trigger="员工手动核对" outcome=committed reason=returned owner="员工本人" runId=none | 财务退回，等待按批注补件`
+  - `Attempt #4 [epoch=4] trigger="凭证或费用已更新" outcome=interrupted reason=unavailable owner="系统重试" runId=none | 执行中断，等待回收重试（服务中断，已安排重新检查）`
+  - `Attempt #5 [epoch=6] trigger="重启后回收重试" outcome=committed reason=returned owner="员工本人" runId=none | 财务退回，等待按批注补件`
+  - 最终用户停止：`finalState=cancelled`、`endReason=user_stopped`、`concierge_grants.revoked_at` 已写入，旧执行器迟到写回返回 `rejected / changes=0`。
+- **上线开关、暂停与恢复操作**（遵循 [07-operations.md](docs/superpowers/plans/2026-12-26-v3-proactive-assistant/07-operations.md)）：
+  - **开关**：`NUXT_CONCIERGE_ENABLED`（默认 `false`，控制新建任务与手动重查 API）、`NUXT_CONCIERGE_SCHEDULER_ENABLED`（默认 `false`，且仅在 `demoEnabled && conciergeEnabled && conciergeSchedulerEnabled` 时启动单实例 30s 轮询）。
+  - **暂停**：将 `NUXT_CONCIERGE_SCHEDULER_ENABLED=false`、`NUXT_CONCIERGE_ENABLED=false` 并重启或调用 `stopConciergeScheduler()`；已开启任务仍保留只读查看与 `停止跟进`（`stop.post.ts` 不受创建开关阻断），现有 V2 补件/审批不受影响。
+  - **恢复**：先保持执行器关闭，核对最新授权撤销/停止记录（`concierge_grants.revoked_at` 与 `concierge_tasks.end_reason`），确认单实例挂载同一 SQLite/附件目录后，再开启开关；重启后执行器先 `reclaimExpiredLeases` 标记旧 `started` 记录为 `interrupted`，再重读当前行程、凭证与报销状态，不补发过期提醒。
+- **验证命令与结果**（Windows x64、Node `24.19.0`、pnpm `12.8.1`、Chrome）：
+  - `pnpm typecheck`：退出码 **`0`**（全仓通过，已修复 V3.2/V3.3 与 `demo-runtime.ts` 类型冲突）。
+  - `pnpm build`：退出码 **`0`**（`16.2s`，Client `1.61 MB` / Nitro `14.59 MB`，保留既有 CSS sourcemap 弃用与 Rollup 注释提示）。
+  - `node --test apps/web/test/concierge-e2e.test.mjs apps/web/test/concierge-runtime.test.mjs`：**4/4 通过**（覆盖默认关闭 `403`、幂等重放/丢响应核实、重复开启去重、改期/补件、真实进程重启回收、旧租约迟到写回 `rejected`、跨员工/跨租户 `404`、停止撤销授权）。
+  - 回归 `node --test apps/web/test/v2-phase2.test.mjs packages/ai-core/test/return-review.test.mjs packages/ai-core/test/turn.test.mjs packages/ai-core/test/tools-gateway.test.mjs apps/web/test/live-harness.test.mjs`：**15/15 通过**（`4.52s`）。
+  - 390px 移动 Chrome 走查（构建产物）：默认关闭态正确显示「未启用后台调度」；开启态完成「开启 → 立即核对 → 展开处理记录 → 首页去重（`trip2Todos` 仅保留退回单 `TRIP-002#supplements`，`scrollWidth === 390`）→ 停止跟进（原单仍显示待补件第 1 版）」，已逐张核对截图。
+- **未验项与外部依赖**：① `4.1` D6 正式跨登录委托口径待人工确认写入 SPEC；② `5.2` `packages/eval` 五组对照评测尚未新增；③ 真实付费 Live DeepSeek、企微/飞书真机容器与目标 Linux 生产主机代理/备份尚未验证；④ 本轮未重跑全量 `pnpm test:e2e --workers=4` 与 `pnpm eval --split all --mode mock`。
+
+### V3.4 补强与终验（2026-12-27）
+
+详录见 [13-v3.4-follow-up-report.md](docs/superpowers/plans/2026-12-26-v3-proactive-assistant/13-v3.4-follow-up-report.md)。
+
+- **本轮改动**：
+  - [demo-runtime.ts](apps/web/server/lib/demo-runtime.ts)：`closeDemoDatabase()` 顶部先 `await stopConciergeScheduler()` 再 abort 活跃 Run 并关闭 SQLite，避免退出瞬间后台 tick 访问已关闭句柄。
+  - [AdaptivePanel.vue](apps/web/app/components/ui/AdaptivePanel.vue) 与 [FollowUpPanel.vue](apps/web/app/components/concierge/FollowUpPanel.vue)：`Trigger` 增加 `v-if="$slots.trigger"`；将确认开启抽屉移出 `v-else-if="!activeTask"` 分支并接入 `useCommandKey` + `pending-commands.ts`（覆盖开启/重查/停止失响应核实），修复停止后点击「重新开启跟进」无弹窗的缺陷，保留默认关闭「未启用后台调度」提示与 44px 触控热区。
+  - [receipt-ledger.ts](apps/web/server/lib/receipt-ledger.ts)：在 `saveAllowanceClaim` 与 `savePaymentOverride` 补接 `notifyTripFollowUpChanged(..., 'evidence_changed')`（`linkRedOffsetReplacement` 与 `restoreReceiptProcessing` 暂未接入，已在报告覆盖表如实标出）。
+  - [scheduler.ts](apps/web/server/lib/concierge/scheduler.ts) 与 [service.ts](apps/web/server/lib/concierge/service.ts)：补充 `lastError` 状态与三层并发防线/重鉴权不变量注释。
+  - [concierge-e2e.test.mjs](apps/web/test/concierge-e2e.test.mjs)：增补双设备不同键 `Promise.all` 并发开启仅 1 条活跃任务、同键异体 `409 REQUEST_KEY_CONFLICT`、运行中停止拒绝迟到写回（`rejected / changes=0`）且不可再领取、报销单状态/版本不变及全量 `runId=none`。
+- **实测命令与结果**（Windows x64、Node `24.19.0`、pnpm `12.8.1`、Nuxt `4.7.1`、Nitro `2.14.0`、系统 Chrome、`NUXT_TRIP_MODE=mock` 隔离临时库）：
+  - `pnpm typecheck`：退出码 `0`。
+  - `pnpm --filter @travelflow/web exec node --test test/concierge-runtime.test.mjs`：**2/2 通过**（`314 ms`，`modelCalls=0 duplicateEffects=0 staleRejected=2`；关闭重开 SQLite 文件）。
+  - `pnpm build`：退出码 `0`（`17.8s`，Client `1.62 MB` / Server `2.48 MB` / Nitro `14.60 MB`；保留既有 CSS sourcemap 弃用与 Rollup 注释提示）。
+  - `pnpm --filter @travelflow/web exec node --test test/concierge-e2e.test.mjs`：**2/2 通过**（`5.1s`，真实停止并重启 Nitro 子进程挂载同一 SQLite）。
+  - `PLAYWRIGHT_CHROMIUM_EXECUTABLE=... pnpm test:e2e reimbursement.spec.mjs --grep "lost approval resolve" --workers=2`：**2/2 通过**（`9.3s`，桌面 + 移动）。
+  - 390×844 移动 Chrome 走查（构建产物，`NUXT_CONCIERGE_ENABLED=true`、`NUXT_CONCIERGE_SCHEDULER_ENABLED=false`）：首次/首页/停止后 `scrollWidth === 390`，确认抽屉开启→历史记录→首页 `TRIP-002` 单条去重（`claim-... → /trips/TRIP-002#supplements`）→停止→重开确认抽屉打开与取消均通过。
+- **D6 门禁与阻塞路径**：`conciergeEnabled` / `conciergeSchedulerEnabled` 保持默认 `false`；`06-execution.md` 的 `4.1` 保持未勾选。仍待确认：① 正式跨登录委托主体、签发与外部撤销来源；② 正式授权期限/续期规则；③ 外发字段与外部通知渠道授权；④ 将 `plugins/concierge.ts` 与 `demoEnabled` 解耦及生产单实例进程守卫；⑤ 备份恢复后无法证明期间无撤权时的停用/重确认策略。
+- **收口边界**：V3.4 完成（隔离路径验证，正式开关保持关闭）；V3.5 留待下一轮。
