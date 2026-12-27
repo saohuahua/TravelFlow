@@ -22,10 +22,18 @@ useHead({ title: '报销稽核' });
 const route = useRoute();
 const request = useRequestFetch();
 const id = computed(() => encodeURIComponent(String(route.params.caseId)));
+const { data: me } = await useAsyncData('finance-case-me', () => request<{ tenantId: string; actorId: string }>('/api/me'));
 const { data, error, refresh } = await useAsyncData(() => `finance-case-${id.value}`,
   () => request<ReimbursementDetail>(`/api/finance/cases/${id.value}`));
 if (errorStatus(error.value) === 401) await navigateTo({ path: '/auth', query: { next: route.fullPath } });
-const { busy, failure, propose, resolve } = useReimbursementActions(refresh);
+const { busy, verifying, failure, notice, hasUnconfirmed, checkPending, verify, clearNotice, propose, resolve } = useReimbursementActions(refresh, {
+  scope: () => me.value,
+  resourceId: () => data.value?.id,
+});
+watch(data, (value) => {
+  if (!value) return;
+  checkPending('action.create', value.id, Boolean(value.pendingAction) || value.status === 'approved', reimbursementStatusLabels[value.status]);
+}, { immediate: true });
 const panel = ref<'review' | 'evidence' | 'policy'>('review');
 const financeGrid = useTemplateRef('financeGrid');
 const marks = ref([32, 72]);
@@ -251,6 +259,13 @@ watch(() => data.value?.status, () => { operation.value = null; reason.value = '
               </div>
               <UiButton v-else-if="data.canReview" class="min-h-11 justify-self-start" :disabled="busy"
                 @click="prepare('reimbursement.claim')">{{ data.status === 'resubmitted' ? '开始复核' : '开始审核' }}</UiButton>
+              <div v-if="notice" role="status" class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-muted/40 px-3 py-2 text-xs">
+                <span>{{ notice }}</span>
+                <div class="flex flex-wrap gap-1.5">
+                  <UiButton v-if="hasUnconfirmed" size="sm" variant="outline" :disabled="verifying" @click="verify">重新核实</UiButton>
+                  <UiButton size="sm" variant="ghost" @click="clearNotice">知道了</UiButton>
+                </div>
+              </div>
               <p v-if="failure" role="alert" class="text-sm text-[var(--risk)]">{{ failure }}</p>
             </UiCard>
           </div>

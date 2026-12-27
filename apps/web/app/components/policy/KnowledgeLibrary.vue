@@ -17,6 +17,8 @@ const { data, status, error, refresh } = await useAsyncData('knowledge-library',
   { watch: [activeQuestion] });
 
 const documents = computed(() => data.value?.documents ?? []);
+const visibleDocLimit = ref(20);
+const visibleDocuments = computed(() => documents.value.slice(0, visibleDocLimit.value));
 const evidence = computed(() => {
   const sources = new Map(documents.value.map((document) => [document.id, document]));
   return (data.value?.matches ?? []).flatMap((match) => {
@@ -111,7 +113,7 @@ function search() {
       <h2 class="text-sm font-semibold">已导入的文档 · {{ documents.length }}</h2>
       <p v-if="!documents.length" class="text-sm text-muted-foreground">上传一份文档后，就可以检索它的正文。</p>
       <ul v-else class="divide-y divide-border rounded-xl border border-border bg-card">
-        <li v-for="document in documents" :key="document.id" class="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 p-3">
+        <li v-for="document in visibleDocuments" :key="document.id" class="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 p-3">
           <span class="min-w-0 break-all text-sm font-medium">{{ document.name }}</span>
           <div class="flex flex-wrap gap-x-3 gap-y-1 text-xs font-medium text-primary">
             <a v-if="document.sourceUrl" :href="document.sourceUrl" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-1 hover:underline">
@@ -121,6 +123,9 @@ function search() {
           </div>
         </li>
       </ul>
+      <UiButton v-if="documents.length > visibleDocLimit" size="sm" variant="ghost" class="justify-self-center" @click="visibleDocLimit += 20">
+        加载更多（剩余 {{ documents.length - visibleDocLimit }} 份）
+      </UiButton>
     </section>
   </section>
 </template>

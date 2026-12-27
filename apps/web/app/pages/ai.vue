@@ -80,12 +80,15 @@ const active = computed(() => tabs.find(({ id }) => id === route.query.tab)?.id
   ?? tabs.find(({ id }) => access.value?.capabilities.includes(`${id}.read`))?.id ?? 'trace');
 const allowed = (id: AiTab) => access.value?.capabilities.includes(`${id}.read`) ?? false;
 const signingOut = ref(false);
+import { clearAllPendingCommands } from '~/lib/pending-commands';
+
 const logoutError = ref('');
 
 async function logout() {
   signingOut.value = true;
   try {
     await $fetch('/api/auth/logout', { method: 'POST' });
+    clearAllPendingCommands();
     clearNuxtData();
     clearNuxtState('identity');
     await navigateTo('/auth');
@@ -149,43 +152,53 @@ async function logout() {
 
       <p v-if="probeError" role="alert" class="text-xs text-[var(--risk)]">{{ probeError }}</p>
 
-      <!-- 3-Channel AI Model Readiness Strip (strictly credential-free projection) -->
-      <section v-if="modelsReadiness && access" aria-label="模型通道状态" class="hairline-bento md:grid-cols-3">
-        <div v-for="ch in modelsReadiness.channels" :key="ch.id" class="flex flex-col justify-between gap-2 bg-card px-4 py-3 text-xs">
-          <div class="flex items-center justify-between gap-2">
-            <span class="flex items-center gap-1.5 font-semibold text-foreground">
-              <Cpu class="size-3.5 text-primary" aria-hidden="true" />
-              {{ ch.label }}
-            </span>
-            <span
-              class="rounded px-1.5 py-0.5 text-[10px] font-semibold"
-              :class="ch.mode === 'live' && ch.configured
-                ? 'bg-[#08785D]/10 text-[#08785D]'
-                : ch.mode === 'live'
-                  ? 'bg-[var(--risk)]/10 text-[var(--risk)]'
-                  : 'bg-muted text-muted-foreground'"
+      <!-- 3-Channel AI Model Readiness Strip (collapsible so Trace queue sits above the fold per U13) -->
+      <details v-if="modelsReadiness && access" class="overflow-hidden rounded-xl border border-border bg-card">
+        <summary class="flex cursor-pointer list-none flex-wrap items-center justify-between gap-2 px-4 py-2.5 text-xs font-medium text-foreground hover:bg-muted/40">
+          <span class="flex items-center gap-2">
+            <Cpu class="size-3.5 text-primary" aria-hidden="true" />
+            <span>模型通道与环境详情</span>
+            <span class="rounded bg-muted px-1.5 py-0.5 text-[10px] font-normal text-muted-foreground tabular-nums">在线 {{ modelsReadiness.liveReadyCount }} / {{ modelsReadiness.totalChannels }}</span>
+          </span>
+          <span class="text-[11px] font-normal text-muted-foreground">展开查看通道配置</span>
+        </summary>
+        <section aria-label="模型通道状态" class="hairline-bento border-t border-border md:grid-cols-3">
+          <div v-for="ch in modelsReadiness.channels" :key="ch.id" class="flex flex-col justify-between gap-2 bg-card px-4 py-3 text-xs">
+            <div class="flex items-center justify-between gap-2">
+              <span class="flex items-center gap-1.5 font-semibold text-foreground">
+                <Cpu class="size-3.5 text-primary" aria-hidden="true" />
+                {{ ch.label }}
+              </span>
+              <span
+                class="rounded px-1.5 py-0.5 text-[10px] font-semibold"
+                :class="ch.mode === 'live' && ch.configured
+                  ? 'bg-[#08785D]/10 text-[#08785D]'
+                  : ch.mode === 'live'
+                    ? 'bg-[var(--risk)]/10 text-[var(--risk)]'
+                    : 'bg-muted text-muted-foreground'"
+              >
+                {{ ch.mode === 'live' && ch.configured ? '在线模型' : ch.mode === 'live' ? '缺少配置' : '本地基线' }}
+              </span>
+            </div>
+            <div class="flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted-foreground">
+              <span class="font-mono text-foreground">{{ ch.provider }} · {{ ch.model }}</span>
+              <span v-if="ch.missingEnvVars.length" class="font-mono text-[10px]">缺 {{ ch.missingEnvVars.join(' / ') }}</span>
+            </div>
+            <p class="text-[11px] text-muted-foreground">{{ ch.scopeSummary }}</p>
+            <div
+              v-if="probeByChannel.get(ch.id)"
+              class="mt-1 rounded border px-2 py-1 text-[11px] tabular-nums"
+              :class="probeByChannel.get(ch.id)!.ok
+                ? 'border-[#08785D]/30 bg-[#08785D]/5 text-[#08785D]'
+                : probeByChannel.get(ch.id)!.configured
+                  ? 'border-[var(--risk)]/30 bg-[var(--risk)]/5 text-[var(--risk)]'
+                  : 'border-border bg-muted/40 text-muted-foreground'"
             >
-              {{ ch.mode === 'live' && ch.configured ? '在线模型' : ch.mode === 'live' ? '缺少配置' : '本地基线' }}
-            </span>
+              {{ probeByChannel.get(ch.id)!.message }}
+            </div>
           </div>
-          <div class="flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted-foreground">
-            <span class="font-mono text-foreground">{{ ch.provider }} · {{ ch.model }}</span>
-            <span v-if="ch.missingEnvVars.length" class="font-mono text-[10px]">缺 {{ ch.missingEnvVars.join(' / ') }}</span>
-          </div>
-          <p class="text-[11px] text-muted-foreground">{{ ch.scopeSummary }}</p>
-          <div
-            v-if="probeByChannel.get(ch.id)"
-            class="mt-1 rounded border px-2 py-1 text-[11px] tabular-nums"
-            :class="probeByChannel.get(ch.id)!.ok
-              ? 'border-[#08785D]/30 bg-[#08785D]/5 text-[#08785D]'
-              : probeByChannel.get(ch.id)!.configured
-                ? 'border-[var(--risk)]/30 bg-[var(--risk)]/5 text-[var(--risk)]'
-                : 'border-border bg-muted/40 text-muted-foreground'"
-          >
-            {{ probeByChannel.get(ch.id)!.message }}
-          </div>
-        </div>
-      </section>
+        </section>
+      </details>
 
       <p v-if="logoutError" role="alert" class="text-sm text-[var(--risk)]">{{ logoutError }}</p>
       <UiCard v-if="error" class="grid justify-items-start gap-3 p-5">

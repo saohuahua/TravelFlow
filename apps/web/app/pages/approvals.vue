@@ -16,6 +16,9 @@ interface InboxData {
 
 const request = useRequestFetch();
 const { data, refresh } = await useAsyncData('approvals-inbox', () => request<InboxData>('/api/approvals'));
+const { data: cfgAccess } = await useAsyncData('approvals-cfg-access', () =>
+  request<{ canEdit: boolean }>('/api/tenant/config').catch(() => ({ canEdit: false })));
+const canManage = computed(() => Boolean(cfgAccess.value?.canEdit));
 
 const tab = ref<'pending' | 'requested' | 'completed'>('pending');
 const noteMap = reactive<Record<string, string>>({});
@@ -90,9 +93,11 @@ async function delegate(inst: ApprovalInstanceView) {
           <span class="text-sm font-medium">多级审批工作台</span>
         </div>
         <div class="flex items-center gap-2 text-xs">
-          <NuxtLink to="/home" class="rounded-lg border border-border px-3 py-1.5 hover:bg-muted">员工首页</NuxtLink>
-          <NuxtLink to="/finance" class="rounded-lg border border-border px-3 py-1.5 hover:bg-muted">财务工作台</NuxtLink>
-          <NuxtLink to="/settings" class="rounded-lg border border-border px-3 py-1.5 hover:bg-muted">企业配置</NuxtLink>
+          <NuxtLink to="/home" class="rounded-lg border border-border px-3 py-1.5 hover:bg-muted">返回首页</NuxtLink>
+          <template v-if="canManage">
+            <NuxtLink to="/finance" class="rounded-lg border border-border px-3 py-1.5 hover:bg-muted">财务工作台</NuxtLink>
+            <NuxtLink to="/settings" class="rounded-lg border border-border px-3 py-1.5 hover:bg-muted">企业配置</NuxtLink>
+          </template>
         </div>
       </div>
     </header>

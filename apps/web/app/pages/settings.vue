@@ -119,8 +119,9 @@ async function save() {
           <span class="text-sm font-medium">企业差标与制度配置</span>
         </div>
         <div class="flex items-center gap-2 text-xs">
-          <NuxtLink to="/finance" class="rounded-lg border border-border px-3 py-1.5 hover:bg-muted">返回财务工作台</NuxtLink>
-          <NuxtLink to="/approvals" class="rounded-lg border border-border px-3 py-1.5 hover:bg-muted">审批工作台</NuxtLink>
+          <NuxtLink to="/home" class="rounded-lg border border-border px-3 py-1.5 hover:bg-muted">返回首页</NuxtLink>
+          <NuxtLink to="/approvals" class="rounded-lg border border-border px-3 py-1.5 hover:bg-muted">我的审批</NuxtLink>
+          <NuxtLink v-if="data?.canEdit" to="/finance" class="rounded-lg border border-border px-3 py-1.5 hover:bg-muted">返回财务工作台</NuxtLink>
         </div>
       </div>
     </header>
@@ -136,11 +137,21 @@ async function save() {
         </span>
       </div>
 
-      <UiCard v-if="data && !data.canEdit" role="alert" class="flex items-center gap-3 border-[var(--risk)]/40 bg-[var(--risk-soft)] p-5 text-sm text-[var(--risk)]">
-        <ShieldAlert class="size-5 shrink-0" aria-hidden="true" />
-        <div>
-          <p class="font-semibold">403 · 仅授权财务管理员可编辑企业配置</p>
-          <p class="mt-0.5 text-xs">请使用财务管理员账号登录后修改开票抬头、差标上限、抽检比例与关账日。</p>
+      <UiCard v-if="data && !data.canEdit" role="alert" class="grid gap-3 border-[var(--risk)]/40 bg-[var(--risk-soft)] p-5 text-sm text-[var(--risk)]">
+        <div class="flex items-start gap-3">
+          <ShieldAlert class="mt-0.5 size-5 shrink-0" aria-hidden="true" />
+          <div>
+            <p class="font-semibold">当前账号没有配置权限</p>
+            <p class="mt-0.5 text-xs">仅授权财务管理员可修改开票抬头、差标上限、抽检比例与关账日。</p>
+          </div>
+        </div>
+        <div class="flex flex-wrap gap-2">
+          <UiButton as-child size="sm" variant="outline" class="bg-background text-foreground">
+            <NuxtLink to="/approvals">返回我的审批</NuxtLink>
+          </UiButton>
+          <UiButton as-child size="sm" variant="outline" class="bg-background text-foreground">
+            <NuxtLink to="/home">返回首页</NuxtLink>
+          </UiButton>
         </div>
       </UiCard>
 

@@ -2,7 +2,7 @@
 import { stayLabel } from '@travelflow/shared/assistant';
 import { ArrowLeft, BookOpen, Calculator, Grid3x3, Library, Search, ShieldAlert, ShieldCheck } from 'lucide-vue-next';
 import { TabsList, TabsRoot, TabsTrigger } from 'reka-ui';
-import type { PolicyDocument, PolicyMatrixCell, PolicyMatrixRow, PolicyMatrixView, PolicySimulationResult, PolicyVersion } from '@travelflow/shared/policy';
+import type { EmployeeAllowances, PolicyDocument, PolicyMatrixCell, PolicyMatrixRow, PolicyMatrixView, PolicySimulationResult, PolicyVersion } from '@travelflow/shared/policy';
 import type { Identity } from '@travelflow/shared/protocol';
 import { money, moneyChange } from '~/lib/ui';
 
@@ -30,6 +30,7 @@ function openStudioTab(tab: StudioTab) {
 
 const { data: versions, error: listError, refresh: reloadList } = await useAsyncData('policy-library', () => request<PolicyVersion[]>('/api/policies'));
 const { data: matrixView } = await useAsyncData('policy-matrix', () => request<PolicyMatrixView>('/api/policies/matrix'));
+const { data: myAllowances } = await useAsyncData('policy-my-allowances', () => request<EmployeeAllowances>('/api/me/allowances'));
 
 const chosen = computed(() => typeof route.query.version === 'string' ? route.query.version
   : versions.value?.find(({ versionId }) => versionId === 'hotel-v3')?.versionId ?? versions.value?.[0]?.versionId);
@@ -188,7 +189,7 @@ if (import.meta.client) {
         <span class="micro-label">差旅制度</span>
         <h1 class="mt-0.5 text-[1.625rem] font-bold tracking-tight">制度库</h1>
         <p v-if="versions?.length" class="mt-1 text-xs text-muted-foreground">
-          已授权 {{ versions.length }} 份制度版本（含 {{ identity?.department }} 部门规则）· 规则引擎实时计算
+          {{ identity?.department }} · {{ identity?.level }} 适用标准与制度原文
         </p>
       </div>
 
@@ -225,8 +226,28 @@ if (import.meta.client) {
 
     <!-- Mode 1: Policy Matrix + Live Rule Simulator -->
     <div v-if="studioTab === 'matrix'" class="grid min-w-0 gap-5">
+      <!-- Mobile-first personal allowances summary (zero horizontal scroll, no internal anchor ids) -->
+      <section v-if="myAllowances?.items.length" aria-label="本人适用差标" class="overflow-hidden rounded-xl border border-border bg-card sm:hidden">
+        <div class="flex items-center justify-between border-b border-border bg-muted/40 px-4 py-2.5">
+          <h2 class="text-sm font-semibold text-foreground">我的适用差标</h2>
+          <span class="text-xs text-muted-foreground">{{ myAllowances.level }} · {{ myAllowances.department }}</span>
+        </div>
+        <ul class="divide-y divide-border text-sm">
+          <li v-for="item in myAllowances.items" :key="item.id" class="flex items-center justify-between gap-3 px-4 py-3">
+            <div class="min-w-0">
+              <p class="font-medium text-foreground">{{ item.label }}</p>
+              <p class="truncate text-xs text-muted-foreground">{{ item.basis }}</p>
+            </div>
+            <button type="button" class="shrink-0 font-semibold text-primary tabular-nums"
+              @click="jumpToAnchor(item.source.versionId, item.source.anchorId)">
+              {{ item.limitText }}
+            </button>
+          </li>
+        </ul>
+      </section>
+
       <section aria-label="住宿与费用标准矩阵" class="min-w-0 space-y-3">
-        <div class="flex flex-wrap items-center justify-between gap-2">
+        <div class="hidden sm:flex flex-wrap items-center justify-between gap-2">
           <div>
             <h2 class="text-sm font-semibold text-foreground">住宿与费用标准矩阵</h2>
           </div>
@@ -241,17 +262,30 @@ if (import.meta.client) {
               class="rounded-lg border border-primary/40 bg-[var(--coral-soft)] px-2.5 py-1.5 font-medium text-primary hover:border-primary"
               @click="jumpToAnchor(selectedCell.versionId, selectedCell.anchorId)"
             >
-              定位条款 {{ selectedCell.anchorId }} →
+              查看对应条款 →
             </button>
           </div>
         </div>
-        <VizRuleHeatmap
-          v-if="matrixView"
-          :rows="matrixView.rows"
-          :show-diff="showDiff"
-          :selected-cell-id="selectedCell?.id"
-          @select="selectMatrixCell"
-        />
+        <div class="hidden sm:block">
+          <VizRuleHeatmap
+            v-if="matrixView"
+            :rows="matrixView.rows"
+            :show-diff="showDiff"
+            :selected-cell-id="selectedCell?.id"
+            @select="selectMatrixCell"
+          />
+        </div>
+        <details v-if="matrixView" class="rounded-xl border border-border bg-card sm:hidden">
+          <summary class="cursor-pointer px-4 py-3 text-sm font-medium text-foreground">查看全部职级差标矩阵</summary>
+          <div class="border-t border-border p-2">
+            <VizRuleHeatmap
+              :rows="matrixView.rows"
+              :show-diff="showDiff"
+              :selected-cell-id="selectedCell?.id"
+              @select="selectMatrixCell"
+            />
+          </div>
+        </details>
       </section>
 
       <!-- Live What-If Rule Simulator -->

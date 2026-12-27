@@ -9,6 +9,7 @@ import {
   type ReimbursementStatus,
   type ReimbursementSummary,
 } from '@travelflow/shared/receipt';
+import { clearPendingCommand, pendingScope, savePendingCommand } from '~/lib/pending-commands';
 import { errorStatus, money, moneyChange, shortDate } from '~/lib/ui';
 
 interface FinancePoolOverview {
@@ -19,6 +20,8 @@ interface FinancePoolOverview {
 definePageMeta({ layout: false });
 useHead({ title: '财务审批' });
 const request = useRequestFetch();
+const { data: me } = await useAsyncData('finance-me', () => request<{ tenantId: string; actorId: string }>('/api/me'));
+const commandKey = useCommandKey();
 const { data: cases, error: queueError, refresh } = await useAsyncData('finance-trip-cases', () => request<FinanceTripCase[]>('/api/finance/cases'));
 if (errorStatus(queueError.value) === 401) await navigateTo('/auth?next=/finance');
 
@@ -32,6 +35,7 @@ const selectedBatchIds = ref<string[]>([]);
 const batchBusy = ref(false);
 const batchResult = ref<BatchPreReviewResult | null>(null);
 const compactMode = ref(false);
+const visibleQueueLimit = ref(15);
 const selectedChangeId = ref('');
 const selectedClaimId = ref('');
 
@@ -69,7 +73,6 @@ async function runBatchPreReview() {
       headers: { 'Idempotency-Key': crypto.randomUUID() },
       body: {
         cases: targets.map((t) => ({ caseId: t.id, expectedVersion: t.version, snapshotNo: t.snapshotNo!, payloadHash: t.payloadHash! })),
-        samplingRateBps: 1000,
       },
     });
     selectedBatchIds.value = [];
@@ -132,6 +135,7 @@ const inspectedClaim = computed(() =>
 );
 
 const focusKind = ref<'change' | 'claim'>('change');
+const workspaceTab = ref<'queue' | 'analytics' | 'pools'>('queue');
 const rejectingId = ref('');
 const rejectNote = ref('');
 watchEffect(() => {
@@ -144,12 +148,22 @@ async function resolve(entry: FinanceTripCase, decision: TripActionResolve['deci
   processing.value = entry.changeId;
   message.value = '';
   failure.value = '';
+  const scope = pendingScope(me.value?.tenantId, me.value?.actorId);
+  const key = commandKey([entry.action.actionId, entry.action.payloadHash, decision]);
+  savePendingCommand(scope, {
+    kind: 'action.resolve',
+    key,
+    resourceId: entry.action.actionId,
+    previousStatus: entry.action.status,
+    decision,
+  });
   try {
     await $fetch(`/api/actions/${encodeURIComponent(entry.action.actionId)}/resolve`, {
       method: 'POST',
-      headers: { 'Idempotency-Key': crypto.randomUUID() },
+      headers: { 'Idempotency-Key': key },
       body: { decision, payloadHash: entry.action.payloadHash },
     });
+    clearPendingCommand(scope, 'action.resolve', entry.action.actionId);
     const note = decision === 'reject' && rejectNote.value.trim() ? `（原因：${rejectNote.value.trim()}）` : '';
     rejectingId.value = '';
     rejectNote.value = '';
@@ -157,8 +171,18 @@ async function resolve(entry: FinanceTripCase, decision: TripActionResolve['deci
     await Promise.all([refresh(), refreshOverview(), refreshReimbursements()]);
   } catch (cause) {
     const status = errorStatus(cause);
-    failure.value = status === 409 || status === 410 ? '确认单已失效，请员工重新试算。' : '处理暂未完成，请重试。';
-    if (status === 409 || status === 410) await refresh();
+    if (status === 409 || status === 410) {
+      clearPendingCommand(scope, 'action.resolve', entry.action.actionId);
+      failure.value = '确认单已失效，请员工重新试算。';
+      await refresh();
+    } else if (status && status < 500) {
+      clearPendingCommand(scope, 'action.resolve', entry.action.actionId);
+      failure.value = '审批未通过校验，请核对后重试。';
+    } else {
+      // Response lost or 5xx: refresh authoritative queues before assuming failure.
+      await Promise.allSettled([refresh(), refreshOverview(), refreshReimbursements()]);
+      message.value = '尚未确认上次审批响应，已刷新最新队列，请核对单据状态。';
+    }
   } finally {
     processing.value = '';
   }
@@ -208,41 +232,54 @@ function claimBorderClass(status: ReimbursementStatus) {
     </header>
 
     <main class="mx-auto grid w-full max-w-[82rem] gap-5 px-4 py-6 sm:px-8">
-      <div class="flex flex-wrap items-baseline justify-between gap-2">
-        <div>
-          <span class="micro-label">财务工作台</span>
-          <h1 class="mt-0.5 text-2xl font-bold tracking-tight">财务审批</h1>
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <div class="flex flex-wrap items-baseline gap-3">
+          <h1 class="text-2xl font-bold tracking-tight">财务审批</h1>
+          <span class="text-xs text-muted-foreground tabular-nums">
+            授权项目池剩余 {{ money(totalPoolRemaining) }}
+          </span>
         </div>
-        <span class="text-xs text-muted-foreground tabular-nums">
-          授权项目池剩余总额 {{ money(totalPoolRemaining) }}
-        </span>
+        <div class="inline-flex rounded-lg border border-border bg-card p-0.5 text-xs font-medium" role="tablist" aria-label="财务工作区视图">
+          <button v-for="t in ([['queue', '单据审核'], ['analytics', '费用分析'], ['pools', '预算池']] as const)" :key="t[0]" type="button"
+            role="tab" :aria-selected="workspaceTab === t[0]"
+            class="rounded-md border px-3 py-1.5 transition-colors"
+            :class="workspaceTab === t[0] ? 'border-border bg-[var(--coral-soft)] font-semibold text-primary' : 'border-transparent text-muted-foreground hover:text-foreground'"
+            @click="workspaceTab = t[0]">{{ t[1] }}</button>
+        </div>
       </div>
 
-      <!-- Flush KPI Strip -->
+      <!-- Compact Flush KPI Strip (no fake sparkline on empty sample) -->
       <section v-if="!queueError" aria-label="财务工作台概览" class="hairline-bento grid-cols-2 md:grid-cols-4">
-        <div class="bg-card px-4 py-3.5">
+        <div class="bg-card px-4 py-2.5">
           <span class="micro-label">待审行程变更</span>
-          <div class="mt-1 flex items-end justify-between gap-2">
-            <p class="text-xl font-bold tabular-nums" :class="stats.pendingChanges ? 'text-primary' : ''">{{ stats.pendingChanges }} 笔</p>
-            <div class="w-14"><VizSparkline :points="[0, 1, stats.pendingChanges]" label="变更待审趋势" /></div>
-          </div>
+          <p class="mt-0.5 text-lg font-bold tabular-nums" :class="stats.pendingChanges ? 'text-primary' : ''">{{ stats.pendingChanges }} 笔</p>
         </div>
-        <div class="bg-card px-4 py-3.5">
+        <div class="bg-card px-4 py-2.5">
           <span class="micro-label">待审 / 审核中报销</span>
-          <p class="mt-1 text-xl font-bold tabular-nums">{{ stats.submitted }} 笔</p>
+          <p class="mt-0.5 text-lg font-bold tabular-nums">{{ stats.submitted }} 笔</p>
         </div>
-        <div class="bg-card px-4 py-3.5">
-          <span class="micro-label">退回 / 补件复核</span>
-          <p class="mt-1 text-xl font-bold tabular-nums" :class="stats.resubmitted ? 'text-[#875100]' : ''">{{ stats.resubmitted }} 笔</p>
+        <div class="bg-card px-4 py-2.5">
+          <span class="micro-label">待补件 / 复核</span>
+          <p class="mt-0.5 text-lg font-bold tabular-nums" :class="stats.resubmitted ? 'text-[var(--pending)]' : ''">{{ stats.resubmitted }} 笔</p>
         </div>
-        <div class="bg-card px-4 py-3.5">
-          <span class="micro-label">已通过归档</span>
-          <p class="mt-1 text-xl font-bold text-[#08785D] tabular-nums">{{ stats.approved }} 笔</p>
+        <div class="bg-card px-4 py-2.5">
+          <span class="micro-label">审批通过</span>
+          <p class="mt-0.5 text-lg font-bold text-[var(--success)] tabular-nums">{{ stats.approved }} 笔</p>
         </div>
       </section>
 
-      <!-- Multi-Project Budget Pool Monitor -->
-      <section v-if="!queueError && overview?.pools?.length" aria-label="项目预算池实时监控" class="rounded-xl border border-border bg-card p-4 sm:p-5">
+      <p v-if="exportMsg" role="status" class="rounded-lg border border-[var(--success)]/30 bg-[var(--success-soft)] px-4 py-2 text-xs text-[var(--success)]">{{ exportMsg }}</p>
+      <p v-if="message" role="status" class="rounded-lg border border-[#08785D]/30 bg-[#08785D]/10 px-4 py-2.5 text-sm font-medium text-[#08785D]">{{ message }}</p>
+      <p v-if="failure" role="alert" class="rounded-lg border border-[var(--risk)]/30 bg-[var(--risk)]/10 px-4 py-2.5 text-sm font-medium text-[var(--risk)]">{{ failure }}</p>
+      <p v-if="queueError" role="alert" class="rounded-lg bg-card p-4">
+        {{ errorStatus(queueError) === 403 ? '请使用有项目权限的财务账号。' : '暂时无法读取待审变更。' }}
+      </p>
+
+      <!-- Analytics tab -->
+      <FinanceAnalyticsPanel v-else-if="workspaceTab === 'analytics'" />
+
+      <!-- Budget pools tab -->
+      <section v-else-if="workspaceTab === 'pools' && overview?.pools?.length" aria-label="项目预算池实时监控" class="rounded-xl border border-border bg-card p-4 sm:p-5">
         <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
           <h2 class="text-sm font-semibold">授权项目预算池分布</h2>
           <span class="font-mono text-xs text-muted-foreground tabular-nums">可用池 {{ overview.pools.length }} 项</span>
@@ -257,20 +294,14 @@ function claimBorderClass(status: ReimbursementStatus) {
             <div class="mt-1 flex items-center justify-between">
               <span class="font-semibold">{{ money(pool.remainingFen) }}</span>
               <span v-if="pool.pendingDeltaFen" class="text-[11px] text-[#875100]">待批占用 {{ money(pool.pendingDeltaFen) }}</span>
-              <span v-else class="text-[11px] text-[#08785D]">已归档 {{ pool.approvedClaimsCount }} 笔</span>
+              <span v-else class="text-[11px] text-[#08785D]">审批通过 {{ pool.approvedClaimsCount }} 笔</span>
             </div>
           </div>
         </div>
       </section>
+      <UiCard v-else-if="workspaceTab === 'pools'" class="p-6 text-sm text-muted-foreground">暂无预算池数据。</UiCard>
 
-      <p v-if="exportMsg" role="status" class="rounded-lg border border-[var(--success)]/30 bg-[var(--success-soft)] px-4 py-2 text-xs text-[var(--success)]">{{ exportMsg }}</p>
-      <p v-if="message" role="status" class="rounded-lg border border-[#08785D]/30 bg-[#08785D]/10 px-4 py-2.5 text-sm font-medium text-[#08785D]">{{ message }}</p>
-      <p v-if="failure" role="alert" class="rounded-lg border border-[var(--risk)]/30 bg-[var(--risk)]/10 px-4 py-2.5 text-sm font-medium text-[var(--risk)]">{{ failure }}</p>
-      <p v-if="queueError" role="alert" class="rounded-lg bg-card p-4">
-        {{ errorStatus(queueError) === 403 ? '请使用有项目权限的财务账号。' : '暂时无法读取待审变更。' }}
-      </p>
-
-      <!-- Master-Detail Audit Workspace -->
+      <!-- Default Master-Detail Audit Workspace (FIRST above the fold!) -->
       <div v-else class="grid min-w-0 items-start gap-5 lg:grid-cols-[minmax(0,1.45fr)_minmax(0,1fr)]">
         <div class="grid min-w-0 gap-5">
           <!-- Reimbursement Audit Queue -->
@@ -302,7 +333,7 @@ function claimBorderClass(status: ReimbursementStatus) {
             <p v-if="reimbursementError" role="alert" class="text-sm text-muted-foreground">暂时无法读取报销审核队列。</p>
             <ul v-else-if="reimbursements?.length" class="divide-y divide-border overflow-hidden rounded-lg border border-border">
               <li
-                v-for="entry in reimbursements"
+                v-for="entry in reimbursements.slice(0, visibleQueueLimit)"
                 :key="entry.id"
                 class="transition-colors hover:bg-muted/40"
                 :class="[
@@ -344,7 +375,10 @@ function claimBorderClass(status: ReimbursementStatus) {
                 </div>
               </li>
             </ul>
-            <div v-else class="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
+            <div v-if="(reimbursements?.length ?? 0) > visibleQueueLimit" class="flex justify-center pt-1">
+              <UiButton size="sm" variant="ghost" @click="visibleQueueLimit += 15">加载更多（剩余 {{ (reimbursements?.length ?? 0) - visibleQueueLimit }} 笔）</UiButton>
+            </div>
+            <div v-else-if="!reimbursements?.length" class="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
               <span>当前筛选下没有报销单。</span>
               <UiButton v-if="filter" size="sm" variant="outline" @click="filter = ''">查看全部</UiButton>
             </div>

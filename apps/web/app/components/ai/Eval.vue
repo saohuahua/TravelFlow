@@ -808,5 +808,6 @@ async function launchEval(override?: { experiment: EvalExperiment; split: EvalSp
         </UiCard>
       </template>
     </template>
+    <AiEvalCandidates :can-run="canRun" />
   </section>
 </template>
